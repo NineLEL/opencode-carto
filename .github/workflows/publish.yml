@@ -1,0 +1,26 @@
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+      - run: bun install --frozen-lockfile
+      - run: bun run release:check
+      - run: npm pkg set repository.type=git repository.url="git+https://github.com/$GITHUB_REPOSITORY.git"
+      - run: npm publish --provenance

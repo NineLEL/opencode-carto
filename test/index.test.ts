@@ -1,0 +1,79 @@
+import { expect, test } from "bun:test"
+import { Agent, type Plugin } from "@opencode/plugin"
+import plugin from "../src/index"
+
+type Editor<T extends (callback: (editor: any) => void) => unknown> = Parameters<Parameters<T>[0]>[0]
+type ToolEditor = Editor<Plugin.Context["tool"]["transform"]>
+type AgentEditor = Editor<Plugin.Context["agent"]["transform"]>
+type Request = { agent: string; options: { maxTokens?: number }; tools: Record<string, unknown> }
+
+function fixture() {
+  const agent = Agent.Info.default(Agent.ID.make("carto")) as Agent.Info
+  const disposed: string[] = []
+  const registration = (id: string) => ({ dispose: async () => { disposed.push(id) } })
+  let hook!: (input: Request) => void
+  let tool!: NonNullable<ReturnType<ToolEditor["get"]>>
+  const checks: string[] = []
+  const ctx = {
+    location: { directory: process.cwd() },
+    permission: { assert: async ({ action }: { action: string }) => { checks.push(action) } },
+    tool: { transform: async (cb: (editor: ToolEditor) => void) => {
+      cb({
+        list: () => [], get: () => undefined, namespace() {}, update() {}, remove() {},
+        add: value => { tool = { ...value, id: value.name } as typeof tool },
+      })
+      return registration("tool")
+    } },
+    agent: { transform: async (cb: (editor: AgentEditor) => void) => {
+      cb({ update(id, update) {
+        expect(id).toBe("carto")
+        update(agent as Parameters<typeof update>[0])
+      } } as AgentEditor)
+      return registration("agent")
+    } },
+    session: { hook: async (name: string, callback: typeof hook) => {
+      expect(name).toBe("context")
+      hook = callback
+      return registration("context")
+    } },
+  } as unknown as Plugin.Context
+  return { ctx, agent, disposed, checks, get hook() { return hook }, get tool() { return tool } }
+}
+
+test("registers a read-only child, runs the permission-checked tool and cleans up", async () => {
+  const f = fixture()
+  const cleanup = await plugin.setup(f.ctx)
+  expect(f.agent.mode).toBe("subagent")
+  expect(f.agent.steps).toBe(8)
+  expect(f.agent.permissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" })
+  expect(f.agent.permissions.filter(p => p.effect === "allow").map(p => p.action)).toEqual([
+    "carto", "read", "glob", "grep", "aft_outline", "aft_zoom", "aft_callgraph",
+  ])
+  expect(f.tool.name).toBe("carto")
+  const result = await f.tool.execute({ query: "map", scope: "src" }, { signal: AbortSignal.timeout(5000) } as Parameters<typeof f.tool.execute>[1])
+  expect(result.content).toContain("function map")
+  expect(f.checks).toContain("read")
+  expect(f.checks).toContain("glob")
+  await cleanup!()
+  await cleanup!()
+  expect(f.disposed).toEqual(["context", "agent", "tool"])
+})
+
+test("limits only Carto and preserves tighter token budgets", async () => {
+  const f = fixture()
+  await plugin.setup(f.ctx)
+  for (const [agent, before, after] of [["carto", 1024, 512], ["carto", 64, 64], ["build", 2048, 2048]] as const) {
+    const request: Request & { messages: string[] } = { agent, options: { maxTokens: before }, tools: { carto: {}, edit: {}, shell: {}, subagent: {} }, messages: ["unchanged"] }
+    f.hook(request)
+    expect(request.options.maxTokens).toBe(after)
+    expect(Object.keys(request.tools)).toEqual(agent === "carto" ? ["carto"] : ["carto", "edit", "shell", "subagent"])
+    expect(request.messages).toEqual(["unchanged"])
+  }
+})
+
+test("rolls back earlier registrations if setup fails", async () => {
+  const f = fixture()
+  Object.assign(f.ctx.session, { hook: async () => { throw new Error("failed") } })
+  await expect(Promise.resolve(plugin.setup(f.ctx))).rejects.toThrow("failed")
+  expect(f.disposed).toEqual(["agent", "tool"])
+})

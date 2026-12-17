@@ -1,0 +1,71 @@
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { map, type Query } from "../src/map"
+
+let root: string
+const allow = async () => {}
+const run = (options: Partial<Query> = {}) => map(root, { query: "login", ...options }, allow, AbortSignal.timeout(5000))
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "carto-"))
+  for (const dir of ["src", "test", "node_modules", ".hidden"]) await mkdir(join(root, dir))
+  await writeFile(join(root, "src/login.ts"), 'export function login() {\n  const secret = "never emit"\n}\n')
+  await writeFile(join(root, "src/index.ts"), "import { login } from './login'\nlogin()")
+  await writeFile(join(root, "test/login.test.ts"), "login()")
+  await writeFile(join(root, "node_modules/login.ts"), "function loginDependency() {}")
+})
+
+afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+
+test("progressive resolution separates topology, definitions and potential calls", async () => {
+  const layout = await run({ zoom: 0 })
+  expect(layout).toContain("D src/ directory")
+  expect(layout).not.toContain("function")
+  const symbols = await run()
+  expect(symbols).toContain("H src/login.ts:1 function login")
+  expect(symbols).not.toContain("calls?")
+  const calls = await run({ zoom: 2 })
+  expect(calls).toContain("H src/index.ts:2 calls? login")
+  expect(calls).not.toMatch(/never emit|secret|node_modules|\.hidden|\{|\}/)
+  expect(calls).toEqual(await run({ zoom: 2 }))
+})
+
+test("intent ranks test coordinates and scope limits traversal", async () => {
+  const result = await run({ intent: "test", zoom: 2 })
+  expect(result.indexOf("test/login.test.ts")).toBeLessThan(result.indexOf("src/index.ts"))
+  expect(await run({ scope: "src" })).not.toContain("test/")
+})
+
+test("limits work and UTF-8 bytes including stop footer", async () => {
+  for (let i = 0; i < 80; i++) await writeFile(join(root, `src/界login${i}.ts`), "function login() {}")
+  expect(await run({ steps: 1 })).toContain("STOP steps 1/1")
+  const text = await run({ bytes: 128, steps: 1000 })
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(128)
+  expect(text).toContain("STOP steps 64/64 clipped")
+  expect(text).not.toContain("�")
+})
+
+test("blocks traversal, absolute paths and symlink scopes", async () => {
+  await symlink(join(root, "src"), join(root, "alias"), "junction")
+  for (const scope of ["../src", "/tmp", "C:\\src", "alias", "node_modules", ".hidden"]) {
+    expect(await run({ scope })).toBe("STOP invalid_scope")
+  }
+  expect(await run()).not.toContain("alias")
+})
+
+test("propagates permission denials and cancellation", async () => {
+  await expect(map(root, { query: "login" }, async action => {
+    if (action === "read") throw new Error("denied")
+  }, AbortSignal.timeout(5000))).rejects.toThrow("denied")
+  await expect(map(root, { query: "login" }, allow, AbortSignal.abort(new Error("cancelled")))).rejects.toThrow("cancelled")
+})
+
+test("reports no matches and incomplete reads", async () => {
+  expect(await run({ scope: "test", query: "unrelated" })).toContain("STOP no_matches")
+  await writeFile(join(root, "src/large.ts"), " ".repeat(40000) + "function loginLater() {}")
+  const result = await run()
+  expect(result).toContain("STOP partial")
+  expect(result).not.toContain("loginLater")
+})
