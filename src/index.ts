@@ -30,6 +30,12 @@ export default Plugin.define({
               zoom: { type: "integer", minimum: 0, maximum: 2 },
               steps: { type: "integer", minimum: 1, maximum: 64 },
               bytes: { type: "integer", minimum: 128, maximum: 2048 },
+              ext: {
+                type: "array",
+                items: { type: "string", minLength: 1, maxLength: 12 },
+                maxItems: 12,
+                description: "Optional file extensions to include (e.g. ['ts', 'go'])",
+              },
             },
             required: ["query"],
             additionalProperties: false,

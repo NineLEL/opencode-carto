@@ -68,6 +68,7 @@ test("reports no matches and incomplete reads", async () => {
   await writeFile(join(root, "src/large.ts"), " ".repeat(40000) + "function loginLater() {}")
   const result = await run()
   expect(result).toContain("STOP partial")
+  expect(result).toContain("src/large.ts:1 truncated >32KB")
   expect(result).not.toContain("loginLater")
 })
 
@@ -103,4 +104,50 @@ test("respects .gitignore rules including negation", async () => {
   expect(result).not.toContain("ignored_dir")
   expect(result).not.toContain("skipGenerated")
   expect(result).toContain("keepGenerated")
+})
+
+test("scores token matches above substrings", async () => {
+  await writeFile(join(root, "src/exact.ts"), "export function getUserId() {}")
+  await writeFile(join(root, "src/substr.ts"), "export function validateInput() {}")
+  const result = await run({ query: "id" })
+  expect(result).toContain("getUserId")
+  expect(result.indexOf("getUserId")).toBeLessThan(result.indexOf("validateInput"))
+})
+
+test("parses Go receiver methods, Go imports, class methods, and multi-call lines", async () => {
+  await writeFile(join(root, "src/auth.go"), [
+    "package auth",
+    "import (",
+    '  "fmt"',
+    '  "example.com/login"',
+    ")",
+    "func (s *Server) HandleLogin() {}",
+  ].join("\n"))
+  await writeFile(join(root, "src/service.ts"), [
+    "class AuthService {",
+    "  loginUser(req: unknown) {",
+    "    return loginFirst(loginSecond(req))",
+    "  }",
+    "}",
+  ].join("\n"))
+  const goOnly = await run({ query: "login", zoom: 2, ext: ["go"] })
+  expect(goOnly).toContain("imports? example.com/login")
+  expect(goOnly).toContain("func HandleLogin")
+  expect(goOnly).not.toContain("service.ts")
+  const tsCalls = await run({ scope: "src/service.ts", query: "login", zoom: 2 })
+  expect(tsCalls).toContain("method loginUser")
+  expect(tsCalls).toContain("calls? loginFirst")
+  expect(tsCalls).toContain("calls? loginSecond")
+})
+
+test("respects nested .gitignore and skips binary files", async () => {
+  await mkdir(join(root, "src/nested"))
+  await writeFile(join(root, "src/nested/.gitignore"), "secret.ts\n")
+  await writeFile(join(root, "src/nested/secret.ts"), "export function loginSecret() {}")
+  await writeFile(join(root, "src/nested/public.ts"), "export function loginPublic() {}")
+  await writeFile(join(root, "src/binary.ts"), Buffer.from([0x66, 0x00, 0x6f, 0x6f]))
+  const result = await run({ query: "login" })
+  expect(result).not.toContain("secret.ts")
+  expect(result).toContain("public.ts")
+  expect(result).not.toContain("binary.ts")
 })

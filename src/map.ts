@@ -8,6 +8,7 @@ export interface Query {
   zoom?: 0 | 1 | 2
   steps?: number
   bytes?: number
+  ext?: string[]
 }
 
 type Candidate = { path: string; directory: boolean; score: number }
@@ -24,11 +25,26 @@ const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
 
+const control = /^(?:if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield)$/
+
+function tokenize(text: string): string[] {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu) ?? []
+}
+
 function parseIgnoreLine(raw: string, prefix: string): IgnoreRule | undefined {
-  let line = raw.trim()
+  let line = raw.replace(/\r$/, "").replace(/(?<!\\)[ \t]+$/, "").trimStart()
   if (!line || line.startsWith("#")) return undefined
-  const negate = line.startsWith("!")
-  if (negate) line = line.slice(1)
+  let negate = false
+  if (line.startsWith("!")) {
+    negate = true
+    line = line.slice(1)
+  } else if (line.startsWith("\\#") || line.startsWith("\\!")) {
+    line = line.slice(1)
+  }
   if (!line) return undefined
   const dirOnly = line.endsWith("/")
   if (dirOnly) line = line.slice(0, -1)
@@ -56,7 +72,12 @@ function isIgnoredByRules(rules: IgnoreRule[], relPath: string, directory: boole
   return skip
 }
 
-function matchImport(line: string): string | undefined {
+function matchImport(line: string, isGo: boolean): string | undefined {
+  if (isGo) {
+    const go = /^import\s+(?:[\w.]+\s+)?"([^"]{1,120})"/.exec(line)
+    if (go) return go[1]
+    return undefined
+  }
   const js = /\b(?:import|export)\s+(?:[^"']*\s+from\s+)?["']([^"']{1,120})["']/.exec(line)
   if (js) return js[1]
   const dyn = /\b(?:import|require)\(\s*["']([^"']{1,120})["']\s*\)/.exec(line)
@@ -68,6 +89,18 @@ function matchImport(line: string): string | undefined {
   return undefined
 }
 
+function matchDecl(raw: string, line: string): { kind: string; name: string } | undefined {
+  const goMethod = /^func\s+\([^)]{1,120}\)\s+([a-zA-Z_][\w]{0,63})\s*\(/.exec(line)
+  if (goMethod) return { kind: "func", name: goMethod[1] }
+  const decl = /^(?:(?:export|default|public|private|protected|pub|async|static|abstract|override)\s+)*(function|class|interface|const|let|def|fn|func|struct|type|enum|trait|mod)\s+([\w$]{1,64})\b/.exec(line)
+  if (decl) return { kind: decl[1], name: decl[2] }
+  if (raw !== raw.trimStart()) {
+    const method = /^(?:(?:public|private|protected|async|static|override|get|set)\s+)*([a-zA-Z_$][\w$]{0,63})\s*\([^)]*\)(?:\s*:\s*[^{=;]+)?\s*\{$/.exec(line)
+    if (method && !control.test(method[1])) return { kind: "method", name: method[1] }
+  }
+  return undefined
+}
+
 export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal) {
   const steps = limit(input.steps, 1, 64, 24)
   const bytes = limit(input.bytes, 128, 2048, 768)
@@ -75,16 +108,33 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   if ((input.scope?.length ?? 0) > 512) return "STOP invalid_scope"
   const parts = input.scope ? input.scope.split("/") : []
   if (parts.length > 8 || !parts.every(safe)) return "STOP invalid_scope"
+  const exts = new Set(
+    (input.ext ?? [])
+      .map(e => e.trim().replace(/^\./, "").toLowerCase())
+      .filter(e => /^[a-z0-9]{1,12}$/.test(e)),
+  )
   const terms = [...new Set(input.query.slice(0, 200).toLowerCase().match(/[\p{L}\p{N}_]+/gu))]
     .filter(term => !/^(how|what|where|does|the|is|a|an|in|to|find|work|and|for|of|are|which)$/.test(term)).slice(0, 8)
-  const matches = (text: string) => terms.filter(term => text.toLowerCase().includes(term)).length
+  const matchScore = (text: string) => {
+    if (!terms.length) return 0
+    const lower = text.toLowerCase()
+    const tokens = tokenize(text)
+    let total = 0
+    for (const term of terms) {
+      if (tokens.includes(term)) total += 3
+      else if (tokens.some(t => t.startsWith(term))) total += 2
+      else if (lower.includes(term)) total += 1
+    }
+    return total
+  }
+  const matches = (text: string) => matchScore(text) > 0
   const focus = {
     understand: entry,
     debug: /error|fail|validat|guard|check/i,
     extend: /register|plugin|factory|interface|adapter/i,
     test: /test|spec|fixture/i,
   }[input.intent ?? "understand"]
-  const score = (path: string) => matches(path) * 12 + (focus.test(path) ? 8 : 0) +
+  const score = (path: string) => matchScore(path) * 4 + (focus.test(path) ? 8 : 0) +
     (entry.test(path) ? 4 : 0) + (/^(src|lib|packages|app|cmd)$/.test(path) ? 10 : 0) - path.split("/").length
   const scopePath = parts.join("/")
   const hits: Hit[] = []
@@ -168,6 +218,11 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
             continue
           }
           if (!directory && (!child.file || !source.test(path) || /\.(min|generated)\./i.test(path))) continue
+          if (!directory && exts.size > 0) {
+            const dot = child.name.lastIndexOf(".")
+            const ext = dot >= 0 ? child.name.slice(dot + 1).toLowerCase() : ""
+            if (!exts.has(ext)) continue
+          }
           const priority = score(path)
           if (zoom === 0 || (!directory && (matches(path) || (!terms.length && (entry.test(path) || focus.test(path)))))) {
             const role = directory ? "/ directory" : entry.test(path) ? ":1 entry candidate" : ":1 source"
@@ -185,27 +240,48 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       const handle = await open(full, "r")
       const buffer = Buffer.alloc(32769)
       const { bytesRead } = await handle.read(buffer).finally(() => handle.close())
-      if (bytesRead > 32768) partial = true
-      if (buffer.subarray(0, bytesRead).includes(0)) continue
+      if (bytesRead > 32768) {
+        partial = true
+        hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20 })
+      }
+      if (buffer.subarray(0, Math.min(bytesRead, 32768)).includes(0)) continue
       const lines = buffer.toString("utf8", 0, Math.min(bytesRead, 32768)).split("\n")
+      const isGo = item.path.endsWith(".go")
+      let inGoImport = false
       for (const [i, raw] of lines.entries()) {
         const line = raw.trim().slice(0, 512)
         if (!line || /^(\/\/|\/\*|\*|#)/.test(line)) continue
-        const decl = /^(?:(?:export|default|public|pub|async|static|abstract)\s+)*(function|class|interface|const|let|def|fn|func|struct|type|enum|trait|mod)\s+([\w$]{1,64})\b/.exec(line)
-        const name = decl?.[2]
+        if (isGo) {
+          if (/^import\s*\($/.test(line)) { inGoImport = true; continue }
+          if (inGoImport) {
+            if (/^\)$/.test(line)) { inGoImport = false; continue }
+            if (zoom === 2) {
+              const blockImp = /^(?:[\w.]+\s+)?"([^"]{1,120})"/.exec(line)
+              if (blockImp && (!terms.length || matches(blockImp[1]))) {
+                hits.push({ file: item.path, text: `H ${item.path}:${i + 1} imports? ${blockImp[1]}`, score: item.score + 12 + matchScore(blockImp[1]) * 8 })
+              }
+            }
+            continue
+          }
+        }
+        const decl = matchDecl(raw, line)
+        const name = decl?.name
         const weight = item.score + (focus.test(line) ? 6 : 0)
-        const topLevel = raw === raw.trimStart() && (!/^(const|let)$/.test(decl?.[1] ?? "") || line.startsWith("export "))
+        const topLevel = raw === raw.trimStart() && (!/^(const|let)$/.test(decl?.kind ?? "") || line.startsWith("export "))
         if (name && (matches(name) || (topLevel && (matches(item.path) || (!terms.length && entry.test(item.path)))) || (!terms.length && name === "main"))) {
-          hits.push({ file: item.path, text: `H ${item.path}:${i + 1} ${decl[1]} ${name}`, score: weight + 10 + matches(name) * 48 })
+          hits.push({ file: item.path, text: `H ${item.path}:${i + 1} ${decl.kind} ${name}`, score: weight + 10 + matchScore(name) * 16 })
         } else if (zoom === 2) {
-          const imp = matchImport(line)
+          const imp = matchImport(line, isGo)
           if (imp && (!terms.length || matches(line))) {
-            hits.push({ file: item.path, text: `H ${item.path}:${i + 1} imports? ${imp}`, score: weight + 12 + matches(imp) * 24 })
+            hits.push({ file: item.path, text: `H ${item.path}:${i + 1} imports? ${imp}`, score: weight + 12 + matchScore(imp) * 8 })
           } else {
-            const call = [...line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)].find(m => matches(m[1]) && m[1] !== name)
-            if (call) {
+            const seen = new Set<string>()
+            for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
+              const fn = call[1]
+              if (seen.size >= 4 || seen.has(fn) || fn === name || control.test(fn) || !matches(fn)) continue
+              seen.add(fn)
               const member = line[call.index! - 1] === "."
-              hits.push({ file: item.path, text: `H ${item.path}:${i + 1} calls? ${call[1]}`, score: weight + (member ? 16 : 32) })
+              hits.push({ file: item.path, text: `H ${item.path}:${i + 1} calls? ${fn}`, score: weight + (member ? 12 : 24) + matchScore(fn) * 4 })
             }
           }
         }
