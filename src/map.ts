@@ -1,6 +1,14 @@
 import { lstat, open, opendir, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import {
+  compactRows,
+  makeCursorId,
+  PRESETS,
+  saveCursor,
+  takeCursor,
+  type BudgetPreset,
+} from "./budget"
+import {
   compileGlob,
   isIgnoredByRules,
   matchesGlobs,
@@ -30,6 +38,12 @@ export interface Query {
   include?: string[]
   exclude?: string[]
   signatures?: boolean
+  preset?: BudgetPreset
+  cursor?: string
+  offset?: number
+  sample?: "head" | "tail"
+  compact?: boolean
+  stats?: boolean
 }
 
 type Candidate = { path: string; directory: boolean; score: number }
@@ -47,8 +61,10 @@ const limit = (n: number | undefined, min: number, max: number, fallback: number
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
 
 export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal) {
-  const steps = limit(input.steps, 1, 64, 24)
-  const bytes = limit(input.bytes, 128, 2048, 768)
+  const preset = PRESETS[input.preset ?? "normal"] ?? PRESETS.normal
+  const steps = limit(input.steps, 1, 64, preset.steps)
+  const bytes = limit(input.bytes, 128, 2048, preset.bytes)
+  const maxRows = preset.rows
   const zoom = input.zoom ?? 1
   const matchMode: MatchMode = input.match ?? "auto"
   const exportedOnly = Boolean(input.exported)
@@ -128,12 +144,20 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     }
   }
   if (!singleFile && parts.length > 0) await loadIgnore(base, "")
-  const queue: Candidate[] = [{ path: scopePath, directory: !singleFile, score: 0 }]
+  const resumed = takeCursor(input.cursor)
+  const visited = resumed?.visited ?? new Set<string>()
+  const emitted = resumed?.emitted ?? new Set<string>()
+  let dirCount = resumed?.dirs ?? 0
+  let fileCount = resumed?.files ?? 0
+  const queue: Candidate[] = resumed ? [...resumed.queue] : [{ path: scopePath, directory: !singleFile, score: 0 }]
+  if (resumed) hits.push(...resumed.deferred)
 
   while (queue.length && used < steps) {
     signal.throwIfAborted()
     queue.sort((a, b) => b.score - a.score || compare(a.path, b.path))
     const item = queue.shift()!
+    if (visited.has(item.path)) continue
+    visited.add(item.path)
     used++
     const full = join(base, item.path)
     await authorize(item.directory ? "glob" : "read", full)
@@ -143,6 +167,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         continue
       }
       if (item.directory) {
+        dirCount++
         let count = 0
         const children: { name: string; directory: boolean; file: boolean }[] = []
         let hasIgnore = false
@@ -191,12 +216,28 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         }
         continue
       }
+      fileCount++
       const handle = await open(full, "r")
       const buffer = Buffer.alloc(32769)
-      const { bytesRead } = await handle.read(buffer).finally(() => handle.close())
-      if (bytesRead > 32768) {
-        partial = true
-        hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20 })
+      let bytesRead = 0
+      let fileSize = 0
+      try {
+        const fstat = await handle.stat()
+        fileSize = fstat.size
+        const reqOffset = input.offset !== undefined && Number.isInteger(input.offset) && input.offset > 0
+          ? Math.min(input.offset, Math.max(0, fileSize))
+          : 0
+        const readPos = input.sample === "tail" && fileSize > 32768
+          ? fileSize - 32768
+          : reqOffset
+        const res = await handle.read(buffer, 0, 32769, readPos)
+        bytesRead = res.bytesRead
+        if (fileSize > readPos + 32768 || (readPos > 0 && input.sample !== "tail")) {
+          partial = true
+          hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20 })
+        }
+      } finally {
+        await handle.close()
       }
       if (buffer.subarray(0, Math.min(bytesRead, 32768)).includes(0)) continue
       const content = buffer.toString("utf8", 0, Math.min(bytesRead, 32768))
@@ -270,37 +311,79 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     }
   }
   signal.throwIfAborted()
-  const rows: string[] = []
-  let remaining = bytes - 56
+  const rawRows: string[] = []
+  const footerReserve = input.stats ? 96 : 56
+  let remaining = Math.max(40, bytes - footerReserve)
   let omitted = false
-  const sorted = hits.sort((a, b) => b.score - a.score || compare(a.text, b.text))
+  const sorted = hits
+    .filter(h => !emitted.has(h.text))
+    .sort((a, b) => b.score - a.score || compare(a.text, b.text))
   const perFile = new Map<string, number>()
+  const perDir = new Map<string, number>()
   const deferred: Hit[] = []
+  const unemitted: Hit[] = []
   const maxPerFile = singleFile ? Infinity : 3
+  const maxPerDir = singleFile ? Infinity : Math.max(4, Math.ceil(maxRows / 2))
   for (const hit of sorted) {
     const count = perFile.get(hit.file) ?? 0
-    if (count >= maxPerFile) {
+    const dir = hit.file.includes("/") ? hit.file.slice(0, hit.file.indexOf("/")) : ""
+    const dcount = perDir.get(dir) ?? 0
+    if (count >= maxPerFile || dcount >= maxPerDir) {
       deferred.push(hit)
       continue
     }
     const cost = Buffer.byteLength(hit.text) + 1
-    if (cost > remaining || rows.length >= 12) {
+    if (cost > remaining || rawRows.length >= maxRows) {
       omitted = true
+      unemitted.push(hit)
       continue
     }
     perFile.set(hit.file, count + 1)
-    rows.push(hit.text)
+    perDir.set(dir, dcount + 1)
+    emitted.add(hit.text)
+    rawRows.push(hit.text)
     remaining -= cost
   }
   for (const hit of deferred) {
     const cost = Buffer.byteLength(hit.text) + 1
-    if (cost > remaining || rows.length >= 12) {
+    if (cost > remaining || rawRows.length >= maxRows) {
       omitted = true
+      unemitted.push(hit)
       continue
     }
-    rows.push(hit.text)
+    emitted.add(hit.text)
+    rawRows.push(hit.text)
     remaining -= cost
   }
+  const rows = input.compact ? compactRows(rawRows) : rawRows
   const stop = queue.length ? "steps" : partial ? "partial" : omitted ? "output" : rows.length ? "complete" : "no_matches"
-  return [...rows, `STOP ${stop} ${used}/${steps}${omitted ? " clipped" : ""}`].join("\n")
+  const lines = [...rows, `STOP ${stop} ${used}/${steps}${omitted ? " clipped" : ""}`]
+  let totalBytes = lines.reduce((sum, l) => sum + Buffer.byteLength(l) + 1, -1)
+  if (input.stats) {
+    const statsLine = `STATS dirs=${dirCount} files=${fileCount} hits=${hits.length}`
+    if (totalBytes + Buffer.byteLength(statsLine) + 1 <= bytes) {
+      lines.push(statsLine)
+      totalBytes += Buffer.byteLength(statsLine) + 1
+    }
+  }
+  if (queue.length || unemitted.length) {
+    const cursorId = makeCursorId()
+    saveCursor({
+      id: cursorId,
+      queue,
+      deferred: unemitted.slice(0, 64),
+      emitted,
+      visited,
+      usedTotal: (resumed?.usedTotal ?? 0) + used,
+      dirs: dirCount,
+      files: fileCount,
+    })
+    const nextParts = [`NEXT cursor=${cursorId}`]
+    if (scopePath) nextParts.push(`scope=${scopePath}`)
+    const nextLine = nextParts.join(" ")
+    if (totalBytes + Buffer.byteLength(nextLine) + 1 <= bytes) {
+      lines.push(nextLine)
+    }
+  }
+  return lines.join("\n")
 }

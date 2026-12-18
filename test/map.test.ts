@@ -189,3 +189,25 @@ test("detects multiline JS/TS imports and normalizes relative backslash scopes",
   const result = await run({ scope: "src\\multi.ts", query: "login", zoom: 2 })
   expect(result).toContain("H src/multi.ts:1 imports? ./login")
 })
+
+test("supports budget presets, continuation cursors without duplicates, compact prefixes, stats, and tail sampling", async () => {
+  for (let i = 0; i < 8; i++) await writeFile(join(root, `src/item${i}.ts`), `export function loginItem${i}() {}`)
+  const first = await run({ query: "login", preset: "tiny", stats: true })
+  expect(first).toContain("STOP ")
+  expect(first).toContain("NEXT cursor=")
+  expect(Buffer.byteLength(first)).toBeLessThanOrEqual(384)
+  const cursorMatch = /cursor=(c_[a-z0-9]+)/.exec(first)
+  expect(cursorMatch).toBeTruthy()
+  const second = await run({ query: "login", preset: "deep", cursor: cursorMatch![1], stats: true })
+  expect(second).toContain("STATS ")
+  const firstRows = first.split("\n").filter(l => l.startsWith("H "))
+  const secondRows = second.split("\n").filter(l => l.startsWith("H "))
+  for (const row of firstRows) expect(secondRows).not.toContain(row)
+
+  const compact = await run({ query: "login", scope: "src", compact: true })
+  expect(compact).toContain("@ src/")
+
+  await writeFile(join(root, "src/big.ts"), " ".repeat(40000) + "\nexport function loginTail() {}\n")
+  const tail = await run({ scope: "src/big.ts", query: "login", sample: "tail" })
+  expect(tail).toContain("function loginTail")
+})
