@@ -1,6 +1,6 @@
 # opencode-carto
 
-A tiny, zero-dependency, read-only code-mapping plugin for OpenCode. It adds a budget-bounded `carto` tool and a read-only `carto` subagent that locate entry points, symbols, imports, and potential call sites without dumping full files into context.
+Stable, zero-dependency, read-only repository intelligence plugin for OpenCode. Adds a budget-bounded `carto` tool and a read-only `carto` subagent that locate entry points, symbols, resolved imports, call hints, error origins, routes, and configs without dumping full files into context.
 
 ## Install
 
@@ -16,45 +16,111 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `query` | `string` (1–200 chars) | *required* | Concise keywords or identifiers. |
-| `scope` | `string` | repo root | Relative directory or single file using `/`. |
-| `intent` | `"understand" \| "extend" \| "debug" \| "test"` | `"understand"` | Biases ranking toward entry points, registration/adapters, guards/errors, or tests. |
-| `zoom` | `0 \| 1 \| 2` | `1` | `0` layout & manifests, `1` declarations, `2` declarations + imports + call hints. |
-| `steps` | `integer` (1–64) | `24` | Max filesystem entries visited. |
-| `bytes` | `integer` (128–2048) | `768` | Max UTF-8 response size including the `STOP` footer. |
-| `ext` | `string[]` (max 12) | all supported | Optional file extensions to include (e.g. `["ts", "go"]`). |
+| `query` | `string` (1–200 chars) | *required* | Concise keywords, identifiers, or stack trace fragment. |
+| `scope` | `string` | repo root | Relative directory or single file (`/` or `\` normalized; traversal blocked). |
+| `intent` | see below | `"understand"` | Biases ranking and extraction toward the task goal. |
+| `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
+| `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full"` | `"normal"` | Budget preset controlling default `steps`, `bytes`, and row cap. |
+| `steps` | `integer` (1–64) | preset | Max filesystem entries visited. |
+| `bytes` | `integer` (128–2048) | preset | Max UTF-8 response size including footers. |
+| `ext` | `string[]` (max 12) | all supported | File extensions to include (e.g. `["ts", "go"]`). |
+| `match` | `"auto" \| "exact" \| "prefix" \| "fuzzy"` | `"auto"` | Identifier matching strategy. |
+| `kind` | `string[]` (max 12) | all | Symbol kinds (`function`, `class`, `method`, `interface`, `type`, `struct`, etc.). |
+| `exported` | `boolean` | `false` | Return only exported/public declarations. |
+| `include` | `string[]` (max 12) | all | Glob patterns to include. |
+| `exclude` | `string[]` (max 12) | none | Glob patterns to exclude. |
+| `signatures` | `boolean` | `false` | Append compact symbol signatures. |
+| `cursor` | `string` | none | Resume token from `NEXT cursor=...` without duplicate rows. |
+| `offset` | `integer` (>= 0) | `0` | Byte offset for large-file navigation. |
+| `sample` | `"head" \| "tail"` | `"head"` | Read the start or end window of files > 32 KiB. |
+| `compact` | `boolean` | `false` | Factor out shared directory prefix (`@ dir/`). |
+| `stats` | `boolean` | `false` | Append `STATS dirs=.. files=.. hits=..`. |
 
-### Output format
+### Intents
 
-Each line is prefixed with its confidence level:
+| Intent | Purpose |
+| --- | --- |
+| `understand` | Entry points, structure, and key symbols. |
+| `extend` | Plugin, factory, interface, and adapter registration points. |
+| `debug` | Guards, validation, checks, and git-modified files. |
+| `test` | Test suites, specs, mocks, and fixtures. |
+| `dependencies` | Local modules and packages imported by a file/scope. |
+| `dependents` | Reverse lookup of modules importing a target file/symbol. |
+| `related` | Companion files (tests, specs, types, stories) and direct imports. |
+| `exports` | Public declarations and barrel re-exports. |
+| `impact` | Potentially affected consumers, call sites, and tests. |
+| `error` | Error/exception origins and parsed stack trace frames. |
+| `changes` | Currently modified/staged working-tree files (graceful git fallback). |
+| `architecture` | Workspaces, manifests, entry points, OpenCode/NestJS hooks. |
+| `routes` | Express/Fastify/Hono, Next.js, FastAPI/Flask, Django routes and React hooks. |
+| `config` | Project config, env, build, and workspace files. |
 
-- `D` — Directly observed directory, source file, or manifest (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `tsconfig.json`, `pom.xml`, `build.gradle(.kts)`, `Gemfile`, `composer.json`).
-- `H` — Heuristic match (declaration, class/Go receiver method, import edge, potential call site, or `truncated >32KB` notice).
+### Confidence markers & footers
 
-Every response ends with a stop footer:
+- `D` — Directly observed directory, file, manifest, workspace, config, or changed file.
+- `R` — Resolved local import, re-export, or companion-file relationship (supports relative paths and `tsconfig.json` `paths` aliases).
+- `H` — Heuristic match (declaration, signature, call hint, unresolved import, framework hit, stack frame, error origin, or `truncated >32KB`).
+
+Every response ends with:
 
 ```text
 STOP <complete|partial|steps|output|no_matches|invalid_scope> <used>/<steps>[ clipped]
 ```
 
-## Subagent: `carto`
+Optional footers (included only when within `bytes`):
 
-The plugin registers/configures a read-only `carto` subagent capped at `maxTokens: 512` and `steps <= 8`. It denies all tools by default and allows only:
+- `STATS dirs=<d> files=<f> hits=<h>` (when `stats: true`)
+- `NEXT cursor=c_<id>[ scope=<scope>]` (when more results or queue entries remain)
 
-`carto`, `read`, `glob`, `grep`, `aft_outline`, `aft_zoom`, `aft_callgraph`
+## Configuration
 
-## Features
+Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weaken safety limits):
 
-- **Per-file diversity cap:** Caps directory searches at 3 hits per file in pass 1 (backfilling remaining slots in pass 2) so one noisy file cannot crowd out the rest of the repo. Single-file scopes are uncapped.
-- **Token-aware scoring:** Splits camelCase, snake_case, and punctuation so exact token matches outrank prefix and substring matches.
-- **`.gitignore` support:** Respects root and nested `.gitignore` rules (globs, directory-only `/`, `!negation`, escaped `\#`/`\!`) alongside built-in skip directories (`node_modules`, `dist`, `build`, `vendor`, `target`, etc.).
-- **Multi-language parsing:** JS/TS (including bare class methods and `import`/`export`/`require`), Python (`def`/`class` and imports), Rust (`fn`/`struct`/`trait`/`mod`/`use`), and Go (`func`, receiver methods, single-line and `import (...)` blocks).
-- **Safety:** Permission-checks every directory/file (`glob`/`read`), blocks path traversal and symlinks via `lstat` + `realpath`, skips binary files, caps reads at 32 KiB (emitting `truncated >32KB` when clipped), and honors `AbortSignal`.
+```json
+{
+  "preset": "quick",
+  "preferredDirs": ["src", "packages", "apps"],
+  "exclude": ["**/*.generated.ts", "**/__snapshots__/**"],
+  "entryPoints": ["bootstrap.ts", "worker.ts"],
+  "languages": ["ts", "tsx"],
+  "cache": {
+    "enabled": true,
+    "maxEntries": 256
+  }
+}
+```
+
+`.cartoignore` is supported alongside `.gitignore` (root and nested directories).
+
+## Safety guarantees
+
+- Read-only operation with zero extra runtime dependencies (`@opencode/plugin` only).
+- Permission checks (`glob` / `read`) on every filesystem access, including cached reads.
+- Path traversal and symlink protection via `lstat` + `realpath`.
+- Strict UTF-8 byte and step budgets, `AbortSignal` support throughout, deterministic ordering.
+- No network requests, no background services, no persistent cache by default.
+
+## Compatibility
+
+| `opencode-carto` | `@opencode/plugin` | Node / Bun |
+| --- | --- | --- |
+| `1.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
+
+## Upgrading from `0.x`
+
+- `0.3.0 → 0.4.0`: Added `match`, `kind`, `exported`, `include`, `exclude`, `signatures`, multiline parsing, comment/string stripping. Defaults remain backward-compatible.
+- `0.4.0 → 0.5.0`: Added `preset`, `cursor`, `offset`, `sample`, `compact`, `stats`, and `NEXT` continuation lines.
+- `0.5.0 → 0.6.0`: Resolved relative/alias imports emit `R` instead of `H`; added `dependencies`, `dependents`, `related`, `exports`.
+- `0.6.0 → 0.7.0`: Added `impact`, `error`, `changes`, stack trace parsing, and git-aware ranking.
+- `0.7.0 → 0.8.0`: Added `architecture`, `routes`, `config`, framework detectors, and Java/Kotlin/C#/PHP/Ruby/C/C++/Swift imports.
+- `0.8.0 → 0.9.0`: Added `.carto.json`, `.cartoignore`, bounded LRU file cache, and `bench/map.bench.ts`.
+- `0.9.0 → 1.0.0`: Stabilized public schema, output contract, cross-platform CI matrix (Linux/Windows/macOS), and docs.
 
 ## Development
 
 ```bash
 bun run release:check   # typecheck + build + bun test
+bun run bench/map.bench.ts
 ```
 
 ## License
