@@ -256,3 +256,23 @@ test("detects routes, architecture hooks, config files, and expanded language im
   const java = await run({ scope: "src/Main.java", query: "Auth", zoom: 2 })
   expect(java).toContain("imports? com.example.Auth")
 })
+
+test("loads .carto.json, respects .cartoignore, and caches with mtime invalidation", async () => {
+  await writeFile(join(root, ".cartoignore"), "skipme.ts\n")
+  await writeFile(join(root, "src/skipme.ts"), "export function loginSkipMe() {}")
+  await writeFile(join(root, "src/cached.ts"), "export function loginV1() {}")
+  await writeFile(join(root, ".carto.json"), JSON.stringify({
+    preset: "quick",
+    exclude: ["**/excluded.ts"],
+    cache: { enabled: true, maxEntries: 32 },
+  }))
+  await writeFile(join(root, "src/excluded.ts"), "export function loginExcluded() {}")
+  const first = await run({ query: "login" })
+  expect(first).not.toContain("skipme.ts")
+  expect(first).not.toContain("excluded.ts")
+  expect(first).toContain("loginV1")
+  await writeFile(join(root, "src/cached.ts"), "export function loginV2Longer() {}")
+  const second = await run({ query: "login" })
+  expect(second).toContain("loginV2Longer")
+  expect(second).not.toContain("loginV1")
+})

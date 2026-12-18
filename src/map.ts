@@ -17,6 +17,10 @@ import {
   type IgnoreRule,
 } from "./glob"
 import {
+  loadCartoConfig,
+  sessionFileCache,
+} from "./config"
+import {
   CONFIG_FILE,
   detectFrameworkHits,
   WORKSPACE_FILE,
@@ -94,7 +98,11 @@ const limit = (n: number | undefined, min: number, max: number, fallback: number
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
 
 export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal) {
-  const preset = PRESETS[input.preset ?? "normal"] ?? PRESETS.normal
+  const base = await realpath(root)
+  const config = await loadCartoConfig(base, authorize, signal)
+  if (config.cache?.maxEntries) sessionFileCache.configure(config.cache.maxEntries)
+  const useCache = config.cache?.enabled === true
+  const preset = PRESETS[input.preset ?? config.preset ?? "normal"] ?? PRESETS.normal
   const steps = limit(input.steps, 1, 64, preset.steps)
   const bytes = limit(input.bytes, 128, 2048, preset.bytes)
   const maxRows = preset.rows
@@ -103,7 +111,10 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const showSignatures = Boolean(input.signatures)
   const kinds = new Set((input.kind ?? []).map(k => k.trim().toLowerCase()).filter(Boolean))
   const includeGlobs = (input.include ?? []).slice(0, 12).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
-  const excludeGlobs = (input.exclude ?? []).slice(0, 12).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
+  const excludeGlobs = [...(config.exclude ?? []), ...(input.exclude ?? [])]
+    .slice(0, 24).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
+  const preferredDirs = new Set((config.preferredDirs ?? []).map(d => d.replace(/\/+$/, "")))
+  const customEntries = new Set((config.entryPoints ?? []).map(e => e.toLowerCase()))
 
   if ((input.scope?.length ?? 0) > 512) return "STOP invalid_scope"
   // Reject absolute Windows/POSIX paths before normalizing relative separators
@@ -115,7 +126,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   if (parts.length > 8 || !parts.every(safe)) return "STOP invalid_scope"
 
   const exts = new Set(
-    (input.ext ?? [])
+    (input.ext?.length ? input.ext : (config.languages ?? []))
       .map(e => e.trim().replace(/^\./, "").toLowerCase())
       .filter(e => /^[a-z0-9]{1,12}$/.test(e)),
   )
@@ -147,17 +158,23 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     config: /config|env|workspace|tsconfig|package/i,
   }[intent]
   const exportedOnly = Boolean(input.exported) || intent === "exports"
+  const isEntryPath = (path: string) => {
+    if (entry.test(path)) return true
+    if (!customEntries.size) return false
+    const slash = path.lastIndexOf("/")
+    const baseName = (slash >= 0 ? path.slice(slash + 1) : path).toLowerCase()
+    return customEntries.has(baseName)
+  }
   const score = (path: string) => matchScore(path) * 4 + (focus.test(path) ? 8 : 0) +
-    (entry.test(path) ? 4 : 0) + (/^(src|lib|packages|app|cmd)$/.test(path) ? 10 : 0) - path.split("/").length
+    (isEntryPath(path) ? 4 : 0) + (/^(src|lib|packages|app|cmd)$/.test(path) || preferredDirs.has(path) ? 10 : 0) - path.split("/").length
   const scopePath = parts.join("/")
   const hits: Hit[] = []
   const ignoreRules: IgnoreRule[] = []
   let used = 0
   let partial = false
   let singleFile = false
-  const base = await realpath(root)
-  const loadIgnore = async (dir: string, prefix: string) => {
-    const file = join(dir, ".gitignore")
+  const loadIgnore = async (dir: string, prefix: string, fileName = ".gitignore") => {
+    const file = join(dir, fileName)
     const stat = await lstat(file).catch(() => undefined)
     if (!stat?.isFile() || stat.isSymbolicLink()) return
     await authorize("read", file)
@@ -188,7 +205,10 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       singleFile = true
     }
   }
-  if (!singleFile && parts.length > 0) await loadIgnore(base, "")
+  if (!singleFile && parts.length > 0) {
+    await loadIgnore(base, "", ".gitignore")
+    await loadIgnore(base, "", ".cartoignore")
+  }
   const tsPaths: TsPaths | undefined = (zoom === 2 || isRelIntent) ? await loadTsPaths(base, authorize, signal) : undefined
   const targetFile = singleFile ? scopePath : undefined
   const changedFiles = (intent === "changes" || intent === "impact" || intent === "debug")
@@ -225,6 +245,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         let count = 0
         const children: { name: string; directory: boolean; file: boolean }[] = []
         let hasIgnore = false
+        let hasCartoIgnore = false
         for await (const child of await opendir(full)) {
           signal.throwIfAborted()
           if (++count > 256) {
@@ -235,10 +256,15 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
             hasIgnore = true
             continue
           }
+          if (child.name === ".cartoignore" && !child.isSymbolicLink() && child.isFile()) {
+            hasCartoIgnore = true
+            continue
+          }
           if (!safe(child.name) || child.isSymbolicLink()) continue
           children.push({ name: child.name, directory: child.isDirectory(), file: child.isFile() })
         }
-        if (hasIgnore) await loadIgnore(full, item.path)
+        if (hasIgnore) await loadIgnore(full, item.path, ".gitignore")
+        if (hasCartoIgnore) await loadIgnore(full, item.path, ".cartoignore")
         for (const child of children) {
           const path = normalizePosix(item.path ? `${item.path}/${child.name}` : child.name)
           const directory = child.directory
@@ -290,30 +316,44 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         continue
       }
       fileCount++
-      const handle = await open(full, "r")
-      const buffer = Buffer.alloc(32769)
-      let bytesRead = 0
-      let fileSize = 0
-      try {
-        const fstat = await handle.stat()
-        fileSize = fstat.size
-        const reqOffset = input.offset !== undefined && Number.isInteger(input.offset) && input.offset > 0
-          ? Math.min(input.offset, Math.max(0, fileSize))
-          : 0
-        const readPos = input.sample === "tail" && fileSize > 32768
-          ? fileSize - 32768
-          : reqOffset
-        const res = await handle.read(buffer, 0, 32769, readPos)
-        bytesRead = res.bytesRead
-        if (fileSize > readPos + 32768 || (readPos > 0 && input.sample !== "tail")) {
-          partial = true
-          hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20 })
+      let content = ""
+      let isTruncated = false
+      let isBinary = false
+      const reqOffset = input.offset !== undefined && Number.isInteger(input.offset) && input.offset > 0 ? input.offset : 0
+      const canCache = useCache && reqOffset === 0 && input.sample !== "tail"
+      const statInfo = canCache ? await lstat(full).catch(() => undefined) : undefined
+      const cached = canCache && statInfo ? sessionFileCache.get(full, statInfo.mtimeMs, statInfo.size) : undefined
+      if (cached) {
+        content = cached.content
+        isTruncated = cached.truncated
+        isBinary = cached.binary
+      } else {
+        const handle = await open(full, "r")
+        const buffer = Buffer.alloc(32769)
+        try {
+          const fstat = await handle.stat()
+          const fileSize = fstat.size
+          const clampedOffset = Math.min(reqOffset, Math.max(0, fileSize))
+          const readPos = input.sample === "tail" && fileSize > 32768
+            ? fileSize - 32768
+            : clampedOffset
+          const res = await handle.read(buffer, 0, 32769, readPos)
+          const bytesRead = res.bytesRead
+          isTruncated = fileSize > readPos + 32768 || (readPos > 0 && input.sample !== "tail")
+          isBinary = buffer.subarray(0, Math.min(bytesRead, 32768)).includes(0)
+          content = isBinary ? "" : buffer.toString("utf8", 0, Math.min(bytesRead, 32768))
+          if (canCache) {
+            sessionFileCache.set(full, { mtimeMs: fstat.mtimeMs, size: fstat.size, content, truncated: isTruncated, binary: isBinary })
+          }
+        } finally {
+          await handle.close()
         }
-      } finally {
-        await handle.close()
       }
-      if (buffer.subarray(0, Math.min(bytesRead, 32768)).includes(0)) continue
-      const content = buffer.toString("utf8", 0, Math.min(bytesRead, 32768))
+      if (isTruncated) {
+        partial = true
+        hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20 })
+      }
+      if (isBinary) continue
       const rawLines = content.split("\n")
       const strippedLines = stripCommentsAndStrings(content, item.path)
       const declLines = new Set<number>()
