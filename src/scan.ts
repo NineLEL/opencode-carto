@@ -192,6 +192,11 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
   const isGo = filePath.endsWith(".go")
   const isPy = filePath.endsWith(".py")
   const isRs = filePath.endsWith(".rs")
+  const isC = /\.(?:c|cpp|cc|cxx|h|hpp)$/i.test(filePath)
+  const isRb = filePath.endsWith(".rb")
+  const isJvmOrSwift = /\.(?:java|kt|swift)$/i.test(filePath)
+  const isCs = filePath.endsWith(".cs")
+  const isPhp = filePath.endsWith(".php")
   let inGoBlock = false
   let pendingFromLine: number | undefined
   let pendingText = ""
@@ -200,6 +205,36 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i].trim().slice(0, 512)
     if (!line || /^(\/\/|\/\*|\*)/.test(line)) continue
+
+    if (isC) {
+      const inc = /^#include\s+[<"]([^>"]{1,120})[>"]/.exec(line)
+      if (inc) results.push({ specifier: inc[1], line: i + 1 })
+      continue
+    }
+
+    if (isRb) {
+      const rb = /^(?:require_relative|require)\s+["']([^"']{1,120})["']/.exec(line)
+      if (rb) results.push({ specifier: rb[1], line: i + 1 })
+      continue
+    }
+
+    if (isJvmOrSwift) {
+      const imp = /^import\s+(?:static\s+)?([\w.*]{1,120})/.exec(line)
+      if (imp) results.push({ specifier: imp[1], line: i + 1 })
+      continue
+    }
+
+    if (isCs) {
+      const us = /^using\s+(?:static\s+)?([\w.]{1,120});/.exec(line)
+      if (us) results.push({ specifier: us[1], line: i + 1 })
+      continue
+    }
+
+    if (isPhp) {
+      const ph = /^(?:use\s+([\w\\]{1,120})|(?:require|include)(?:_once)?\s*\(?\s*["']([^"']{1,120})["'])/.exec(line)
+      if (ph) results.push({ specifier: ph[1] ?? ph[2], line: i + 1 })
+      continue
+    }
 
     if (isGo) {
       if (/^import\s*\($/.test(line)) { inGoBlock = true; continue }

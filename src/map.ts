@@ -17,6 +17,11 @@ import {
   type IgnoreRule,
 } from "./glob"
 import {
+  CONFIG_FILE,
+  detectFrameworkHits,
+  WORKSPACE_FILE,
+} from "./frameworks"
+import {
   ERROR_ORIGIN,
   getChangedFiles,
   parseStackTrace,
@@ -48,6 +53,9 @@ export type Intent =
   | "impact"
   | "error"
   | "changes"
+  | "architecture"
+  | "routes"
+  | "config"
 
 export interface Query {
   query: string
@@ -134,6 +142,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     impact: /test|spec|service|handler/i,
     error: /error|fail|throw|catch|validat|guard|exception/i,
     changes: entry,
+    architecture: /plugin|module|package|server|app|index|main/i,
+    routes: /route|controller|endpoint|api|page|layout|url/i,
+    config: /config|env|workspace|tsconfig|package/i,
   }[intent]
   const exportedOnly = Boolean(input.exported) || intent === "exports"
   const score = (path: string) => matchScore(path) * 4 + (focus.test(path) ? 8 : 0) +
@@ -233,9 +244,21 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
           const directory = child.directory
           if (isIgnoredByRules(ignoreRules, path, directory)) continue
           if (excludeGlobs.length && matchesGlobs(excludeGlobs, path, directory)) continue
+          const isConfig = !directory && child.file && CONFIG_FILE.test(child.name)
+          const isWorkspace = !directory && child.file && WORKSPACE_FILE.test(child.name)
+          if (intent === "config" && isConfig) {
+            hits.push({ file: path, text: `D ${path}:1 config`, score: score(path) + 32 })
+            continue
+          }
+          if (intent === "architecture" && isWorkspace) {
+            hits.push({ file: path, text: `D ${path}:1 workspace`, score: score(path) + 40 })
+            continue
+          }
           const isManifest = !directory && child.file && manifest.test(child.name)
           if (isManifest) {
-            if (zoom === 0) hits.push({ file: path, text: `D ${path}:1 manifest`, score: score(path) + 2 })
+            if (zoom === 0 || intent === "architecture" || intent === "config") {
+              hits.push({ file: path, text: `D ${path}:1 manifest`, score: score(path) + (intent === "architecture" ? 28 : 2) })
+            }
             continue
           }
           if (!directory && (!child.file || !source.test(path) || /\.(min|generated)\./i.test(path))) continue
@@ -294,6 +317,18 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       const rawLines = content.split("\n")
       const strippedLines = stripCommentsAndStrings(content, item.path)
       const declLines = new Set<number>()
+
+      if (intent === "routes" || intent === "architecture") {
+        for (const fh of detectFrameworkHits(item.path, rawLines, intent)) {
+          if (!terms.length || matches(fh.label) || matches(item.path)) {
+            hits.push({
+              file: item.path,
+              text: `H ${item.path}:${fh.line} ${fh.label}`,
+              score: item.score + fh.scoreBoost + matchScore(fh.label) * 6,
+            })
+          }
+        }
+      }
 
       for (let i = 0; i < rawLines.length; i++) {
         const raw = rawLines[i]

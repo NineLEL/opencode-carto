@@ -26,7 +26,7 @@ export default Plugin.define({
             properties: {
               query: { type: "string", minLength: 1, maxLength: 200 },
               scope: { type: "string", description: "Relative directory or file using /" },
-              intent: { enum: ["understand", "extend", "test", "debug", "dependencies", "dependents", "related", "exports", "impact", "error", "changes"], type: "string" },
+              intent: { enum: ["understand", "extend", "test", "debug", "dependencies", "dependents", "related", "exports", "impact", "error", "changes", "architecture", "routes", "config"], type: "string" },
               zoom: { type: "integer", minimum: 0, maximum: 2 },
               steps: { type: "integer", minimum: 1, maximum: 64 },
               bytes: { type: "integer", minimum: 128, maximum: 2048 },
