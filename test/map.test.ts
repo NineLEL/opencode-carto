@@ -228,3 +228,15 @@ test("resolves relative imports, tsconfig path aliases, barrel re-exports, depen
   const related = await run({ scope: "src/login.ts", query: "login", intent: "related" })
   expect(related).toContain("src/login.ts")
 })
+
+test("supports impact, error origin, stack trace parsing, and graceful git fallback", async () => {
+  await writeFile(join(root, "src/errors.ts"), 'export function failLogin() {\n  throw new Error("bad login")\n}\n')
+  const impact = await run({ query: "login", intent: "impact" })
+  expect(impact).toContain("H test/login.test.ts:1 tests? login")
+  expect(impact).toContain("R src/index.ts:1 imports src/login.ts")
+  const err = await run({ query: "at login (src/errors.ts:2:3)", intent: "error" })
+  expect(err).toContain("H src/errors.ts:2 stack frame")
+  expect(err).toContain("H src/errors.ts:2 error origin")
+  const changes = await run({ query: "login", intent: "changes" })
+  expect(changes).toContain("STOP ")
+})

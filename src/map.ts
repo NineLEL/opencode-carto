@@ -17,6 +17,12 @@ import {
   type IgnoreRule,
 } from "./glob"
 import {
+  ERROR_ORIGIN,
+  getChangedFiles,
+  parseStackTrace,
+  TEST_FILE,
+} from "./git"
+import {
   isCompanionFile,
   loadTsPaths,
   resolveModule,
@@ -39,6 +45,9 @@ export type Intent =
   | "dependents"
   | "related"
   | "exports"
+  | "impact"
+  | "error"
+  | "changes"
 
 export interface Query {
   query: string
@@ -112,16 +121,19 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   }
   const matches = (text: string) => matchScore(text) > 0
   const intent: Intent = input.intent ?? "understand"
-  const isRelIntent = intent === "dependencies" || intent === "dependents" || intent === "related" || intent === "exports"
+  const isRelIntent = intent === "dependencies" || intent === "dependents" || intent === "related" || intent === "exports" || intent === "impact"
   const focus = {
     understand: entry,
     debug: /error|fail|validat|guard|check/i,
     extend: /register|plugin|factory|interface|adapter/i,
-    test: /test|spec|fixture/i,
+    test: /test|spec|fixture|mock/i,
     dependencies: entry,
     dependents: entry,
-    related: /test|spec|types|stories/i,
+    related: /test|spec|types|stories|mock|fixture/i,
     exports: entry,
+    impact: /test|spec|service|handler/i,
+    error: /error|fail|throw|catch|validat|guard|exception/i,
+    changes: entry,
   }[intent]
   const exportedOnly = Boolean(input.exported) || intent === "exports"
   const score = (path: string) => matchScore(path) * 4 + (focus.test(path) ? 8 : 0) +
@@ -168,6 +180,13 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   if (!singleFile && parts.length > 0) await loadIgnore(base, "")
   const tsPaths: TsPaths | undefined = (zoom === 2 || isRelIntent) ? await loadTsPaths(base, authorize, signal) : undefined
   const targetFile = singleFile ? scopePath : undefined
+  const changedFiles = (intent === "changes" || intent === "impact" || intent === "debug")
+    ? await getChangedFiles(base, signal)
+    : new Set<string>()
+  const stackFrames = intent === "error" || intent === "debug" ? parseStackTrace(input.query) : []
+  for (const frame of stackFrames) {
+    hits.push({ file: frame.file, text: `H ${frame.file}:${frame.line} stack frame`, score: 90 })
+  }
   const resumed = takeCursor(input.cursor)
   const visited = resumed?.visited ?? new Set<string>()
   const emitted = resumed?.emitted ?? new Set<string>()
@@ -226,8 +245,11 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
             const ext = dot >= 0 ? child.name.slice(dot + 1).toLowerCase() : ""
             if (!exts.has(ext)) continue
           }
-          const priority = score(path)
-          if (intent === "related" && !directory && targetFile && isCompanionFile(targetFile, path)) {
+          const changedBoost = changedFiles.has(path) ? 20 : 0
+          const priority = score(path) + changedBoost
+          if (intent === "changes" && !directory && changedFiles.has(path)) {
+            hits.push({ file: path, text: `D ${path}:1 changed`, score: priority + 45 })
+          } else if (intent === "related" && !directory && targetFile && isCompanionFile(targetFile, path)) {
             hits.push({ file: path, text: `R ${path}:1 companion ${targetFile}`, score: priority + 40 })
           } else if (intent === "related" && !directory && !targetFile && terms.length && matches(path)) {
             hits.push({ file: path, text: `D ${path}:1 related candidate`, score: priority + 20 })
@@ -298,7 +320,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         }
       }
 
-      if (zoom === 2 || isRelIntent) {
+      if (zoom === 2 || isRelIntent || intent === "error") {
         const imports = extractImports(rawLines, item.path)
         const importLines = new Set(imports.map(imp => imp.line - 1))
         for (const imp of imports) {
@@ -355,6 +377,22 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
             }
             continue
           }
+          if (intent === "impact") {
+            const hitsTarget = (targetFile && resolved === targetFile) ||
+              (terms.length > 0 && (matches(imp.specifier) || (resolved ? matches(resolved) : false) || (imp.aliases?.some(matches) ?? false)))
+            if (hitsTarget) {
+              const target = resolved ?? imp.specifier
+              const conf = resolved ? "R" : "H"
+              const q = resolved ? "" : "?"
+              const isTest = TEST_FILE.test(item.path)
+              hits.push({
+                file: item.path,
+                text: `${isTest ? "H" : conf} ${item.path}:${imp.line} ${isTest ? "tests?" : relLabel + q} ${target}`,
+                score: item.score + (isTest ? 34 : resolved ? 40 : 20) + matchScore(target) * 8,
+              })
+            }
+            continue
+          }
           if (!kinds.size && !exportedOnly && (!terms.length || matches(imp.specifier) || (imp.aliases?.some(matches) ?? false) || matches(rawLines[imp.line - 1] ?? ""))) {
             const target = resolved ?? imp.specifier
             const conf = resolved ? "R" : "H"
@@ -366,9 +404,18 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
             })
           }
         }
-        if (zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) {
+        if ((zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) || intent === "impact" || intent === "error") {
           for (let i = 0; i < strippedLines.length; i++) {
             if (declLines.has(i) || importLines.has(i)) continue
+            const rawLine = rawLines[i].trim().slice(0, 512)
+            if (intent === "error" && ERROR_ORIGIN.test(rawLine) && (!terms.length || matches(rawLine))) {
+              hits.push({
+                file: item.path,
+                text: `H ${item.path}:${i + 1} error origin`,
+                score: item.score + 36 + matchScore(rawLine) * 8,
+              })
+              continue
+            }
             const line = strippedLines[i].trim().slice(0, 512)
             if (!line) continue
             const weight = item.score + (focus.test(line) ? 6 : 0)
@@ -381,9 +428,10 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
               seen.add(fn)
               const member = line[call.index! - 1] === "."
               const exactBonus = terms.includes(fn.toLowerCase()) ? 12 : 0
+              const isTest = intent === "impact" && TEST_FILE.test(item.path)
               hits.push({
                 file: item.path,
-                text: `H ${item.path}:${i + 1} calls? ${fn}`,
+                text: `H ${item.path}:${i + 1} ${isTest ? "tests?" : "calls?"} ${fn}`,
                 score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
               })
             }
