@@ -151,3 +151,41 @@ test("respects nested .gitignore and skips binary files", async () => {
   expect(result).toContain("public.ts")
   expect(result).not.toContain("binary.ts")
 })
+
+test("supports match modes, kind/exported filters, include/exclude globs, and signatures", async () => {
+  await writeFile(join(root, "src/auth.ts"), [
+    "export function authenticate(",
+    "  user: string,",
+    "): boolean { return true }",
+    "function authenticateInternal() {}",
+    "export class Authenticator {}",
+    "// authenticate()",
+    'const msg = "authenticate()"',
+  ].join("\n"))
+  const exact = await run({ query: "authenticate", match: "exact", exported: true, kind: ["function"], signatures: true, exclude: ["**/*.test.ts"] })
+  expect(exact).toContain("function authenticate — export function authenticate( user: string, ): boolean")
+  expect(exact).not.toContain("authenticateInternal")
+  expect(exact).not.toContain("Authenticator")
+  expect(exact).not.toContain("test/login.test.ts")
+  const prefix = await run({ query: "auth", match: "prefix", kind: ["class"] })
+  expect(prefix).toContain("class Authenticator")
+  expect(prefix).not.toContain("function authenticate")
+  const fuzzy = await run({ query: "athntct", match: "fuzzy", kind: ["function"], exported: true })
+  expect(fuzzy).toContain("function authenticate")
+  const callsOnly = await run({ scope: "src/auth.ts", query: "authenticate", zoom: 2 })
+  expect(callsOnly).not.toContain("calls? authenticate")
+  const inc = await run({ query: "login", include: ["src/*"] })
+  expect(inc).toContain("src/login.ts")
+  expect(inc).not.toContain("test/login.test.ts")
+})
+
+test("detects multiline JS/TS imports and normalizes relative backslash scopes", async () => {
+  await writeFile(join(root, "src/multi.ts"), [
+    "import {",
+    "  login as doLogin,",
+    '} from "./login"',
+    "doLogin()",
+  ].join("\n"))
+  const result = await run({ scope: "src\\multi.ts", query: "login", zoom: 2 })
+  expect(result).toContain("H src/multi.ts:1 imports? ./login")
+})

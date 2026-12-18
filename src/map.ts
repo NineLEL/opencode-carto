@@ -1,5 +1,20 @@
 import { lstat, open, opendir, realpath } from "node:fs/promises"
 import { join } from "node:path"
+import {
+  compileGlob,
+  isIgnoredByRules,
+  matchesGlobs,
+  normalizePosix,
+  parseIgnoreLine,
+  type IgnoreRule,
+} from "./glob"
+import {
+  extractImports,
+  matchDecl,
+  scoreTerm,
+  stripCommentsAndStrings,
+  type MatchMode,
+} from "./scan"
 
 export interface Query {
   query: string
@@ -9,105 +24,48 @@ export interface Query {
   steps?: number
   bytes?: number
   ext?: string[]
+  match?: MatchMode
+  kind?: string[]
+  exported?: boolean
+  include?: string[]
+  exclude?: string[]
+  signatures?: boolean
 }
 
 type Candidate = { path: string; directory: boolean; score: number }
 type Hit = { file: string; text: string; score: number }
-type IgnoreRule = { regex: RegExp; dirOnly: boolean; negate: boolean; prefix: string }
 type Authorize = (action: "glob" | "read", path: string) => Promise<void>
 
 const ignored = /^(node_modules|vendor|dist|build|coverage|target|__pycache__|out|generated)$/i
-const source = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|c|cpp|h|cs|swift)$/i
+const source = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|c|cpp|h|hpp|cs|swift)$/i
 const manifest = /^(?:package\.json|Cargo\.toml|pyproject\.toml|go\.mod|tsconfig\.json|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json)$/i
 const entry = /(?:^|\/)(?:index|main|mod|app|server|bootstrap|cli|__main__)\./i
+const control = /^(?:if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield)$/
 const safe = (name: string) => /^[\p{L}\p{N}_@()\[\]+-][\p{L}\p{N}_.@()\[\]+ -]{0,119}$/u.test(name) && !ignored.test(name)
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
 
-const control = /^(?:if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield)$/
-
-function tokenize(text: string): string[] {
-  return text
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu) ?? []
-}
-
-function parseIgnoreLine(raw: string, prefix: string): IgnoreRule | undefined {
-  let line = raw.replace(/\r$/, "").replace(/(?<!\\)[ \t]+$/, "").trimStart()
-  if (!line || line.startsWith("#")) return undefined
-  let negate = false
-  if (line.startsWith("!")) {
-    negate = true
-    line = line.slice(1)
-  } else if (line.startsWith("\\#") || line.startsWith("\\!")) {
-    line = line.slice(1)
-  }
-  if (!line) return undefined
-  const dirOnly = line.endsWith("/")
-  if (dirOnly) line = line.slice(0, -1)
-  const anchored = line.startsWith("/") || line.includes("/")
-  if (line.startsWith("/")) line = line.slice(1)
-  if (!line) return undefined
-  const escaped = line
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*/g, "\0")
-    .replace(/\*/g, "[^/]*")
-    .replace(/\?/g, "[^/]")
-    .replace(/\0/g, ".*")
-  const regex = new RegExp(anchored ? `^${escaped}(?:$|/)` : `(?:^|/)${escaped}(?:$|/)`)
-  return { regex, dirOnly, negate, prefix }
-}
-
-function isIgnoredByRules(rules: IgnoreRule[], relPath: string, directory: boolean): boolean {
-  let skip = false
-  for (const rule of rules) {
-    if (rule.dirOnly && !directory) continue
-    if (rule.prefix && !relPath.startsWith(rule.prefix + "/")) continue
-    const target = rule.prefix ? relPath.slice(rule.prefix.length + 1) : relPath
-    if (rule.regex.test(target)) skip = !rule.negate
-  }
-  return skip
-}
-
-function matchImport(line: string, isGo: boolean): string | undefined {
-  if (isGo) {
-    const go = /^import\s+(?:[\w.]+\s+)?"([^"]{1,120})"/.exec(line)
-    if (go) return go[1]
-    return undefined
-  }
-  const js = /\b(?:import|export)\s+(?:[^"']*\s+from\s+)?["']([^"']{1,120})["']/.exec(line)
-  if (js) return js[1]
-  const dyn = /\b(?:import|require)\(\s*["']([^"']{1,120})["']\s*\)/.exec(line)
-  if (dyn) return dyn[1]
-  const py = /^(?:from\s+([\w.]{1,120})\s+import\b|import\s+([\w.]{1,120}))/.exec(line)
-  if (py) return py[1] ?? py[2]
-  const rs = /^(?:pub\s+)?use\s+([\w:*{} ,]{1,120});/.exec(line)
-  if (rs) return rs[1].trim()
-  return undefined
-}
-
-function matchDecl(raw: string, line: string): { kind: string; name: string } | undefined {
-  const goMethod = /^func\s+\([^)]{1,120}\)\s+([a-zA-Z_][\w]{0,63})\s*\(/.exec(line)
-  if (goMethod) return { kind: "func", name: goMethod[1] }
-  const decl = /^(?:(?:export|default|public|private|protected|pub|async|static|abstract|override)\s+)*(function|class|interface|const|let|def|fn|func|struct|type|enum|trait|mod)\s+([\w$]{1,64})\b/.exec(line)
-  if (decl) return { kind: decl[1], name: decl[2] }
-  if (raw !== raw.trimStart()) {
-    const method = /^(?:(?:public|private|protected|async|static|override|get|set)\s+)*([a-zA-Z_$][\w$]{0,63})\s*\([^)]*\)(?:\s*:\s*[^{=;]+)?\s*\{$/.exec(line)
-    if (method && !control.test(method[1])) return { kind: "method", name: method[1] }
-  }
-  return undefined
-}
-
 export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal) {
   const steps = limit(input.steps, 1, 64, 24)
   const bytes = limit(input.bytes, 128, 2048, 768)
   const zoom = input.zoom ?? 1
+  const matchMode: MatchMode = input.match ?? "auto"
+  const exportedOnly = Boolean(input.exported)
+  const showSignatures = Boolean(input.signatures)
+  const kinds = new Set((input.kind ?? []).map(k => k.trim().toLowerCase()).filter(Boolean))
+  const includeGlobs = (input.include ?? []).slice(0, 12).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
+  const excludeGlobs = (input.exclude ?? []).slice(0, 12).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
+
   if ((input.scope?.length ?? 0) > 512) return "STOP invalid_scope"
-  const parts = input.scope ? input.scope.split("/") : []
+  // Reject absolute Windows/POSIX paths before normalizing relative separators
+  if (input.scope && (/^[a-zA-Z]:/.test(input.scope) || input.scope.startsWith("/") || input.scope.startsWith("\\"))) {
+    return "STOP invalid_scope"
+  }
+  const normalizedScope = input.scope ? normalizePosix(input.scope).replace(/\/+$/, "") : ""
+  const parts = normalizedScope ? normalizedScope.split("/") : []
   if (parts.length > 8 || !parts.every(safe)) return "STOP invalid_scope"
+
   const exts = new Set(
     (input.ext ?? [])
       .map(e => e.trim().replace(/^\./, "").toLowerCase())
@@ -117,14 +75,8 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     .filter(term => !/^(how|what|where|does|the|is|a|an|in|to|find|work|and|for|of|are|which)$/.test(term)).slice(0, 8)
   const matchScore = (text: string) => {
     if (!terms.length) return 0
-    const lower = text.toLowerCase()
-    const tokens = tokenize(text)
     let total = 0
-    for (const term of terms) {
-      if (tokens.includes(term)) total += 3
-      else if (tokens.some(t => t.startsWith(term))) total += 2
-      else if (lower.includes(term)) total += 1
-    }
+    for (const term of terms) total += scoreTerm(term, text, matchMode)
     return total
   }
   const matches = (text: string) => matchScore(text) > 0
@@ -209,22 +161,24 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         }
         if (hasIgnore) await loadIgnore(full, item.path)
         for (const child of children) {
-          const path = item.path ? `${item.path}/${child.name}` : child.name
+          const path = normalizePosix(item.path ? `${item.path}/${child.name}` : child.name)
           const directory = child.directory
           if (isIgnoredByRules(ignoreRules, path, directory)) continue
+          if (excludeGlobs.length && matchesGlobs(excludeGlobs, path, directory)) continue
           const isManifest = !directory && child.file && manifest.test(child.name)
           if (isManifest) {
             if (zoom === 0) hits.push({ file: path, text: `D ${path}:1 manifest`, score: score(path) + 2 })
             continue
           }
           if (!directory && (!child.file || !source.test(path) || /\.(min|generated)\./i.test(path))) continue
+          if (!directory && includeGlobs.length && !matchesGlobs(includeGlobs, path, false)) continue
           if (!directory && exts.size > 0) {
             const dot = child.name.lastIndexOf(".")
             const ext = dot >= 0 ? child.name.slice(dot + 1).toLowerCase() : ""
             if (!exts.has(ext)) continue
           }
           const priority = score(path)
-          if (zoom === 0 || (!directory && (matches(path) || (!terms.length && (entry.test(path) || focus.test(path)))))) {
+          if (zoom === 0 || (!directory && !kinds.size && !exportedOnly && (matches(path) || (!terms.length && (entry.test(path) || focus.test(path)))))) {
             const role = directory ? "/ directory" : entry.test(path) ? ":1 entry candidate" : ":1 source"
             hits.push({ file: path, text: `${directory || !entry.test(path) ? "D" : "H"} ${path}${role}`, score: priority })
           }
@@ -245,44 +199,68 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20 })
       }
       if (buffer.subarray(0, Math.min(bytesRead, 32768)).includes(0)) continue
-      const lines = buffer.toString("utf8", 0, Math.min(bytesRead, 32768)).split("\n")
-      const isGo = item.path.endsWith(".go")
-      let inGoImport = false
-      for (const [i, raw] of lines.entries()) {
+      const content = buffer.toString("utf8", 0, Math.min(bytesRead, 32768))
+      const rawLines = content.split("\n")
+      const strippedLines = stripCommentsAndStrings(content, item.path)
+      const declLines = new Set<number>()
+
+      for (let i = 0; i < rawLines.length; i++) {
+        const raw = rawLines[i]
         const line = raw.trim().slice(0, 512)
         if (!line || /^(\/\/|\/\*|\*|#)/.test(line)) continue
-        if (isGo) {
-          if (/^import\s*\($/.test(line)) { inGoImport = true; continue }
-          if (inGoImport) {
-            if (/^\)$/.test(line)) { inGoImport = false; continue }
-            if (zoom === 2) {
-              const blockImp = /^(?:[\w.]+\s+)?"([^"]{1,120})"/.exec(line)
-              if (blockImp && (!terms.length || matches(blockImp[1]))) {
-                hits.push({ file: item.path, text: `H ${item.path}:${i + 1} imports? ${blockImp[1]}`, score: item.score + 12 + matchScore(blockImp[1]) * 8 })
-              }
-            }
-            continue
+        const nextLine = rawLines[i + 1]?.trim().slice(0, 200)
+        const nextLines = rawLines.slice(i + 1, i + 4).map(l => l.trim().slice(0, 200))
+        const decl = matchDecl(raw, line, nextLine, item.path, nextLines)
+        if (!decl) continue
+        declLines.add(i)
+        if (exportedOnly && !decl.exported) continue
+        if (kinds.size && !kinds.has(decl.kind.toLowerCase())) continue
+        const weight = item.score + (focus.test(line) ? 6 : 0)
+        const topLevel = raw === raw.trimStart() && (!/^(const|let|var)$/.test(decl.kind) || decl.exported)
+        const nameScore = matchScore(decl.name)
+        const exactBonus = terms.includes(decl.name.toLowerCase()) ? 24 : 0
+        if (nameScore > 0 || (topLevel && (matches(item.path) || (!terms.length && entry.test(item.path)))) || (!terms.length && decl.name === "main")) {
+          const detail = showSignatures && decl.signature ? ` — ${decl.signature}` : ""
+          hits.push({
+            file: item.path,
+            text: `H ${item.path}:${i + 1} ${decl.kind} ${decl.name}${detail}`,
+            score: weight + 10 + nameScore * 16 + exactBonus,
+          })
+        }
+      }
+
+      if (zoom === 2 && !kinds.size && !exportedOnly) {
+        const imports = extractImports(rawLines, item.path)
+        const importLines = new Set(imports.map(imp => imp.line - 1))
+        for (const imp of imports) {
+          if (!terms.length || matches(imp.specifier) || (imp.aliases?.some(matches) ?? false) || matches(rawLines[imp.line - 1] ?? "")) {
+            const label = imp.reexport ? "re-exports?" : "imports?"
+            hits.push({
+              file: item.path,
+              text: `H ${item.path}:${imp.line} ${label} ${imp.specifier}`,
+              score: item.score + 12 + matchScore(imp.specifier) * 8,
+            })
           }
         }
-        const decl = matchDecl(raw, line)
-        const name = decl?.name
-        const weight = item.score + (focus.test(line) ? 6 : 0)
-        const topLevel = raw === raw.trimStart() && (!/^(const|let)$/.test(decl?.kind ?? "") || line.startsWith("export "))
-        if (name && (matches(name) || (topLevel && (matches(item.path) || (!terms.length && entry.test(item.path)))) || (!terms.length && name === "main"))) {
-          hits.push({ file: item.path, text: `H ${item.path}:${i + 1} ${decl.kind} ${name}`, score: weight + 10 + matchScore(name) * 16 })
-        } else if (zoom === 2) {
-          const imp = matchImport(line, isGo)
-          if (imp && (!terms.length || matches(line))) {
-            hits.push({ file: item.path, text: `H ${item.path}:${i + 1} imports? ${imp}`, score: weight + 12 + matchScore(imp) * 8 })
-          } else {
-            const seen = new Set<string>()
-            for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
-              const fn = call[1]
-              if (seen.size >= 4 || seen.has(fn) || fn === name || control.test(fn) || !matches(fn)) continue
-              seen.add(fn)
-              const member = line[call.index! - 1] === "."
-              hits.push({ file: item.path, text: `H ${item.path}:${i + 1} calls? ${fn}`, score: weight + (member ? 12 : 24) + matchScore(fn) * 4 })
-            }
+        for (let i = 0; i < strippedLines.length; i++) {
+          if (declLines.has(i) || importLines.has(i)) continue
+          const line = strippedLines[i].trim().slice(0, 512)
+          if (!line) continue
+          const weight = item.score + (focus.test(line) ? 6 : 0)
+          const seen = new Set<string>()
+          for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
+            const fn = call[1]
+            if (seen.size >= 4 || seen.has(fn) || control.test(fn)) continue
+            const fnScore = matchScore(fn)
+            if (fnScore <= 0) continue
+            seen.add(fn)
+            const member = line[call.index! - 1] === "."
+            const exactBonus = terms.includes(fn.toLowerCase()) ? 12 : 0
+            hits.push({
+              file: item.path,
+              text: `H ${item.path}:${i + 1} calls? ${fn}`,
+              score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
+            })
           }
         }
       }
