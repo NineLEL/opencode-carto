@@ -27,7 +27,7 @@ test("progressive resolution separates topology, definitions and potential calls
   expect(symbols).toContain("H src/login.ts:1 function login")
   expect(symbols).not.toContain("calls?")
   const calls = await run({ zoom: 2 })
-  expect(calls).toContain("H src/index.ts:1 imports? ./login")
+  expect(calls).toContain("R src/index.ts:1 imports src/login.ts")
   expect(calls).toContain("H src/index.ts:2 calls? login")
   expect(calls).not.toMatch(/never emit|secret|node_modules|\.hidden|\{|\}/)
   expect(calls).toEqual(await run({ zoom: 2 }))
@@ -187,7 +187,7 @@ test("detects multiline JS/TS imports and normalizes relative backslash scopes",
     "doLogin()",
   ].join("\n"))
   const result = await run({ scope: "src\\multi.ts", query: "login", zoom: 2 })
-  expect(result).toContain("H src/multi.ts:1 imports? ./login")
+  expect(result).toContain("R src/multi.ts:1 imports src/login.ts")
 })
 
 test("supports budget presets, continuation cursors without duplicates, compact prefixes, stats, and tail sampling", async () => {
@@ -210,4 +210,21 @@ test("supports budget presets, continuation cursors without duplicates, compact 
   await writeFile(join(root, "src/big.ts"), " ".repeat(40000) + "\nexport function loginTail() {}\n")
   const tail = await run({ scope: "src/big.ts", query: "login", sample: "tail" })
   expect(tail).toContain("function loginTail")
+})
+
+test("resolves relative imports, tsconfig path aliases, barrel re-exports, dependents, and exports", async () => {
+  await writeFile(join(root, "tsconfig.json"), JSON.stringify({
+    compilerOptions: { baseUrl: ".", paths: { "@/*": ["src/*"] } },
+  }))
+  await writeFile(join(root, "src/barrel.ts"), 'export { login } from "@/login"\n')
+  await writeFile(join(root, "src/consumer.ts"), 'import { login } from "./barrel"\nexport function useLogin() { return login() }\n')
+  const deps = await run({ scope: "src/barrel.ts", query: "login", intent: "dependencies" })
+  expect(deps).toContain("R src/barrel.ts:1 re-exports src/login.ts")
+  const consumers = await run({ query: "login", intent: "dependents" })
+  expect(consumers).toContain("R src/barrel.ts:1 re-exports src/login.ts")
+  expect(consumers).toContain("R src/index.ts:1 imports src/login.ts")
+  const api = await run({ scope: "src/barrel.ts", query: "login", intent: "exports" })
+  expect(api).toContain("R src/barrel.ts:1 re-exports src/login.ts")
+  const related = await run({ scope: "src/login.ts", query: "login", intent: "related" })
+  expect(related).toContain("src/login.ts")
 })

@@ -17,6 +17,12 @@ import {
   type IgnoreRule,
 } from "./glob"
 import {
+  isCompanionFile,
+  loadTsPaths,
+  resolveModule,
+  type TsPaths,
+} from "./resolve"
+import {
   extractImports,
   matchDecl,
   scoreTerm,
@@ -24,10 +30,20 @@ import {
   type MatchMode,
 } from "./scan"
 
+export type Intent =
+  | "understand"
+  | "extend"
+  | "debug"
+  | "test"
+  | "dependencies"
+  | "dependents"
+  | "related"
+  | "exports"
+
 export interface Query {
   query: string
   scope?: string
-  intent?: "understand" | "extend" | "debug" | "test"
+  intent?: Intent
   zoom?: 0 | 1 | 2
   steps?: number
   bytes?: number
@@ -67,7 +83,6 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const maxRows = preset.rows
   const zoom = input.zoom ?? 1
   const matchMode: MatchMode = input.match ?? "auto"
-  const exportedOnly = Boolean(input.exported)
   const showSignatures = Boolean(input.signatures)
   const kinds = new Set((input.kind ?? []).map(k => k.trim().toLowerCase()).filter(Boolean))
   const includeGlobs = (input.include ?? []).slice(0, 12).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
@@ -96,12 +111,19 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     return total
   }
   const matches = (text: string) => matchScore(text) > 0
+  const intent: Intent = input.intent ?? "understand"
+  const isRelIntent = intent === "dependencies" || intent === "dependents" || intent === "related" || intent === "exports"
   const focus = {
     understand: entry,
     debug: /error|fail|validat|guard|check/i,
     extend: /register|plugin|factory|interface|adapter/i,
     test: /test|spec|fixture/i,
-  }[input.intent ?? "understand"]
+    dependencies: entry,
+    dependents: entry,
+    related: /test|spec|types|stories/i,
+    exports: entry,
+  }[intent]
+  const exportedOnly = Boolean(input.exported) || intent === "exports"
   const score = (path: string) => matchScore(path) * 4 + (focus.test(path) ? 8 : 0) +
     (entry.test(path) ? 4 : 0) + (/^(src|lib|packages|app|cmd)$/.test(path) ? 10 : 0) - path.split("/").length
   const scopePath = parts.join("/")
@@ -144,6 +166,8 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     }
   }
   if (!singleFile && parts.length > 0) await loadIgnore(base, "")
+  const tsPaths: TsPaths | undefined = (zoom === 2 || isRelIntent) ? await loadTsPaths(base, authorize, signal) : undefined
+  const targetFile = singleFile ? scopePath : undefined
   const resumed = takeCursor(input.cursor)
   const visited = resumed?.visited ?? new Set<string>()
   const emitted = resumed?.emitted ?? new Set<string>()
@@ -203,11 +227,15 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
             if (!exts.has(ext)) continue
           }
           const priority = score(path)
-          if (zoom === 0 || (!directory && !kinds.size && !exportedOnly && (matches(path) || (!terms.length && (entry.test(path) || focus.test(path)))))) {
+          if (intent === "related" && !directory && targetFile && isCompanionFile(targetFile, path)) {
+            hits.push({ file: path, text: `R ${path}:1 companion ${targetFile}`, score: priority + 40 })
+          } else if (intent === "related" && !directory && !targetFile && terms.length && matches(path)) {
+            hits.push({ file: path, text: `D ${path}:1 related candidate`, score: priority + 20 })
+          } else if (zoom === 0 || (!directory && !isRelIntent && !kinds.size && !exportedOnly && (matches(path) || (!terms.length && (entry.test(path) || focus.test(path)))))) {
             const role = directory ? "/ directory" : entry.test(path) ? ":1 entry candidate" : ":1 source"
             hits.push({ file: path, text: `${directory || !entry.test(path) ? "D" : "H"} ${path}${role}`, score: priority })
           }
-          if (directory || zoom > 0) queue.push({ path, directory, score: priority })
+          if (directory || zoom > 0 || isRelIntent) queue.push({ path, directory, score: priority })
         }
         if (queue.length > 512) {
           queue.sort((a, b) => b.score - a.score || compare(a.path, b.path))
@@ -270,38 +298,95 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         }
       }
 
-      if (zoom === 2 && !kinds.size && !exportedOnly) {
+      if (zoom === 2 || isRelIntent) {
         const imports = extractImports(rawLines, item.path)
         const importLines = new Set(imports.map(imp => imp.line - 1))
         for (const imp of imports) {
-          if (!terms.length || matches(imp.specifier) || (imp.aliases?.some(matches) ?? false) || matches(rawLines[imp.line - 1] ?? "")) {
-            const label = imp.reexport ? "re-exports?" : "imports?"
+          const resolved = await resolveModule(base, item.path, imp.specifier, tsPaths, signal)
+          const relLabel = imp.reexport ? "re-exports" : "imports"
+          if (intent === "dependencies") {
+            if (!terms.length || matches(item.path) || matches(imp.specifier) || (resolved ? matches(resolved) : false)) {
+              const target = resolved ?? imp.specifier
+              const conf = resolved ? "R" : "H"
+              const q = resolved ? "" : "?"
+              hits.push({
+                file: item.path,
+                text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
+                score: item.score + (resolved ? 36 : 16) + matchScore(target) * 8,
+              })
+            }
+            continue
+          }
+          if (intent === "dependents") {
+            const hitsTarget = (targetFile && resolved === targetFile) ||
+              (terms.length > 0 && (matches(imp.specifier) || (resolved ? matches(resolved) : false) || (imp.aliases?.some(matches) ?? false)))
+            if (hitsTarget) {
+              const target = resolved ?? imp.specifier
+              const conf = resolved ? "R" : "H"
+              const q = resolved ? "" : "?"
+              hits.push({
+                file: item.path,
+                text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
+                score: item.score + (resolved ? 40 : 20) + matchScore(target) * 8,
+              })
+            }
+            continue
+          }
+          if (intent === "exports") {
+            if (imp.reexport) {
+              const target = resolved ?? imp.specifier
+              const conf = resolved ? "R" : "H"
+              const q = resolved ? "" : "?"
+              hits.push({
+                file: item.path,
+                text: `${conf} ${item.path}:${imp.line} re-exports${q} ${target}`,
+                score: item.score + (resolved ? 32 : 18) + matchScore(target) * 8,
+              })
+            }
+            continue
+          }
+          if (intent === "related") {
+            if (resolved && (!terms.length || matches(item.path) || matches(resolved))) {
+              hits.push({
+                file: item.path,
+                text: `R ${item.path}:${imp.line} ${relLabel} ${resolved}`,
+                score: item.score + 28 + matchScore(resolved) * 6,
+              })
+            }
+            continue
+          }
+          if (!kinds.size && !exportedOnly && (!terms.length || matches(imp.specifier) || (imp.aliases?.some(matches) ?? false) || matches(rawLines[imp.line - 1] ?? ""))) {
+            const target = resolved ?? imp.specifier
+            const conf = resolved ? "R" : "H"
+            const q = resolved ? "" : "?"
             hits.push({
               file: item.path,
-              text: `H ${item.path}:${imp.line} ${label} ${imp.specifier}`,
-              score: item.score + 12 + matchScore(imp.specifier) * 8,
+              text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
+              score: item.score + (resolved ? 22 : 12) + matchScore(imp.specifier) * 8,
             })
           }
         }
-        for (let i = 0; i < strippedLines.length; i++) {
-          if (declLines.has(i) || importLines.has(i)) continue
-          const line = strippedLines[i].trim().slice(0, 512)
-          if (!line) continue
-          const weight = item.score + (focus.test(line) ? 6 : 0)
-          const seen = new Set<string>()
-          for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
-            const fn = call[1]
-            if (seen.size >= 4 || seen.has(fn) || control.test(fn)) continue
-            const fnScore = matchScore(fn)
-            if (fnScore <= 0) continue
-            seen.add(fn)
-            const member = line[call.index! - 1] === "."
-            const exactBonus = terms.includes(fn.toLowerCase()) ? 12 : 0
-            hits.push({
-              file: item.path,
-              text: `H ${item.path}:${i + 1} calls? ${fn}`,
-              score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
-            })
+        if (zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) {
+          for (let i = 0; i < strippedLines.length; i++) {
+            if (declLines.has(i) || importLines.has(i)) continue
+            const line = strippedLines[i].trim().slice(0, 512)
+            if (!line) continue
+            const weight = item.score + (focus.test(line) ? 6 : 0)
+            const seen = new Set<string>()
+            for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
+              const fn = call[1]
+              if (seen.size >= 4 || seen.has(fn) || control.test(fn)) continue
+              const fnScore = matchScore(fn)
+              if (fnScore <= 0) continue
+              seen.add(fn)
+              const member = line[call.index! - 1] === "."
+              const exactBonus = terms.includes(fn.toLowerCase()) ? 12 : 0
+              hits.push({
+                file: item.path,
+                text: `H ${item.path}:${i + 1} calls? ${fn}`,
+                score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
+              })
+            }
           }
         }
       }

@@ -20,13 +20,13 @@ export default Plugin.define({
         if (editor.get("carto")) throw new Error("Carto tool name already in use")
         editor.add({
           name: "carto",
-          description: "Cheap local code map. Give keywords. Zoom 0 layout/manifests, 1 symbols, 2 calls/imports. Scope can be a dir or file. D observed, H heuristic. Delegate multi-hop questions to the carto subagent.",
+          description: "Cheap local code map. Give keywords. Zoom 0 layout/manifests, 1 symbols, 2 calls/imports. D observed, R resolved, H heuristic. Delegate multi-hop questions to the carto subagent.",
           input: {
             type: "object",
             properties: {
               query: { type: "string", minLength: 1, maxLength: 200 },
               scope: { type: "string", description: "Relative directory or file using /" },
-              intent: { enum: ["understand", "extend", "test", "debug"], type: "string" },
+              intent: { enum: ["understand", "extend", "test", "debug", "dependencies", "dependents", "related", "exports"], type: "string" },
               zoom: { type: "integer", minimum: 0, maximum: 2 },
               steps: { type: "integer", minimum: 1, maximum: 64 },
               bytes: { type: "integer", minimum: 128, maximum: 2048 },
