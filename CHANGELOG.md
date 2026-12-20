@@ -4,6 +4,13 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-20
+
+### Fixed
+
+- Zoom 2 and impact searches now find calls in variable initializers, arrow functions, and inline function and method bodies, including nested and recursive calls.
+- Inline method names and named function expressions are excluded from call hints. Pointer output and LSP verification now preserve the original column of indented calls.
+
 ## [2.0.0] - 2026-12-20
 
 ### Added

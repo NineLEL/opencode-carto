@@ -140,6 +140,54 @@ test("parses Go receiver methods, Go imports, class methods, and multi-call line
   expect(tsCalls).toContain("calls? loginSecond")
 })
 
+test("zoom 2 and impact find initializer calls at their original columns", async () => {
+  const scope = "src/config.ts"
+  const lines = [
+    "  const config = await loadCartoConfig(base, authorize, signal)",
+    "let data = loadCartoConfig()",
+    "var data2 = api.loadCartoConfig()",
+    "export const read = () => wrap(loadCartoConfig())",
+    "  const other = /* ignored */ loadCartoConfig()",
+  ]
+  await writeFile(join(root, scope), lines.join("\n"))
+  for (const intent of ["understand", "impact"] as const) {
+    const result = await run({ scope, query: "loadCartoConfig", zoom: 2, intent, cochange: false, format: "pointer" })
+    lines.forEach((line, i) => expect(result).toContain(`${scope}:${i + 1}:${line.indexOf("loadCartoConfig") + 1} loadCartoConfig`))
+  }
+})
+
+test("inline bodies include nested and recursive calls without matching signatures or literals", async () => {
+  const scope = "src/service.ts"
+  await writeFile(join(root, scope), [
+    "function login(x: number) { return login(x - 1) }",
+    "class Service {",
+    "  loginMethod() { return loginOuter(loginInner()) }",
+    "}",
+    "function loginEmpty() {}",
+    "const run = function loginNamed() { return loginActual() }",
+    "const msg = 'loginString()' // loginComment()",
+    "interface Handler { loginSignature(): void }",
+    "type Callback = { loginType(): void }",
+  ].join("\n"))
+  const result = await run({ scope, zoom: 2, bytes: 2048 })
+  expect(result).toContain(":1 calls? login")
+  expect(result).toContain(":3 calls? loginOuter")
+  expect(result).toContain(":3 calls? loginInner")
+  expect(result).toContain(":6 calls? loginActual")
+  expect(result.match(/calls\?/g)).toHaveLength(4)
+  expect(await run({ scope, zoom: 2, format: "pointer" })).toContain(":1:36 login")
+})
+
+test("inline calls respect Go receivers and Python parameter boundaries", async () => {
+  await writeFile(join(root, "src/session.go"), "func (s *Server) loginGo() { loginStore() }")
+  await writeFile(join(root, "src/session.py"), "def loginPy(user: str): return loginCheck(user)")
+  const result = await run({ scope: "src", zoom: 2, ext: ["go", "py"] })
+  expect(result).toContain("session.go:1 calls? loginStore")
+  expect(result).toContain("session.py:1 calls? loginCheck")
+  expect(result).not.toContain("calls? loginGo")
+  expect(result).not.toContain("calls? loginPy")
+})
+
 test("respects nested .gitignore and skips binary files", async () => {
   await mkdir(join(root, "src/nested"))
   await writeFile(join(root, "src/nested/.gitignore"), "secret.ts\n")

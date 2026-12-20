@@ -57,10 +57,12 @@ import {
   type TsPaths,
 } from "./resolve"
 import {
+  declarationCallStart,
   extractImports,
   matchDecl,
   scoreTerm,
   stripCommentsAndStrings,
+  type DeclInfo,
   type MatchMode,
 } from "./scan"
 
@@ -923,7 +925,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       const rawLines = content.split("\n")
       if (peekLines > 0 && format !== "pointer") fileLines.set(item.path, rawLines)
       const strippedLines = stripCommentsAndStrings(content, item.path)
-      const declLines = new Set<number>()
+      const declLines = new Map<number, DeclInfo>()
       const collectedDecls: PersistedDecl[] = []
 
       if (intent === "routes" || intent === "architecture") {
@@ -949,7 +951,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         const nextLines = rawLines.slice(i + 1, i + 4).map(l => l.trim().slice(0, 200))
         const decl = matchDecl(raw, line, nextLine, item.path, nextLines)
         if (!decl) continue
-        declLines.add(i)
+        declLines.set(i, decl)
         if (usePersistent && canCache && collectedDecls.length < 64) {
           collectedDecls.push({ line: i + 1, kind: decl.kind, name: decl.name, exported: decl.exported })
         }
@@ -1101,9 +1103,10 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
           }
           if ((zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) || intent === "impact" || intent === "error") {
             for (let i = 0; i < strippedLines.length; i++) {
-              if (declLines.has(i) || importLines.has(i)) continue
+              if (importLines.has(i)) continue
+              const decl = declLines.get(i)
               const rawLine = rawLines[i].trim().slice(0, 512)
-              if (intent === "error" && ERROR_ORIGIN.test(rawLine) && (!terms.length || matches(rawLine))) {
+              if (!decl && intent === "error" && ERROR_ORIGIN.test(rawLine) && (!terms.length || matches(rawLine))) {
                 hits.push({
                   file: item.path,
                   text: `H ${item.path}:${i + 1} error origin`,
@@ -1114,11 +1117,16 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
                 })
                 continue
               }
-              const line = strippedLines[i].trim().slice(0, 512)
-              if (!line) continue
+              const trimmed = strippedLines[i].trimStart()
+              const indent = strippedLines[i].length - trimmed.length
+              const line = trimmed.slice(0, 512)
+              if (!line.includes("(")) continue
+              const start = decl ? declarationCallStart(line, decl) : 0
+              if (start >= line.length) continue
               const weight = item.score + (focus.test(line) ? 6 : 0)
               const seen = new Set<string>()
               for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
+                if (call.index < start || /\bfunction\s*\*?\s*$/.test(line.slice(0, call.index))) continue
                 const fn = call[1]
                 if (seen.size >= 4 || seen.has(fn) || control.test(fn)) continue
                 const fnScore = matchScore(fn)
@@ -1133,7 +1141,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
                   score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
                   conf: "H",
                   line: i + 1,
-                  col: (call.index ?? 0) + 1,
+                  col: indent + call.index + 1,
                   symbol: fn,
                   kind: "call",
                 })

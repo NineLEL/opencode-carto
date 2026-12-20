@@ -177,7 +177,7 @@ export function matchDecl(raw: string, line: string, nextLine?: string, filePath
   if (raw !== raw.trimStart()) {
     const method = /^(?:(?:public|private|protected|async|static|override|get|set)\s+)*([a-zA-Z_$][\w$]{0,63})\s*\((?:[^)]*\)(?:\s*:\s*[^{=;]+)?\s*\{|[^)]*$)/.exec(line)
     if (method && !CONTROL.test(method[1])) {
-      if (line.endsWith("{") || (nextLine && /\)\s*(?::\s*[^{=;]+)?\s*\{/.test(nextLine))) {
+      if (/\)\s*(?::\s*[^{=;]+)?\s*\{/.test(line) || (nextLine && /\)\s*(?::\s*[^{=;]+)?\s*\{/.test(nextLine))) {
         const exported = /^\s*(?:public|export)\s+/.test(raw)
         return { kind: "method", name: method[1], exported, signature: compactSignature(line, nextLine, nextLines) }
       }
@@ -185,6 +185,28 @@ export function matchDecl(raw: string, line: string, nextLine?: string, filePath
   }
 
   return undefined
+}
+
+// Work on masked text so delimiters in strings/comments cannot shift the scan.
+export function declarationCallStart(line: string, decl: DeclInfo): number {
+  if (/^(const|let|var)$/.test(decl.kind)) {
+    const assignment = /=(?![=>])/.exec(line)
+    return assignment ? assignment.index + 1 : line.length
+  }
+  if (!/^(function|method|func|fn|def)$/.test(decl.kind)) return line.length
+  const receiverEnd = decl.kind === "func" && /^func\s*\(/.test(line) ? line.indexOf(")") + 1 : 0
+  const name = line.indexOf(decl.name, receiverEnd)
+  const open = line.indexOf("(", name + decl.name.length)
+  if (name < 0 || open < 0) return line.length
+  let depth = 1
+  for (let i = open + 1; i < line.length; i++) {
+    if (line[i] === "(") depth++
+    if (line[i] === ")" && --depth === 0) {
+      const body = line.indexOf(decl.kind === "def" ? ":" : "{", i + 1)
+      return body < 0 ? line.length : body + 1
+    }
+  }
+  return line.length
 }
 
 export function extractImports(rawLines: string[], filePath: string): ImportInfo[] {
