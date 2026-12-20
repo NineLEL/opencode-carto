@@ -60,6 +60,8 @@ for (const [i, [query, expected]] of cases.entries()) {
   console.log(
     JSON.stringify({
       ...result,
+      warmP99Ms: +times[Math.ceil(runs * 0.99) - 1].toFixed(2),
+      peakProcessRssKiB: process.resourceUsage().maxRSS,
       expectedHits: expected.length,
       files: files.length,
       runs,
