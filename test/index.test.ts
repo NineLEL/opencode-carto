@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test"
 import { Agent, type Plugin } from "@opencode/plugin"
-import plugin from "../src/index"
+import sourcePlugin from "../src/index"
+
+const installed = process.env.CARTO_TEST_INSTALLED
+const plugin: typeof sourcePlugin = installed ? (await import(installed)).default : sourcePlugin
 
 type Editor<T extends (callback: (editor: any) => void) => unknown> = Parameters<Parameters<T>[0]>[0]
 type ToolEditor = Editor<Plugin.Context["tool"]["transform"]>
