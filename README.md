@@ -37,6 +37,10 @@ For example, in Carto's own repository the first request can use these tool argu
 
 This finds the call inside `map` in `src/map.ts`. **`scope` controls where to search**; keep the callers in that folder. **`targetFile` picks the definition** when several files use the same name. Both paths start at the repository root.
 
+### Searching folders with Unicode names
+
+Use the exact spelling from your repository. For example, to find callers of `target` in `🌱資料`, use `{"query":"target","intent":"callers","scope":"🌱資料","targetFile":"🌱資料/例🌱.ts"}`. Carto accepts combining marks after the first character, so names such as `नमस्ते.ts` work too. Some emoji sequences contain invisible joiners and are still excluded.
+
 ### How to read the answer
 
 - `D` means Carto observed a declaration or other fact directly. `R` means it resolved a relationship. `H` marks a possible match that needs checking.

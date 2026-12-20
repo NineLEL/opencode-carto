@@ -125,8 +125,9 @@ const manifest =
   /^(?:package\.json|Cargo\.toml|pyproject\.toml|go\.mod|tsconfig\.json|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json)$/i
 const entry = /(?:^|\/)(?:index|main|mod|app|server|bootstrap|cli|__main__)\./i
 const safe = (name: string) =>
-  /^(?:\.(?:github|opencode|config)|[\p{L}\p{N}_@()[\]+-][\p{L}\p{N}_.@()[\]+ -]{0,239})$/u.test(name) &&
-  !ignored.test(name)
+  /^(?:\.(?:github|opencode|config)|[\p{L}\p{N}\p{So}_@()[\]+-][\p{L}\p{N}\p{So}\p{M}_.@()[\]+ -]{0,239})$/u.test(
+    name,
+  ) && !ignored.test(name)
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback

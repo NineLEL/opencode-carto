@@ -8,7 +8,8 @@ const query: Query = { query: "target", intent: "callers", targetFile: "api.ts",
 
 async function fixture(run: (root: string, names: string[]) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "carto-pages-"))
-  const names = Array.from({ length: 11 }, (_, i) => `caller${i}.ts`)
+  const names = ["例🌱0.ts", "🌱first.ts", "cafe\u0301.ts", "नमस्ते.ts", "例.ts"]
+  for (let i = 0; i < 6; i++) names.push(`caller${i}.ts`)
   try {
     await writeFile(join(root, "api.ts"), "export function target() {}")
     await Promise.all(names.map((name) => writeFile(join(root, name), "import {target} from './api'\ntarget()")))
@@ -42,6 +43,24 @@ for (const bytes of [384, 512, 768, 2048]) {
       expect(files.sort()).toEqual(names.sort())
     }))
 }
+
+test("Unicode directories and definition paths work together in scoped caller searches", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-unicode-"))
+  try {
+    const scope = "🌱資料"
+    const targetFile = `${scope}/例🌱.ts`
+    const caller = `${scope}/नमस्ते.ts`
+    const { mkdir } = await import("node:fs/promises")
+    await mkdir(join(root, scope))
+    await writeFile(join(root, targetFile), "export function target() {}")
+    await writeFile(join(root, caller), "import {target} from './例🌱'\ntarget()")
+    const input = { ...query, scope, targetFile, steps: 16 }
+    const raw = await map(root, input, async () => {}, AbortSignal.timeout(10000))
+    expect(JSON.parse(raw)).toMatchObject({ stop: "complete", hits: [{ file: caller, line: 2 }] })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("a rename invalidates the previous directory snapshot", () =>
   fixture(async (root, names) => {
