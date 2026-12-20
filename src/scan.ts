@@ -8,6 +8,7 @@ export interface DeclInfo {
 }
 
 export interface ImportInfo {
+  bindings?: { original: string; local: string }[]
   specifier: string
   line: number
   reexport?: boolean
@@ -279,16 +280,23 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
       if (py) {
         const spec = py[1] ?? py[3]
         const aliases: string[] = []
+        const bindings: NonNullable<ImportInfo["bindings"]> = []
         if (py[2]) {
           for (const part of py[2].split(",")) {
             const asMatch = /(\w+)\s+as\s+(\w+)/.exec(part)
-            if (asMatch) aliases.push(asMatch[1], asMatch[2])
-            else if (/^\w+$/.test(part.trim())) aliases.push(part.trim())
+            if (asMatch) {
+              aliases.push(asMatch[1], asMatch[2])
+              bindings.push({ original: asMatch[1], local: asMatch[2] })
+            } else if (/^\w+$/.test(part.trim())) {
+              aliases.push(part.trim())
+              bindings.push({ original: part.trim(), local: part.trim() })
+            }
           }
         } else if (py[4]) {
           aliases.push(py[3], py[4])
         }
-        results.push({ specifier: spec, line: i + 1, aliases: aliases.length ? aliases : undefined })
+        if (!py[2]) bindings.push({ original: "*", local: py[4] ?? spec })
+        results.push({ specifier: spec, line: i + 1, aliases: aliases.length ? aliases : undefined, bindings })
       }
       continue
     }
@@ -308,7 +316,7 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
           specifier: end[1],
           line: pendingFromLine,
           reexport: pendingReexport,
-          aliases: extractAliases(pendingText),
+          ...extractBindings(pendingText),
         })
         pendingFromLine = undefined
         pendingText = ""
@@ -319,20 +327,20 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
       continue
     }
 
-    if (/^(?:import|export)\s+(?:type\s+)?\{[^}]*$/.test(line)) {
+    if (/^(?:import|export)\s+(?:[\w$]+,\s*)?(?:type\s+)?\{[^}]*$/.test(line)) {
       pendingFromLine = i + 1
       pendingText = line.replace(/\s+\/\/.*$/, "")
       pendingReexport = line.startsWith("export")
       continue
     }
 
-    const js = /^(import|export)\s+(?:[^"']*\s+from\s+)?["']([^"']{1,120})["']/.exec(line)
+    const js = /^(import|export)\s*(?:[^"']*?\bfrom\s*)?["']([^"']{1,120})["']/.exec(line)
     if (js) {
       results.push({
         specifier: js[2],
         line: i + 1,
         reexport: js[1] === "export",
-        aliases: extractAliases(line),
+        ...extractBindings(line),
       })
       continue
     }
@@ -344,16 +352,17 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
   return results
 }
 
-function extractAliases(statement: string): string[] | undefined {
+function extractBindings(statement: string): Pick<ImportInfo, "bindings" | "aliases"> {
   // Match each binding independently so exact queries work on either side of `as`.
-  const clause = /^(?:import|export)\s+(.*?)\s+from\s+["']/.exec(statement)?.[1]
-  if (!clause) return undefined
-  const names: string[] = []
-  for (const part of clause.replace(/\/\*.*?\*\//g, " ").replace(/[{}]/g, "").split(",")) {
+  const clause = /^(?:import|export)\s*(.*?)\bfrom\s*["']/.exec(statement)?.[1]
+  if (!clause) return {}
+  const bindings: NonNullable<ImportInfo["bindings"]> = []
+  const clean = clause.replace(/\/\*.*?\*\//g, " ").trim().replace(/^type\s+/, "")
+  const hasDefault = statement.startsWith("import") && /^[\w$]/.test(clean)
+  for (const part of clean.replace(/[{}]/g, "").split(",")) {
     const binding = /^(?:type\s+)?([a-zA-Z_$][\w$]{0,127}|\*)(?:\s+as\s+([a-zA-Z_$][\w$]{0,127}))?$/.exec(part.trim())
     if (!binding) continue
-    if (binding[1] !== "*") names.push(binding[1])
-    if (binding[2]) names.push(binding[2])
+    bindings.push({ original: hasDefault && !bindings.length ? "default" : binding[1], local: binding[2] ?? binding[1] })
   }
-  return names.length ? names : undefined
+  return { bindings, aliases: [...new Set(bindings.flatMap(b => [b.original, b.local]).filter(n => n !== "*"))] }
 }

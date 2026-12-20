@@ -1,4 +1,5 @@
 import type { IgnoreRule } from "./glob"
+import type { GraphFile } from "./graph"
 
 export type BudgetPreset = "tiny" | "quick" | "normal" | "deep" | "full" | "auto"
 export type FixedPreset = Exclude<BudgetPreset, "auto">
@@ -17,6 +18,10 @@ export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: nu
 }
 
 export interface CursorMeta {
+  base: string
+  query: string
+  depth: number
+  wide: boolean
   sample?: "head" | "tail"
   offset?: number
   scope?: string
@@ -29,7 +34,7 @@ export interface CursorMeta {
   include?: string[]
   exclude?: string[]
   signatures?: boolean
-  format?: "default" | "pointer"
+  format?: "default" | "pointer" | "json"
   peek?: number
   compact?: boolean
   stats?: boolean
@@ -37,6 +42,10 @@ export interface CursorMeta {
 }
 
 export interface CursorState {
+  lineOffsets?: Map<string, number>
+  retry?: string[]
+  partial?: boolean
+  graph?: GraphFile[]
   id: string
   queue: { path: string; directory: boolean; score: number }[]
   deferred: { file: string; text: string; score: number; conf?: "D" | "R" | "H"; line?: number; col?: number; symbol?: string; dir?: boolean; kind?: string; target?: string }[]
@@ -50,6 +59,7 @@ export interface CursorState {
 }
 
 const MAX_CURSORS = 64
+const MAX_FACTS = 100_000
 const cursors = new Map<string, CursorState>()
 let seq = 0
 
@@ -61,9 +71,15 @@ export function makeCursorId(): string {
 export function saveCursor(state: CursorState): string {
   if (cursors.has(state.id)) cursors.delete(state.id)
   cursors.set(state.id, state)
-  while (cursors.size > MAX_CURSORS) {
+  let facts = 0
+  for (const c of cursors.values()) facts += c.deferred.length + c.emitted.size + (c.graph?.reduce((n,f) => n + f.calls.length + f.imports.length + f.symbols.length, 0) ?? 0)
+  while (cursors.size > MAX_CURSORS || (facts > MAX_FACTS && cursors.size > 1)) {
     const oldest = cursors.keys().next().value
-    if (oldest !== undefined) cursors.delete(oldest)
+    if (oldest !== undefined) {
+      const c = cursors.get(oldest)!
+      facts -= c.deferred.length + c.emitted.size + (c.graph?.reduce((n,f) => n + f.calls.length + f.imports.length + f.symbols.length, 0) ?? 0)
+      cursors.delete(oldest)
+    }
   }
   return state.id
 }

@@ -19,6 +19,7 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 | `query` | `string` (1–200 chars) | *required* | Concise keywords, identifiers, or stack trace fragment. |
 | `scope` | `string` | repo root | Relative directory or single file (`/` or `\` normalized; traversal blocked). |
 | `intent` | see below | `"understand"` | Biases ranking and extraction toward the task goal. |
+| `depth` | `integer` (1–8) | `3` | Maximum call hops. `callers` and `callees` default to one hop. |
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
 | `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full" \| "auto"` | `"normal"` | Budget preset controlling default `steps`, `bytes`, and row cap (`"auto"` enables adaptive sizing). |
 | `steps` | `integer` (1–64) | preset | Max filesystem entries visited (hard ceiling when `adaptive` / `"auto"`). |
@@ -32,11 +33,11 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 | `signatures` | `boolean` | `false` | Append compact symbol signatures. |
 | `cursor` | `string` | none | Resume token from `NEXT cursor=...` without duplicate rows. |
 | `offset` | `integer` (>= 0) | `0` | Byte offset for large-file navigation. |
-| `sample` | `"head" \| "tail"` | automatic | Explicit samples and positive byte offsets use 32 KiB. Otherwise zoom 2 and relationship queries read up to 128 KiB from the start; other searches read up to 32 KiB. |
+| `sample` | `"head" \| "tail"` | automatic | Explicit samples and positive offsets use 32 KiB. Graph queries and `deep`/`full` use up to 1 MiB. Other searches start with 32 KiB or 128 KiB at zoom 2 and for import relationships. |
 | `compact` | `boolean` | `false` | Factor out shared directory prefix (`@ dir/`). |
 | `stats` | `boolean` | `false` | Append `STATS dirs=.. files=.. hits=..`. |
 | `shards` | `integer` (1–8) | `1` | Partition candidate scope into disjoint `NEXT cursor=...` shard briefs. |
-| `format` | `"default" \| "pointer"` | `"default"` | `"pointer"` emits compact `<D\|R\|H> <path>:<line>[:<col>] <symbol?>` rows without prose, signatures, or peeks. |
+| `format` | `"default" \| "pointer" \| "json"` | `"default"` | `pointer` emits compact coordinates; `json` returns structured hits and pagination. Peeks are available in default text mode. |
 | `peek` | `integer` (0–5) | `0` | Attach a tiny 1–5 line snippet window around top hits (ignored in `"pointer"` mode). |
 | `since` | `string` | none | Prior `STAMP <id>` token to detect changed files and emit `STALE <path>`. |
 | `checkStale` | `boolean` | `false` | Verify cached stamps and content hashes against disk before serving. |
@@ -61,17 +62,37 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 | `architecture` | Workspaces, manifests, entry points, OpenCode/NestJS hooks. |
 | `routes` | Express/Fastify/Hono, Next.js, FastAPI/Flask, Django routes and React hooks. |
 | `config` | Project config, env, build, and workspace files. |
+| `callers` / `callees` | Incoming / outgoing calls with enclosing function names and call-site coordinates. |
+| `trace` | Follow incoming calls breadth-first. Hop 1 calls the query symbol; hop 2 calls a hop-1 function. |
+| `tests` | Find direct and indirect callers in test files. This is static mapping, not runtime coverage. |
+| `changed-impact` | Start from files in Git status, include importers, and follow callers of functions in changed files. Use `*` for all changes. |
+| `cycles` | Find cycles among resolved local module imports. Use `*` or a path keyword. |
+| `unused` | Flag potentially unused non-exported functions. Use `*` to scan the scope. Verify before deleting. |
+
+### Graph queries
+
+```json
+{"query":"loadCartoConfig","scope":"src","intent":"trace","depth":3,"match":"exact","format":"json","bytes":1024}
+```
+
+Each JSON page has `stop` and `hits`. A graph edge includes `file`, `line`, `col`, `kind`, `symbol` (caller), `target` (`path:name`), `hop`, `conf`, and `detail`. Optional fields include `cursor`, `stats`, `stamp`, and `stale`. Shard briefs have `cursors` and `shards`. If a row cannot fit, increase `bytes` on the next page. Use `match: "exact"` for case-sensitive graph symbol names.
+
+Resume with the same `query` and the returned `cursor`. Cursors are single-use, session-local and bound to the repository. When traversal spans pages, graph edges are produced after the scope has been visited. Keep both definitions and consumers in scope; shard results only connect files within that shard. If the first read clips a file, the continuation widens the scan of that file to 1 MiB. Explicit tail/offset reads count newlines in up to 16 MiB of preceding content to preserve line numbers. Larger prefixes and incomplete samples report partial coverage.
+
+The session index reuses declarations, calls and imports by canonical path and content hash. `stats` includes a `reused` count for graph queries. `cache.enabled: false` disables reuse. JS/TS resolution follows named, default and namespace imports, aliases, barrel files, nested TypeScript path maps, and simple `package.json` workspaces (literal directories and `dir/*`, with entry points and subpath exports). Python supports local modules and aliases. Other languages rely more heavily on name matching. Dynamic dispatch, shadowing, generated code, multiline syntax and indirect references can yield missing or ambiguous edges. File-level Git impact can include unchanged functions in an edited file.
+
+Run `bun run bench` to verify expected relationships and measure first-run latency, warm median/p95, files visited and response bytes. The token estimate uses four UTF-8 bytes per token. Reduction compares response bytes with the full `src` TypeScript source size.
 
 ### Confidence markers & footers
 
 - `D` — Directly observed directory, file, manifest, workspace, config, or changed file.
-- `R` — Resolved local import, re-export, or companion-file relationship (supports relative paths and `tsconfig.json` `paths` aliases).
+- `R` — Resolved static binding, import, re-export, companion-file relationship or LSP-confirmed hit. Static binding resolution does not guarantee execution at runtime.
 - `H` — Heuristic match (declaration, signature, call hint, unresolved import, framework hit, stack frame, error origin, or a truncation notice such as `truncated >128KB`).
 
-Every response ends with:
+Text responses include:
 
 ```text
-STOP <complete|partial|steps|output|no_matches|invalid_scope> <used>/<steps>[ clipped]
+STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor> <used>/<steps>[ clipped]
 ```
 
 Optional footers (included only when within `bytes`):
@@ -116,6 +137,7 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
+| `3.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 | `2.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 | `1.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 

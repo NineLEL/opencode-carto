@@ -104,4 +104,4 @@ export function parseStackTrace(query: string): StackFrame[] {
 }
 
 export const ERROR_ORIGIN = /\b(?:throw\s+new\s+\w*Error|throw\s+|raise\s+\w*|panic\(|return\s+Err\(|Promise\.reject\(|new\s+[A-Z]\w*Error\()/
-export const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|specs?|__mocks__|mocks?|fixtures?)\/|\.(?:test|spec|mock|fixture)\./i
+export const TEST_FILE = /(?:^|\/)(?:(?:__tests__|tests?|specs?|__mocks__|mocks?|fixtures?)\/|test_[^/]+\.py$)|_test\.(?:py|go|rs)$|\.(?:test|spec|mock|fixture)\./i

@@ -37,7 +37,7 @@ interface NegativeEntry {
   createdAt: number
 }
 
-export const PERSISTENT_CACHE_VERSION = 1
+export const PERSISTENT_CACHE_VERSION = 2
 const MAX_PERSISTENT_BYTES = 512 * 1024
 
 export interface PersistedDecl {
@@ -387,7 +387,7 @@ export async function savePersistentCache(
         truncated: entry.truncated,
         binary: entry.binary,
         updatedAt: entry.updatedAt,
-        decls: entry.decls.slice(0, 64),
+        decls: entry.decls,
         imports: entry.imports.slice(0, 64),
       }
     }

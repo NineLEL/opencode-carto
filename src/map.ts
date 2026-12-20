@@ -3,7 +3,6 @@ import { join } from "node:path"
 import {
   compactRows,
   makeCursorId,
-  PRESETS,
   resolvePreset,
   saveCursor,
   sliceUtf8,
@@ -50,23 +49,16 @@ import {
   parseIgnoreLine,
   type IgnoreRule,
 } from "./glob"
+import { isCompanionFile } from "./resolve"
+import { workspaceResolver } from "./workspace"
+import { analyze, parseFile, type GraphFile, type GraphIntent } from "./graph"
 import {
-  isCompanionFile,
-  loadTsPaths,
-  resolveModule,
-  type TsPaths,
-} from "./resolve"
-import {
-  declarationCallStart,
-  extractImports,
-  matchDecl,
   scoreTerm,
-  stripCommentsAndStrings,
-  type DeclInfo,
   type MatchMode,
 } from "./scan"
 
 export type Intent =
+  | GraphIntent
   | "understand"
   | "extend"
   | "debug"
@@ -83,6 +75,7 @@ export type Intent =
   | "config"
 
 export interface Query {
+  depth?: number
   query: string
   scope?: string
   intent?: Intent
@@ -103,7 +96,7 @@ export interface Query {
   compact?: boolean
   stats?: boolean
   shards?: number
-  format?: "default" | "pointer"
+  format?: "default" | "pointer" | "json"
   peek?: number
   since?: string
   checkStale?: boolean
@@ -119,6 +112,7 @@ export interface MapOptions {
 
 type Candidate = { path: string; directory: boolean; score: number }
 type Hit = {
+  hop?: number
   file: string
   text: string
   score: number
@@ -136,17 +130,18 @@ const ignored = /^(node_modules|vendor|dist|build|coverage|target|__pycache__|ou
 const source = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|c|cpp|h|hpp|cs|swift)$/i
 const manifest = /^(?:package\.json|Cargo\.toml|pyproject\.toml|go\.mod|tsconfig\.json|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json)$/i
 const entry = /(?:^|\/)(?:index|main|mod|app|server|bootstrap|cli|__main__)\./i
-const control = /^(?:if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield)$/
 const safe = (name: string) => /^[\p{L}\p{N}_@()\[\]+-][\p{L}\p{N}_.@()\[\]+ -]{0,119}$/u.test(name) && !ignored.test(name)
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
+const graphIntents = new Set<Intent>(["callers", "callees", "trace", "tests", "changed-impact", "cycles", "unused"])
 const validIntents = new Set<Intent>([
+  ...graphIntents,
   "understand", "extend", "debug", "test", "dependencies", "dependents",
   "related", "exports", "impact", "error", "changes", "architecture", "routes", "config",
 ])
 
-function formatHit(hit: Hit, format: "default" | "pointer"): string {
+function formatHit(hit: Hit, format: Query["format"]): string {
   if (format !== "pointer") return hit.text
   const conf = hit.conf ?? (hit.text[0] === "D" || hit.text[0] === "R" ? hit.text[0] : "H")
   if (hit.dir) return `${conf} ${hit.file}/`
@@ -165,7 +160,7 @@ function cleanSnippetLine(raw: string): string {
   return raw.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").replace(/\s+$/, "")
 }
 
-function buildPeekLines(rawLines: string[], anchorLine: number, count: number): string[] {
+function buildPeekLines(rawLines: string[], anchorLine: number, count: number, baseLine = 0): string[] {
   if (count <= 0 || !rawLines.length) return []
   const idx = Math.min(rawLines.length - 1, Math.max(0, anchorLine - 1))
   const chosen = new Set<number>([idx])
@@ -184,7 +179,7 @@ function buildPeekLines(rawLines: string[], anchorLine: number, count: number): 
   }
   return [...chosen]
     .sort((a, b) => a - b)
-    .map(i => `  ${i + 1}| ${cleanSnippetLine(rawLines[i] ?? "")}`)
+    .map(i => `  ${baseLine + i + 1}| ${cleanSnippetLine(rawLines[i] ?? "")}`)
 }
 
 function validateScope(raw: string | undefined): string[] | undefined {
@@ -213,6 +208,7 @@ function emitFooterFit(lines: string[], extra: string, maxBytes: number): boolea
 
 const SAMPLE_BYTES = 32 * 1024
 const RELATION_BYTES = 128 * 1024
+const WIDE_BYTES = 1024 * 1024
 
 export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal, options?: MapOptions) {
   const base = await realpath(root)
@@ -225,13 +221,25 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   sessionFileCache.configure(maxCacheEntries)
   sessionNegativeLedger.configure(maxCacheEntries)
 
-  if (input.scope !== undefined && !validateScope(input.scope)) return "STOP invalid_scope"
   const resumed = takeCursor(input.cursor)
   const meta = resumed?.meta
+  const format = input.format ?? meta?.format ?? "default"
+  const stopEarly = (stop: string) => format === "json" ? JSON.stringify({ stop, hits: [] }) : `STOP ${stop}`
+  if (input.cursor && (!meta || meta.base !== base || meta.query !== input.query)) return stopEarly("invalid_cursor")
+  if (meta && input.scope !== undefined && input.scope.replace(/\\/g, "/").replace(/\/+$/, "") !== (meta.scope ?? "")) return stopEarly("invalid_cursor")
+  if (resumed) {
+    const reads = new Set(resumed.graph?.map(f => f.file))
+    for (const hit of resumed.deferred) if (!hit.dir && validateScope(hit.file)) reads.add(hit.file)
+    for (const file of reads) {
+      signal.throwIfAborted()
+      await authorize("read", join(base, file))
+    }
+  }
+  if (input.scope !== undefined && !validateScope(input.scope)) return stopEarly("invalid_scope")
 
   const effectiveScopeInput = input.scope ?? meta?.scope
   const parts = validateScope(effectiveScopeInput)
-  if (!parts) return "STOP invalid_scope"
+  if (!parts) return stopEarly("invalid_scope")
 
   const rawPreset = input.preset ?? config.preset
   const isAdaptive = Boolean(input.adaptive) || rawPreset === "auto"
@@ -247,7 +255,8 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const zoom: 0 | 1 | 2 = input.zoom ?? meta?.zoom ?? 1
   const matchMode: MatchMode = (input.match ?? (meta?.match as MatchMode | undefined) ?? "auto")
   const showSignatures = input.signatures ?? meta?.signatures ?? false
-  const format: "default" | "pointer" = (input.format ?? meta?.format ?? "default") === "pointer" ? "pointer" : "default"
+  const graphOnly = graphIntents.has(intent)
+  const depth = limit(input.depth ?? meta?.depth, 1, 8, intent === "callers" || intent === "callees" ? 1 : 3)
   const peekLines = format === "pointer" ? 0 : limit(input.peek ?? meta?.peek, 0, 5, 0)
   const compact = input.compact ?? meta?.compact ?? false
   const showStats = input.stats ?? meta?.stats ?? false
@@ -281,10 +290,13 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     return total
   }
   const matches = (text: string) => matchScore(text) > 0
-  const isRelIntent = intent === "dependencies" || intent === "dependents" || intent === "related" || intent === "exports" || intent === "impact"
-  const isBroadIntent = intent === "dependents" || intent === "impact" || intent === "architecture" || intent === "routes" || intent === "dependencies" || intent === "exports"
+  const reverse = intent === "impact" || (intent === "dependents" && zoom === 2 && !kinds.size && !exportedOnly)
+  const useGraph = graphOnly || reverse
+  const isRelIntent = graphOnly || intent === "dependencies" || intent === "dependents" || intent === "related" || intent === "exports" || intent === "impact"
+  const isBroadIntent = graphOnly || intent === "dependents" || intent === "impact" || intent === "architecture" || intent === "routes" || intent === "dependencies" || intent === "exports"
 
   const focus = {
+    callers: entry, callees: entry, trace: entry, tests: TEST_FILE, "changed-impact": entry, cycles: entry, unused: entry,
     understand: entry,
     debug: /error|fail|validat|guard|check/i,
     extend: /register|plugin|factory|interface|adapter/i,
@@ -315,9 +327,11 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const reqOffset = Number.isInteger(offset) && offset > 0 ? offset : 0
   const sample = input.sample ?? meta?.sample
   const sampleMode = sample === "tail" ? "tail" : "head"
-  const readLimit = !sample && !reqOffset && (zoom === 2 || isRelIntent) ? RELATION_BYTES : SAMPLE_BYTES
+  const wide = meta?.wide ?? (graphOnly || rawPreset === "deep" || rawPreset === "full")
+  const readLimit = sample || reqOffset ? SAMPLE_BYTES : wide ? WIDE_BYTES : zoom === 2 || isRelIntent ? RELATION_BYTES : SAMPLE_BYTES
 
   const cursorMeta: CursorMeta = {
+    base, query: input.query, depth, wide,
     sample,
     offset: reqOffset,
     scope: scopePath || undefined,
@@ -344,9 +358,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     scope = join(scope, part)
     await authorize("glob", scope)
     const stat = await lstat(scope).catch(() => undefined)
-    if (!stat || stat.isSymbolicLink()) return "STOP invalid_scope"
+    if (!stat || stat.isSymbolicLink()) return stopEarly("invalid_scope")
     if (!stat.isDirectory()) {
-      if (i !== parts.length - 1 || !stat.isFile()) return "STOP invalid_scope"
+      if (i !== parts.length - 1 || !stat.isFile()) return stopEarly("invalid_scope")
       singleFile = true
     }
   }
@@ -446,12 +460,13 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     readLimit,
   ])
 
-  if (cacheEnabled && !resumed && requestedShards === 1 && !input.checkStale && !input.since && stalePaths.size === 0) {
+  const allowNegative = cacheEnabled && !isRelIntent && !reqOffset && !sample && intent !== "changes" && zoom !== 2
+  if (allowNegative && !resumed && requestedShards === 1 && !input.checkStale && !input.since && stalePaths.size === 0) {
     if (await sessionNegativeLedger.checkNoMatch(negKey, signal)) {
       if (singleFile) await authorize("read", scope)
       const cachedLines = [`STOP no_matches 0/${steps} cached`]
       if (showStats) emitFooterFit(cachedLines, "STATS dirs=0 files=0 hits=0", bytes)
-      return cachedLines.join("\n")
+      return format === "json" ? stopEarly("no_matches") : cachedLines.join("\n")
     }
   }
 
@@ -459,10 +474,15 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const ignoreRules: IgnoreRule[] = resumed?.ignoreRules ? [...resumed.ignoreRules] : []
   const mappedFiles = new Map<string, FileStamp>()
   const fileLines = new Map<string, string[]>()
+  const lineOffsets = resumed?.lineOffsets ?? new Map<string, number>()
+  const retry = new Set(resumed?.retry)
+  const graph = resumed?.graph ?? []
+  let reused = 0
   const negSnapshots = new Map<string, PathSnapshot>()
   const visitedDirsForSnap = new Set<string>()
   let used = 0
-  let partial = false
+  let partial = resumed?.partial ?? false
+  let widened = false
 
   const loadIgnore = async (dir: string, prefix: string, fileName = ".gitignore") => {
     const file = join(dir, fileName)
@@ -502,7 +522,10 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     ignoreRules.map(r => `${r.prefix}:${r.negate ? 1 : 0}:${r.dirOnly ? 1 : 0}:${r.regex.source}`),
   ])
 
-  const tsPaths: TsPaths | undefined = (zoom === 2 || isRelIntent) ? await loadTsPaths(base, authorize, signal) : undefined
+  let denied: unknown
+  const resolveImport = workspaceResolver(base, async (action, path) => {
+    try { await authorize(action, path) } catch (error) { denied = error; throw error }
+  }, signal)
   const targetFile = singleFile ? scopePath : undefined
   const shouldCochange = cochangeOpt === true || (cochangeOpt !== false && (intent === "related" || intent === "impact"))
   const cochangeTargets = targetFile ? [targetFile] : scopePath ? [scopePath] : terms
@@ -510,7 +533,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     ? await getCoChangedFiles(base, cochangeTargets, signal, 50, !targetFile && !scopePath)
     : new Map<string, number>()
 
-  const changedFiles = (requestedShards === 1 && (intent === "changes" || intent === "impact" || intent === "debug"))
+  const changedFiles = (requestedShards === 1 && (intent === "changes" || intent === "impact" || intent === "debug" || intent === "changed-impact"))
     ? await getChangedFiles(base, signal)
     : new Set<string>()
   const stackFrames = intent === "error" || intent === "debug" ? parseStackTrace(input.query) : []
@@ -524,6 +547,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   let fileCount = resumed?.files ?? 0
   const queue: Candidate[] = resumed ? [...resumed.queue] : [{ path: scopePath, directory: !singleFile, score: 0 }]
   if (resumed) hits.push(...resumed.deferred)
+  const previousHits = new Set(hits)
 
   const expandDir = async (
     item: Candidate,
@@ -686,7 +710,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       }
       const emptyLines = [`STOP no_matches ${used}/${steps}`]
       if (showStats) emitFooterFit(emptyLines, `STATS dirs=${dirCount} files=${fileCount} hits=0`, bytes)
-      return emptyLines.join("\n")
+      return format === "json" ? stopEarly("no_matches") : emptyLines.join("\n")
     }
     shardCandidates.sort((a, b) => compare(a.path, b.path))
     const shardCount = Math.min(requestedShards, shardCandidates.length)
@@ -738,6 +762,10 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     const stopStatus = clippedShards ? "output" : partial ? "partial" : "complete"
     const out = [header, ...picked, `STOP ${stopStatus} ${used}/${steps}${clippedShards ? " clipped" : ""}`]
     if (statsLine) emitFooterFit(out, statsLine, bytes)
+    if (format === "json") {
+      const cursors = picked.map(line => line.split(" ")[1].slice(7))
+      return JSON.stringify({ stop: stopStatus, cursors, shards: shardCount })
+    }
     return out.join("\n")
   }
 
@@ -844,7 +872,8 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
           sessionStampStore.recordFile(base, stamp)
         }
         if (persistedHit.truncated) {
-          partial = true
+          if (!sample && !reqOffset && readLimit < WIDE_BYTES) retry.add(item.path)
+          else partial = true
           hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20, conf: "H", line: 1 })
         }
         if (persistedHit.binary) continue
@@ -891,9 +920,23 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
           const readPos = sampleMode === "tail" && fileSize > readLimit
             ? fileSize - readLimit
             : clampedOffset
+          if (readPos) {
+            // Count newlines in bounded chunks; never invent a coordinate for an unscanned prefix.
+            if (readPos > 16 * WIDE_BYTES) { partial = true; continue }
+            const chunk = Buffer.alloc(Math.min(readPos, 65536))
+            let count = 0
+            for (let pos = 0; pos < readPos;) {
+              signal.throwIfAborted()
+              const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, readPos-pos), pos)
+              if (!bytesRead) throw new Error("short prefix")
+              for (let j = 0; j < bytesRead; j++) if (chunk[j] === 10) count++
+              pos += bytesRead
+            }
+            lineOffsets.set(item.path, count)
+          }
           const buffer = Buffer.alloc(Math.min(fileSize - readPos, readLimit))
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, readPos)
-          isTruncated = fileSize > readPos + bytesRead || (readPos > 0 && sampleMode !== "tail")
+          isTruncated = fileSize > readPos + bytesRead || readPos > 0
           isBinary = buffer.subarray(0, bytesRead).includes(0)
           content = isBinary ? "" : buffer.toString("utf8", 0, bytesRead)
           contentHash = isBinary ? "" : hashContent(content)
@@ -913,7 +956,8 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         sessionStampStore.recordFile(base, stamp)
       }
       if (isTruncated) {
-        partial = true
+        if (!sample && !reqOffset && readLimit < WIDE_BYTES && !isBinary) retry.add(item.path)
+        else partial = true
         hits.push({ file: item.path, text: `H ${item.path}:1 truncated >${readLimit / 1024}KB`, score: item.score - 20, conf: "H", line: 1 })
       }
       if (isBinary) {
@@ -934,8 +978,12 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       }
       const rawLines = content.split("\n")
       if (peekLines > 0 && format !== "pointer") fileLines.set(item.path, rawLines)
-      const strippedLines = stripCommentsAndStrings(content, item.path)
-      const declLines = new Map<number, DeclInfo>()
+      const parsed = parseFile(`${full}\0${contentHash}`, item.path, rawLines, content, cacheEnabled, maxCacheEntries)
+      if (parsed.incomplete) partial = true
+      if (parsed.reused) reused++
+      const declLines = parsed.decls
+      const fileGraph: GraphFile = { ...parsed.graph, imports: [] }
+      if (useGraph) graph.push(fileGraph)
       const collectedDecls: PersistedDecl[] = []
 
       if (intent === "routes" || intent === "architecture") {
@@ -953,18 +1001,13 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         }
       }
 
-      for (let i = 0; i < rawLines.length; i++) {
+      for (const [i, decl] of declLines) {
         const raw = rawLines[i]
         const line = raw.trim().slice(0, 512)
-        if (!line || /^(\/\/|\/\*|\*|#)/.test(line)) continue
-        const nextLine = rawLines[i + 1]?.trim().slice(0, 200)
-        const nextLines = rawLines.slice(i + 1, i + 4).map(l => l.trim().slice(0, 200))
-        const decl = matchDecl(raw, line, nextLine, item.path, nextLines)
-        if (!decl) continue
-        declLines.set(i, decl)
-        if (usePersistent && canCache && collectedDecls.length < 64) {
+        if (usePersistent && canCache) {
           collectedDecls.push({ line: i + 1, kind: decl.kind, name: decl.name, exported: decl.exported })
         }
+        if (graphOnly) continue
         if (exportedOnly && !decl.exported) continue
         if (kinds.size && !kinds.has(decl.kind.toLowerCase())) continue
         const weight = item.score + (focus.test(line) ? 6 : 0)
@@ -987,7 +1030,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
 
       const collectedImports: PersistedImport[] = []
       if (zoom === 2 || isRelIntent || intent === "error" || (usePersistent && canCache)) {
-        const imports = extractImports(rawLines, item.path)
+        const imports = parsed.graph.imports
         if (usePersistent && canCache) {
           for (const imp of imports.slice(0, 64)) {
             collectedImports.push({
@@ -1001,7 +1044,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         if (zoom === 2 || isRelIntent || intent === "error") {
           const importLines = new Set(imports.map(imp => imp.line - 1))
           for (const imp of imports) {
-            const resolved = await resolveModule(base, item.path, imp.specifier, tsPaths, signal)
+            const resolved = await resolveImport(item.path, imp.specifier)
+            if (useGraph) fileGraph.imports.push({ ...imp, target: resolved })
+            if (graphOnly) continue
             const relLabel = imp.reexport ? "re-exports" : "imports"
             if (intent === "dependencies") {
               if (!terms.length || matches(item.path) || matches(imp.specifier) || (resolved ? matches(resolved) : false)) {
@@ -1111,12 +1156,14 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
               })
             }
           }
-          if ((zoom === 2 && (!isRelIntent || intent === "dependents") && !kinds.size && !exportedOnly) || intent === "impact" || intent === "error") {
-            for (let i = 0; i < strippedLines.length; i++) {
+          const errors = new Set<number>()
+          if (intent === "error") {
+            for (let i = 0; i < rawLines.length; i++) {
               if (importLines.has(i)) continue
               const decl = declLines.get(i)
               const rawLine = rawLines[i].trim().slice(0, 512)
-              if (!decl && intent === "error" && ERROR_ORIGIN.test(rawLine) && (!terms.length || matches(rawLine))) {
+              if (!decl && ERROR_ORIGIN.test(rawLine) && (!terms.length || matches(rawLine))) {
+                errors.add(i+1)
                 hits.push({
                   file: item.path,
                   text: `H ${item.path}:${i + 1} error origin`,
@@ -1125,42 +1172,26 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
                   line: i + 1,
                   symbol: "error",
                 })
-                continue
               }
-              const trimmed = strippedLines[i].trimStart()
-              const indent = strippedLines[i].length - trimmed.length
-              const line = trimmed.slice(0, 512)
-              if (!line.includes("(")) continue
-              const start = decl ? declarationCallStart(line, decl) : 0
-              if (start >= line.length) continue
-              const weight = item.score + (focus.test(line) ? 6 : 0)
-              const seen = new Set<string>()
-              for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
-                if (call.index < start || /\bfunction\s*\*?\s*$/.test(line.slice(0, call.index))) continue
-                const fn = call[1]
-                if (seen.size >= 4 || seen.has(fn) || control.test(fn)) continue
-                const fnScore = matchScore(fn)
-                if (fnScore <= 0) continue
-                seen.add(fn)
-                const member = line[call.index! - 1] === "."
-                const exactBonus = terms.includes(fn.toLowerCase()) ? 12 : 0
-                const isTest = intent === "impact" && TEST_FILE.test(item.path)
-                hits.push({
-                  file: item.path,
-                  text: `H ${item.path}:${i + 1} ${isTest ? "tests?" : "calls?"} ${fn}`,
-                  score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
-                  conf: "H",
-                  line: i + 1,
-                  col: indent + call.index + 1,
-                  symbol: fn,
-                  kind: "call",
-                })
-              }
+            }
+          }
+          if ((zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) || intent === "error" || (intent === "impact" && singleFile)) {
+            for (const { name, line, col, receiver } of parsed.graph.calls) {
+              if (errors.has(line) || (intent === "impact" && !receiver)) continue
+              const fnScore = matchScore(name)
+              if (!fnScore) continue
+              const exactBonus = terms.includes(name.toLowerCase()) ? 12 : 0
+              const isTest = intent === "impact" && TEST_FILE.test(item.path)
+              hits.push({
+                file: item.path, line, col, symbol: name, kind: "call", conf: "H",
+                text: `H ${item.path}:${line} ${isTest ? "tests?" : "calls?"} ${name}`,
+                score: item.score + (receiver ? 12 : 24) + fnScore * 4 + exactBonus,
+              })
             }
           }
         }
       }
-      if (usePersistent && canCache) {
+      if (usePersistent && canCache && !parsed.incomplete) {
         persistentEntries.set(item.path, {
           mtimeMs: fileMtimeMs,
           size: fileSize,
@@ -1174,12 +1205,32 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         persistentDirty = true
       }
     } catch {
+      if (denied) throw denied
       signal.throwIfAborted()
       partial = true
     }
   }
   signal.throwIfAborted()
 
+  if (useGraph && !queue.length && graph.length) {
+    const graphMatch = matchMode === "exact" && graphOnly ? (s: string) => s === input.query.trim() : matches
+    hits.push(...analyze(graph, intent as GraphIntent | "dependents" | "impact", graphMatch, depth, changedFiles, input.query.trim() === "*"))
+  }
+  if (!queue.length && retry.size) {
+    widened = true
+    cursorMeta.wide = true
+    for (const path of retry) {
+      visited.delete(path)
+      queue.push({ path, directory: false, score: score(path) })
+    }
+    retry.clear()
+  }
+  for (const hit of hits) {
+    const offset = lineOffsets.get(hit.file)
+    if (previousHits.has(hit) || !offset || !hit.line || hit.text.includes(" truncated >")) continue
+    hit.text = hit.text.replace(`${hit.file}:${hit.line}`, `${hit.file}:${hit.line + offset}`)
+    hit.line += offset
+  }
   const lspBridge = options?.lsp ?? probeLspBridge(options?.hostContext, authorize)
   if (lspBridge && hits.length > 0) {
     await promoteHitsWithLsp(base, hits, lspBridge, signal)
@@ -1199,9 +1250,44 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   let remaining = Math.max(40, bytes - footerReserve)
   let omitted = false
 
-  const sorted = hits
+  const sorted = [...new Map(hits.map(h => [h.text, h])).values()]
     .filter(h => !emitted.has(h.text))
-    .sort((a, b) => b.score - a.score || compare(a.text, b.text))
+    .sort((a, b) => b.score - a.score || Number(b.conf === "R") - Number(a.conf === "R") || compare(a.text, b.text))
+  if (persistentDirty && usePersistent) {
+    await savePersistentCache(base, persistentEntries, maxAgeMs, maxCacheEntries, signal, options?.cacheDir)
+  }
+  const continuation = (id: string, deferred: Hit[]) => saveCursor({
+    id, queue, deferred, partial, graph: queue.length ? graph.filter(f => visited.has(f.file)) : undefined, emitted, visited,
+    lineOffsets, retry: [...retry],
+    usedTotal: (resumed?.usedTotal ?? 0) + used, dirs: dirCount, files: fileCount,
+    ignoreRules: [...ignoreRules], meta: cursorMeta,
+  })
+  if (format === "json") {
+    const cursor = makeCursorId()
+    const rows: object[] = []
+    const pending: Hit[] = []
+    let remaining = bytes - Buffer.byteLength(JSON.stringify({ stop: "partial", cursor, hits: [] }))
+    for (const h of sorted) {
+      const { file, line, col, kind, symbol, target, conf, hop } = h
+      const row = { file, line, col, kind, symbol, target, conf, hop, detail: h.text.slice(2 + file.length).replace(/^:\d+\s*/, "") }
+      const cost = Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0)
+      if (cost > remaining || rows.length >= maxRows) { pending.push(h); continue }
+      remaining -= cost
+      rows.push(row)
+      emitted.add(h.text)
+    }
+    const more = pending.length || queue.length
+    const stop = widened ? "partial" : queue.length ? "steps" : partial ? "partial" : pending.length ? "output" : rows.length ? "complete" : "no_matches"
+    const result: Record<string, unknown> = { stop, hits: rows, cursor: more ? continuation(cursor, pending) : undefined }
+    const append = (key: string, value: unknown) => {
+      if (Buffer.byteLength(JSON.stringify({ ...result, [key]: value })) <= bytes) result[key] = value
+    }
+    if (pending.length && !rows.length) append("hint", "increase bytes")
+    if (stalePaths.size) append("stale", [...stalePaths])
+    if (showStats) append("stats", { dirs: dirCount, files: fileCount, hits: hits.length, reused, used, steps })
+    if (cacheEnabled && mappedFiles.size) append("stamp", sessionStampStore.saveSnapshot(base, mappedFiles))
+    return JSON.stringify(result)
+  }
   const perFile = new Map<string, number>()
   const perDir = new Map<string, number>()
   const deferred: Hit[] = []
@@ -1250,7 +1336,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const prefixLine = hasPrefixLine ? displayRows[0] : undefined
   const coordRows = hasPrefixLine ? displayRows.slice(1) : displayRows
 
-  const stop = queue.length ? "steps" : partial ? "partial" : omitted ? "output" : coordRows.length ? "complete" : "no_matches"
+  const stop = widened ? "partial" : queue.length ? "steps" : partial ? "partial" : omitted ? "output" : coordRows.length ? "complete" : "no_matches"
   const stopLine = `STOP ${stop} ${used}/${steps}${omitted ? " clipped" : ""}`
 
   const fittedStale: string[] = []
@@ -1269,7 +1355,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
 
   const footerExtras: string[] = []
   if (showStats) {
-    const statsLine = `STATS dirs=${dirCount} files=${fileCount} hits=${hits.length}`
+    const statsLine = `STATS dirs=${dirCount} files=${fileCount} hits=${hits.length}${graphOnly ? ` reused=${reused}` : ""}`
     const c = Buffer.byteLength(statsLine, "utf8") + 1
     if (postReserve + c <= bytes) {
       footerExtras.push(statsLine)
@@ -1278,26 +1364,15 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   }
   if (queue.length || unemitted.length) {
     const cursorId = makeCursorId()
-    saveCursor({
-      id: cursorId,
-      queue,
-      deferred: unemitted.slice(0, 64),
-      emitted,
-      visited,
-      usedTotal: (resumed?.usedTotal ?? 0) + used,
-      dirs: dirCount,
-      files: fileCount,
-      ignoreRules: [...ignoreRules],
-      meta: cursorMeta,
-    })
+    continuation(cursorId, unemitted)
     const nextParts = [`NEXT cursor=${cursorId}`]
     if (scopePath) nextParts.push(`scope=${scopePath}`)
-    const nextLine = nextParts.join(" ")
+    const nextLine = postReserve + Buffer.byteLength(nextParts.join(" ")) + 1 <= bytes ? nextParts.join(" ") : nextParts[0]
     const c = Buffer.byteLength(nextLine, "utf8") + 1
-    if (postReserve + c <= bytes) {
-      footerExtras.push(nextLine)
-      postReserve += c
-    }
+    while (postReserve + c > bytes && footerExtras.length) postReserve -= Buffer.byteLength(footerExtras.pop()!) + 1
+    while (postReserve + c > bytes && fittedStale.length) postReserve -= Buffer.byteLength(fittedStale.pop()!) + 1
+    footerExtras.push(nextLine)
+    postReserve += c
   }
   if (cacheEnabled && mappedFiles.size > 0) {
     const stampId = sessionStampStore.saveSnapshot(base, mappedFiles)
@@ -1319,7 +1394,8 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     const hit = selected[i].hit
     const srcLines = hit.line ? fileLines.get(hit.file) : undefined
     if (!srcLines || !hit.line) continue
-    const snippets = buildPeekLines(srcLines, hit.line, peekLines)
+    const baseLine = lineOffsets.get(hit.file) ?? 0
+    const snippets = buildPeekLines(srcLines, hit.line - baseLine, peekLines, baseLine)
     for (const snip of snippets) {
       const cost = Buffer.byteLength(snip, "utf8") + 1
       if (cost <= peekRemaining) {
@@ -1367,7 +1443,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     }
   }
 
-  if (stop === "no_matches" && cacheEnabled && !resumed && negSnapshots.size <= 128) {
+  if (stop === "no_matches" && allowNegative && !resumed && negSnapshots.size <= 128) {
     for (const d of visitedDirsForSnap) {
       if (!negSnapshots.has(d)) negSnapshots.set(d, await snapshotPath(d))
       negSnapshots.set(join(d, ".gitignore"), await snapshotPath(join(d, ".gitignore")))
@@ -1379,10 +1455,6 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     if (negSnapshots.size <= 128) {
       sessionNegativeLedger.setNoMatch(negKey, negSnapshots)
     }
-  }
-
-  if (persistentDirty && usePersistent) {
-    await savePersistentCache(base, persistentEntries, maxAgeMs, maxCacheEntries, signal, options?.cacheDir)
   }
 
   return lines.join("\n")

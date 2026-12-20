@@ -24,16 +24,15 @@ export async function loadTsPaths(base: string, authorize: Authorize, signal: Ab
     const buf = Buffer.alloc(16384)
     const { bytesRead } = await handle.read(buf, 0, 16384, 0).finally(() => handle.close())
     const text = buf.toString("utf8", 0, bytesRead)
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/\/\/[^\n]*/g, "")
+      .replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, token => token.startsWith('"') ? token : "")
       .replace(/,\s*([}\]])/g, "$1")
     const parsed = JSON.parse(text) as { compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> } }
     const co = parsed?.compilerOptions
     if (!co?.paths && !co?.baseUrl) return undefined
-    const baseUrl = normalizePosix(co.baseUrl ?? ".").replace(/^\.\/?/, "").replace(/\/+$/, "")
+    const baseUrl = normalizePosix(co.baseUrl ?? ".").replace(/^\.\//, "").replace(/\/+$/, "")
     const paths = Object.entries(co.paths ?? {})
       .slice(0, 64)
-      .map(([pattern, targets]) => ({ pattern, targets: Array.isArray(targets) ? targets.slice(0, 8) : [] }))
+      .map(([pattern, targets]) => ({ pattern, targets: Array.isArray(targets) ? targets.filter(t => typeof t === "string").slice(0, 8) : [] }))
     return { baseUrl, paths }
   } catch {
     signal.throwIfAborted()
@@ -66,6 +65,8 @@ export async function resolveModule(
     // Support TS ESM ".js" -> ".ts" mapping
     if (/\.[cm]?js$/i.test(specifier)) {
       const bare = specifier.replace(/\.[cm]?js$/i, "")
+      if (specifier.endsWith(".mjs")) candidates.push(join(dir, bare + ".mts"))
+      if (specifier.endsWith(".cjs")) candidates.push(join(dir, bare + ".cts"))
       candidates.push(join(dir, bare + ".ts"), join(dir, bare + ".tsx"))
     }
   } else if (tsPaths) {

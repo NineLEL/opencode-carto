@@ -4,6 +4,24 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-20
+
+### Added
+
+- `callers`, `callees`, `trace`, `tests`, `changed-impact`, `cycles`, and `unused` queries with bounded graph traversal and structured JSON results.
+- Content-keyed session index, confidence ranking, named and namespace bindings, alias and barrel resolution, Python local imports, nested TypeScript paths and package workspaces.
+- Larger automatic read windows, continuation for clipped files, and `bun run bench` for accuracy, latency and response-size checks.
+
+### Fixed
+
+- Retain pending results and persistent declarations beyond the first 64 entries. Preserve absolute line numbers in tail/offset reads and snippets.
+- Detect named imports and aliased callers in reverse lookups; avoid treating unrelated object methods as direct callers.
+
+### Upgrade notes
+
+- Rebuilds the optional version-1 metadata cache on demand. Invalid, expired or mismatched cursors return `invalid_cursor`. Use the original query when resuming.
+- Explicit samples with omitted content report `partial`. Graph and deep/full scans read up to 1 MiB per file. Static graph and unused-code findings need verification for dynamic dispatch.
+
 ## [2.0.1] - 2026-12-20
 
 ### Fixed
