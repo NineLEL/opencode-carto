@@ -1,6 +1,6 @@
 {
   "name": "opencode-carto",
-  "version": "3.2.6",
+  "version": "3.2.7",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/NineLEL/opencode-carto.git"
@@ -29,6 +29,9 @@
   },
   "scripts": {
     "bench": "bun bench/map.bench.ts",
+    "bench:workload": "bun bench/workload.ts",
+    "test:installed": "bun run build && bun bench/installed.ts",
+    "release:verify": "bun run release:check && bun bench/installed.ts",
     "bench:compare": "bun bench/compare.ts",
     "bench:scale": "bun bench/scale.ts",
     "bench:accuracy": "bun bench/accuracy.ts",

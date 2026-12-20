@@ -72,7 +72,17 @@ You can run independent searches together. For one paginated search, request one
 
 For shorter answers use `format: "pointer"`. To see the route through several callers, use `intent: "trace"`. See the [tool options](#tool-carto) and [intent guide](#intents) for more examples.
 
+## Troubleshooting
+
+If the tool is missing, check that your OpenCode V2 configuration contains `opencode-carto` once in `plugins`. Use `/reload` after saving. If OpenCode reports `Carto tool name already in use`, check for another plugin registering `carto` or a second local copy. Keep one registration. This release builds against `@opencode/plugin` 2.6.2.
+
+If a result is empty, try `intent: "definitions"` for JS/TS and remove `scope` temporarily. For a long answer, use `format: "pointer"` and follow the latest cursor until completion.
+
 ## Benchmark
+
+Run `bun run bench:workload` in the source checkout to compare full caller searches in default and pointer formats. To use another repository, run `bun bench/workload.ts ../my-app src loadSettings` with a known function and its callers in scope. The script reads the selected folder directly. It reports first and repeated search times, peak memory and total UTF-8 bytes across pages.
+
+Maintainers: `bun run release:verify` runs the release checks, packs the build, installs it in a temporary project and repeats the plugin tests against the installed entry point. Installation may require registry access. The tests use a simulated OpenCode host.
 
 ![Median and 95th-percentile warm latency and maximum response size for trace, callers, and dependents queries.](bench/results.svg)
 

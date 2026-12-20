@@ -4,6 +4,14 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.7] - 2026-12-21
+
+### Changed
+
+- Added a repeatable caller benchmark for real checkouts, including cold and warm runs, peak memory and response size across pages.
+- Added an installed-package check for the OpenCode V2 plugin and troubleshooting guidance for registration errors.
+- Release tests now check the documented intent list, preset limits and changelog version.
+
 ## [3.2.6] - 2026-12-21
 
 ### Fixed
