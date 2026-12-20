@@ -41,6 +41,14 @@ This finds the call inside `map` in `src/map.ts`. **`scope` controls where to se
 
 Use the exact spelling from your repository. For example, to find callers of `target` in `🌱資料`, use `{"query":"target","intent":"callers","scope":"🌱資料","targetFile":"🌱資料/例🌱.ts"}`. Carto accepts combining marks after the first character, so names such as `नमस्ते.ts` work too. Some emoji sequences contain invisible joiners and are still excluded.
 
+### Searching Python, Go and Rust
+
+- **Python:** If `main.py` uses `import first as a, second as b` and calls `b.save()`, ask for callers of `save` with `targetFile: "second.py"`. Keep both files in scope. Carto also reads single-line groups such as `from api import (read, save as write)`.
+- **Go:** Search for the method name `Save` in `func (s *Store) Save()`. Narrow `scope` to the package when several types have a method with that name.
+- **Rust:** Search for `size` in `pub const fn size()`. Carto recognizes common function qualifiers, including `unsafe` and `extern "C"`.
+
+These languages use lightweight scanners. Multiline imports, generated code, macros and runtime method selection can leave gaps. Check the source before acting on a heuristic (`H`) result.
+
 ### Finding inherited methods
 
 Ask “Use Carto to show what `Child.go` calls.” Keep the subclass and its base class in scope. If `Child` overrides `run`, `this.run()` can point to `Child.run` while `super.run()` points to the parent implementation. For simple JS/TS classes, Carto follows direct imports and named `extends` chains. Check `H` results against the source: runtime subclasses and mixins can change which method runs.

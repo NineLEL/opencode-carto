@@ -4,6 +4,13 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.6] - 2026-12-21
+
+### Fixed
+
+- Python searches recognize multiple module aliases and grouped imports on one line and ignore aliases in trailing comments.
+- Go receiver methods are recognized with compact spacing. Rust functions with `const`, `unsafe` or `extern` qualifiers are indexed under their actual names.
+
 ## [3.2.5] - 2026-12-21
 
 ### Fixed

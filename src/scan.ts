@@ -248,9 +248,23 @@ export function matchDecl(
       }
   }
 
+  if (isRs) {
+    const fn =
+      /^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern(?:\s+"[^"]*")?\s+)?fn\s+(\w+)\b/.exec(
+        line,
+      )
+    if (fn)
+      return {
+        kind: "fn",
+        name: fn[1],
+        exported: exportedPrefix,
+        signature: compactSignature(line, nextLine, nextLines),
+      }
+  }
+
   // Go receiver method
   if (isGo || /^func\s+\(/.test(line)) {
-    const goMethod = /^func\s+\([^)]{1,120}\)\s+([a-zA-Z_][\w]{0,63})\s*\(/.exec(line)
+    const goMethod = /^func\s*\([^)]{1,120}\)\s*([a-zA-Z_][\w]{0,63})\s*\(/.exec(line)
     if (goMethod) {
       const name = goMethod[1]
       const exported = /^[A-Z]/.test(name)
@@ -385,26 +399,34 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
 
     if (isPy) {
       if (line.startsWith("#")) continue
-      const py = /^(?:from\s+([\w.]{1,120})\s+import\s+(.+)|import\s+([\w.]{1,120})(?:\s+as\s+(\w+))?)/.exec(line)
+      const statement = line.split("#", 1)[0].trim()
+      if (statement.startsWith("import ") || statement.startsWith("import\t")) {
+        for (const item of statement.slice(6).split(",")) {
+          const match = /^([\w.]{1,120})(?:\s+as\s+(\w+))?$/.exec(item.trim())
+          if (!match) continue
+          const [, specifier, alias] = match
+          results.push({
+            specifier,
+            line: i + 1,
+            aliases: alias ? [specifier, alias] : undefined,
+            bindings: [{ original: "*", local: alias ?? specifier }],
+          })
+        }
+        continue
+      }
+      const py = /^from\s+([\w.]{1,120})\s+import\s*(.+)/.exec(statement)
       if (py) {
-        const spec = py[1] ?? py[3]
+        const spec = py[1]
         const aliases: string[] = []
         const bindings: NonNullable<ImportInfo["bindings"]> = []
-        if (py[2]) {
-          for (const part of py[2].split(",")) {
-            const asMatch = /(\w+)\s+as\s+(\w+)/.exec(part)
-            if (asMatch) {
-              aliases.push(asMatch[1], asMatch[2])
-              bindings.push({ original: asMatch[1], local: asMatch[2] })
-            } else if (/^\w+$/.test(part.trim())) {
-              aliases.push(part.trim())
-              bindings.push({ original: part.trim(), local: part.trim() })
-            }
-          }
-        } else if (py[4]) {
-          aliases.push(py[3], py[4])
+        for (const item of py[2].replace(/^\(|\)$/g, "").split(",")) {
+          const match = /^(\w+)(?:\s+as\s+(\w+))?$/.exec(item.trim())
+          if (!match) continue
+          const [, original, alias] = match
+          aliases.push(original)
+          if (alias) aliases.push(alias)
+          bindings.push({ original, local: alias ?? original })
         }
-        if (!py[2]) bindings.push({ original: "*", local: py[4] ?? spec })
         results.push({ specifier: spec, line: i + 1, aliases: aliases.length ? aliases : undefined, bindings })
       }
       continue
