@@ -4,22 +4,27 @@ import {
   compactRows,
   makeCursorId,
   PRESETS,
+  resolvePreset,
   saveCursor,
+  sliceUtf8,
   takeCursor,
   type BudgetPreset,
+  type CursorMeta,
 } from "./budget"
 import {
-  compileGlob,
-  isIgnoredByRules,
-  matchesGlobs,
-  normalizePosix,
-  parseIgnoreLine,
-  type IgnoreRule,
-} from "./glob"
-import {
-  loadCartoConfig,
+  hashContent,
+  loadPersistentCache,
+  savePersistentCache,
   sessionFileCache,
-} from "./config"
+  sessionNegativeLedger,
+  sessionStampStore,
+  type FileStamp,
+  type PathSnapshot,
+  type PersistedDecl,
+  type PersistedFileEntry,
+  type PersistedImport,
+} from "./cache"
+import { loadCartoConfig } from "./config"
 import {
   CONFIG_FILE,
   detectFrameworkHits,
@@ -28,9 +33,23 @@ import {
 import {
   ERROR_ORIGIN,
   getChangedFiles,
+  getCoChangedFiles,
   parseStackTrace,
   TEST_FILE,
 } from "./git"
+import {
+  probeLspBridge,
+  promoteHitsWithLsp,
+  type LspBridge,
+} from "./lsp"
+import {
+  compileGlob,
+  isIgnoredByRules,
+  matchesGlobs,
+  normalizePosix,
+  parseIgnoreLine,
+  type IgnoreRule,
+} from "./glob"
 import {
   isCompanionFile,
   loadTsPaths,
@@ -81,10 +100,34 @@ export interface Query {
   sample?: "head" | "tail"
   compact?: boolean
   stats?: boolean
+  shards?: number
+  format?: "default" | "pointer"
+  peek?: number
+  since?: string
+  checkStale?: boolean
+  adaptive?: boolean
+  cochange?: boolean
+}
+
+export interface MapOptions {
+  lsp?: LspBridge
+  hostContext?: unknown
+  cacheDir?: string
 }
 
 type Candidate = { path: string; directory: boolean; score: number }
-type Hit = { file: string; text: string; score: number }
+type Hit = {
+  file: string
+  text: string
+  score: number
+  conf?: "D" | "R" | "H"
+  line?: number
+  col?: number
+  symbol?: string
+  dir?: boolean
+  kind?: string
+  target?: string
+}
 type Authorize = (action: "glob" | "read", path: string) => Promise<void>
 
 const ignored = /^(node_modules|vendor|dist|build|coverage|target|__pycache__|out|generated)$/i
@@ -96,37 +139,131 @@ const safe = (name: string) => /^[\p{L}\p{N}_@()\[\]+-][\p{L}\p{N}_.@()\[\]+ -]{
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
+const validIntents = new Set<Intent>([
+  "understand", "extend", "debug", "test", "dependencies", "dependents",
+  "related", "exports", "impact", "error", "changes", "architecture", "routes", "config",
+])
 
-export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal) {
+function formatHit(hit: Hit, format: "default" | "pointer"): string {
+  if (format !== "pointer") return hit.text
+  const conf = hit.conf ?? (hit.text[0] === "D" || hit.text[0] === "R" ? hit.text[0] : "H")
+  if (hit.dir) return `${conf} ${hit.file}/`
+  const line = hit.line ?? 1
+  const col = hit.col ? `:${hit.col}` : ""
+  const sym = hit.symbol ? ` ${hit.symbol}` : ""
+  return `${conf} ${hit.file}:${line}${col}${sym}`
+}
+
+function isCommentOrBlank(line: string): boolean {
+  const trimmed = line.trim()
+  return !trimmed || /^(?:\/\/|\/\*|\*|\*\/|#)/.test(trimmed)
+}
+
+function cleanSnippetLine(raw: string): string {
+  return raw.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").replace(/\s+$/, "")
+}
+
+function buildPeekLines(rawLines: string[], anchorLine: number, count: number): string[] {
+  if (count <= 0 || !rawLines.length) return []
+  const idx = Math.min(rawLines.length - 1, Math.max(0, anchorLine - 1))
+  const chosen = new Set<number>([idx])
+  let offset = 1
+  while (chosen.size < count && offset <= count) {
+    const before = idx - offset
+    if (before >= 0 && !isCommentOrBlank(rawLines[before])) {
+      chosen.add(before)
+      if (chosen.size >= count) break
+    }
+    const after = idx + offset
+    if (after < rawLines.length && !isCommentOrBlank(rawLines[after])) {
+      chosen.add(after)
+    }
+    offset++
+  }
+  return [...chosen]
+    .sort((a, b) => a - b)
+    .map(i => `  ${i + 1}| ${cleanSnippetLine(rawLines[i] ?? "")}`)
+}
+
+function validateScope(raw: string | undefined): string[] | undefined {
+  if ((raw?.length ?? 0) > 512) return undefined
+  if (raw && (/^[a-zA-Z]:/.test(raw) || raw.startsWith("/") || raw.startsWith("\\"))) return undefined
+  const normalized = raw ? normalizePosix(raw).replace(/\/+$/, "") : ""
+  const parts = normalized ? normalized.split("/") : []
+  if (parts.length > 8 || !parts.every(safe)) return undefined
+  return parts
+}
+
+async function snapshotPath(absPath: string): Promise<PathSnapshot> {
+  const stat = await lstat(absPath).catch(() => undefined)
+  if (!stat || stat.isSymbolicLink()) return { mtimeMs: -1, size: -1 }
+  return { mtimeMs: stat.mtimeMs, size: stat.size }
+}
+
+function emitFooterFit(lines: string[], extra: string, maxBytes: number): boolean {
+  const current = lines.reduce((sum, l) => sum + Buffer.byteLength(l, "utf8") + 1, -1)
+  if (current + Buffer.byteLength(extra, "utf8") + 1 <= maxBytes) {
+    lines.push(extra)
+    return true
+  }
+  return false
+}
+
+export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal, options?: MapOptions) {
   const base = await realpath(root)
   const config = await loadCartoConfig(base, authorize, signal)
-  if (config.cache?.maxEntries) sessionFileCache.configure(config.cache.maxEntries)
-  const useCache = config.cache?.enabled === true
-  const preset = PRESETS[input.preset ?? config.preset ?? "normal"] ?? PRESETS.normal
-  const steps = limit(input.steps, 1, 64, preset.steps)
-  const bytes = limit(input.bytes, 128, 2048, preset.bytes)
-  const maxRows = preset.rows
-  const zoom = input.zoom ?? 1
-  const matchMode: MatchMode = input.match ?? "auto"
-  const showSignatures = Boolean(input.signatures)
-  const kinds = new Set((input.kind ?? []).map(k => k.trim().toLowerCase()).filter(Boolean))
-  const includeGlobs = (input.include ?? []).slice(0, 12).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
-  const excludeGlobs = [...(config.exclude ?? []), ...(input.exclude ?? [])]
-    .slice(0, 24).map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
+  const cacheEnabled = config.cache?.enabled !== false
+  const useFileCache = config.cache?.enabled === true
+  const maxCacheEntries = config.cache?.maxEntries ?? 256
+  const maxAgeMs = config.cache?.maxAgeMs ?? 86_400_000
+  const usePersistent = cacheEnabled && config.cache?.persistent === true
+  sessionFileCache.configure(maxCacheEntries)
+  sessionNegativeLedger.configure(maxCacheEntries)
+
+  if (input.scope !== undefined && !validateScope(input.scope)) return "STOP invalid_scope"
+  const resumed = takeCursor(input.cursor)
+  const meta = resumed?.meta
+
+  const effectiveScopeInput = input.scope ?? meta?.scope
+  const parts = validateScope(effectiveScopeInput)
+  if (!parts) return "STOP invalid_scope"
+
+  const rawPreset = input.preset ?? config.preset
+  const isAdaptive = Boolean(input.adaptive) || rawPreset === "auto"
+  const presetObj = resolvePreset(rawPreset)
+  const ceilingSteps = limit(input.steps, 1, 64, presetObj.steps)
+  const ceilingBytes = limit(input.bytes, 128, 2048, presetObj.bytes)
+  const ceilingRows = (input.bytes !== undefined || input.steps !== undefined)
+    ? Math.max(presetObj.rows, Math.min(32, Math.ceil(ceilingBytes / 64)))
+    : presetObj.rows
+
+  const effectiveIntentRaw = input.intent ?? (meta?.intent as Intent | undefined) ?? "understand"
+  const intent: Intent = validIntents.has(effectiveIntentRaw) ? effectiveIntentRaw : "understand"
+  const zoom: 0 | 1 | 2 = input.zoom ?? meta?.zoom ?? 1
+  const matchMode: MatchMode = (input.match ?? (meta?.match as MatchMode | undefined) ?? "auto")
+  const showSignatures = input.signatures ?? meta?.signatures ?? false
+  const format: "default" | "pointer" = (input.format ?? meta?.format ?? "default") === "pointer" ? "pointer" : "default"
+  const peekLines = format === "pointer" ? 0 : limit(input.peek ?? meta?.peek, 0, 5, 0)
+  const compact = input.compact ?? meta?.compact ?? false
+  const showStats = input.stats ?? meta?.stats ?? false
+  const cochangeOpt = input.cochange ?? meta?.cochange
+  const rawExt = input.ext ?? meta?.ext
+  const rawKind = input.kind ?? meta?.kind
+  const rawInclude = input.include ?? meta?.include
+  const rawExclude = input.exclude ?? meta?.exclude
+  const exportedOnly = Boolean(input.exported ?? meta?.exported) || intent === "exports"
+  const requestedShards = limit(input.shards, 1, 8, 1)
+
+  const kinds = new Set((rawKind ?? []).map(k => k.trim().toLowerCase()).filter(Boolean))
+  const includeList = (rawInclude ?? []).slice(0, 12)
+  const excludeList = [...(config.exclude ?? []), ...(rawExclude ?? [])].slice(0, 24)
+  const includeGlobs = includeList.map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
+  const excludeGlobs = excludeList.map(compileGlob).filter((g): g is NonNullable<typeof g> => Boolean(g))
   const preferredDirs = new Set((config.preferredDirs ?? []).map(d => d.replace(/\/+$/, "")))
   const customEntries = new Set((config.entryPoints ?? []).map(e => e.toLowerCase()))
 
-  if ((input.scope?.length ?? 0) > 512) return "STOP invalid_scope"
-  // Reject absolute Windows/POSIX paths before normalizing relative separators
-  if (input.scope && (/^[a-zA-Z]:/.test(input.scope) || input.scope.startsWith("/") || input.scope.startsWith("\\"))) {
-    return "STOP invalid_scope"
-  }
-  const normalizedScope = input.scope ? normalizePosix(input.scope).replace(/\/+$/, "") : ""
-  const parts = normalizedScope ? normalizedScope.split("/") : []
-  if (parts.length > 8 || !parts.every(safe)) return "STOP invalid_scope"
-
   const exts = new Set(
-    (input.ext?.length ? input.ext : (config.languages ?? []))
+    (rawExt?.length ? rawExt : (config.languages ?? []))
       .map(e => e.trim().replace(/^\./, "").toLowerCase())
       .filter(e => /^[a-z0-9]{1,12}$/.test(e)),
   )
@@ -139,8 +276,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     return total
   }
   const matches = (text: string) => matchScore(text) > 0
-  const intent: Intent = input.intent ?? "understand"
   const isRelIntent = intent === "dependencies" || intent === "dependents" || intent === "related" || intent === "exports" || intent === "impact"
+  const isBroadIntent = intent === "dependents" || intent === "impact" || intent === "architecture" || intent === "routes" || intent === "dependencies" || intent === "exports"
+
   const focus = {
     understand: entry,
     debug: /error|fail|validat|guard|check/i,
@@ -157,7 +295,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     routes: /route|controller|endpoint|api|page|layout|url/i,
     config: /config|env|workspace|tsconfig|package/i,
   }[intent]
-  const exportedOnly = Boolean(input.exported) || intent === "exports"
+
   const isEntryPath = (path: string) => {
     if (entry.test(path)) return true
     if (!customEntries.size) return false
@@ -168,11 +306,153 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const score = (path: string) => matchScore(path) * 4 + (focus.test(path) ? 8 : 0) +
     (isEntryPath(path) ? 4 : 0) + (/^(src|lib|packages|app|cmd)$/.test(path) || preferredDirs.has(path) ? 10 : 0) - path.split("/").length
   const scopePath = parts.join("/")
+  const reqOffset = input.offset !== undefined && Number.isInteger(input.offset) && input.offset > 0 ? input.offset : 0
+  const sampleMode = input.sample === "tail" ? "tail" : "head"
+
+  const cursorMeta: CursorMeta = {
+    scope: scopePath || undefined,
+    intent,
+    zoom,
+    ext: rawExt ? [...rawExt] : undefined,
+    match: matchMode,
+    kind: rawKind ? [...rawKind] : undefined,
+    exported: input.exported ?? meta?.exported,
+    include: rawInclude ? [...rawInclude] : undefined,
+    exclude: rawExclude ? [...rawExclude] : undefined,
+    signatures: showSignatures || undefined,
+    format: format !== "default" ? format : undefined,
+    peek: peekLines || undefined,
+    compact: compact || undefined,
+    stats: showStats || undefined,
+    cochange: cochangeOpt,
+  }
+
+  let scope = base
+  let singleFile = false
+  for (const [i, part] of parts.entries()) {
+    signal.throwIfAborted()
+    scope = join(scope, part)
+    await authorize("glob", scope)
+    const stat = await lstat(scope).catch(() => undefined)
+    if (!stat || stat.isSymbolicLink()) return "STOP invalid_scope"
+    if (!stat.isDirectory()) {
+      if (i !== parts.length - 1 || !stat.isFile()) return "STOP invalid_scope"
+      singleFile = true
+    }
+  }
+
+  const isNarrow = !isBroadIntent && terms.length <= 1 && (matchMode === "exact" || singleFile)
+  let steps = ceilingSteps
+  let bytes = ceilingBytes
+  let maxRows = presetObj.rows
+  if (isAdaptive) {
+    if (isNarrow) {
+      steps = Math.min(ceilingSteps, Math.max(4, Math.floor(ceilingSteps * 0.35)))
+      bytes = Math.min(ceilingBytes, Math.max(256, Math.floor(ceilingBytes * 0.5)))
+      maxRows = Math.min(ceilingRows, Math.max(4, Math.floor(ceilingRows * 0.5)))
+    } else if (isBroadIntent) {
+      steps = Math.min(ceilingSteps, Math.max(8, Math.floor(ceilingSteps * 0.6)))
+      bytes = Math.min(ceilingBytes, Math.max(384, Math.floor(ceilingBytes * 0.65)))
+      maxRows = Math.min(ceilingRows, Math.max(6, Math.floor(ceilingRows * 0.65)))
+    } else {
+      steps = Math.min(ceilingSteps, Math.max(6, Math.floor(ceilingSteps * 0.5)))
+      bytes = Math.min(ceilingBytes, Math.max(320, Math.floor(ceilingBytes * 0.6)))
+      maxRows = Math.min(ceilingRows, Math.max(6, Math.floor(ceilingRows * 0.6)))
+    }
+  }
+
+  const persistentEntries: Map<string, PersistedFileEntry> = usePersistent
+    ? await loadPersistentCache(base, maxAgeMs, maxCacheEntries, signal, options?.cacheDir)
+    : new Map()
+  let persistentDirty = false
+
+  const stalePaths = new Set<string>()
+  const checkStampStale = async (stamp: FileStamp, deepHashCheck: boolean): Promise<boolean> => {
+    const stat = await lstat(stamp.absPath).catch(() => undefined)
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) return true
+    if (stat.mtimeMs !== stamp.mtimeMs || stat.size !== stamp.size) return true
+    if (!deepHashCheck) return false
+    try {
+      await authorize("read", stamp.absPath)
+      if (await realpath(stamp.absPath) !== stamp.absPath) return true
+      const handle = await open(stamp.absPath, "r")
+      const buffer = Buffer.alloc(32768)
+      try {
+        const res = await handle.read(buffer, 0, 32768, 0)
+        const slice = buffer.subarray(0, res.bytesRead)
+        if (slice.includes(0)) return false
+        return hashContent(slice.toString("utf8")) !== stamp.hash
+      } finally {
+        await handle.close()
+      }
+    } catch {
+      signal.throwIfAborted()
+      return false
+    }
+  }
+  const invalidateStaleStamp = (stamp: FileStamp) => {
+    stalePaths.add(stamp.relPath)
+    sessionFileCache.delete(stamp.absPath)
+    sessionStampStore.invalidateFile(stamp.absPath)
+    sessionNegativeLedger.invalidatePath(stamp.absPath)
+    if (persistentEntries.delete(stamp.relPath)) persistentDirty = true
+  }
+
+  if (input.since) {
+    const snap = sessionStampStore.getSnapshot(input.since, base)
+    if (snap) {
+      for (const stamp of snap.files.values()) {
+        signal.throwIfAborted()
+        if (await checkStampStale(stamp, Boolean(input.checkStale))) {
+          invalidateStaleStamp(stamp)
+        }
+      }
+    }
+  }
+  if (input.checkStale) {
+    for (const stamp of sessionStampStore.getFilesForScope(base, scopePath)) {
+      if (stalePaths.has(stamp.relPath)) continue
+      signal.throwIfAborted()
+      if (await checkStampStale(stamp, true)) {
+        invalidateStaleStamp(stamp)
+      }
+    }
+  }
+
+  const negKey = JSON.stringify([
+    base,
+    input.query.trim().toLowerCase(),
+    scopePath,
+    intent,
+    zoom,
+    [...exts].sort(),
+    matchMode,
+    [...kinds].sort(),
+    exportedOnly,
+    [...includeList].sort(),
+    [...excludeList].sort(),
+    reqOffset,
+    sampleMode,
+  ])
+
+  if (cacheEnabled && !resumed && requestedShards === 1 && !input.checkStale && !input.since && stalePaths.size === 0) {
+    if (await sessionNegativeLedger.checkNoMatch(negKey, signal)) {
+      if (singleFile) await authorize("read", scope)
+      const cachedLines = [`STOP no_matches 0/${steps} cached`]
+      if (showStats) emitFooterFit(cachedLines, "STATS dirs=0 files=0 hits=0", bytes)
+      return cachedLines.join("\n")
+    }
+  }
+
   const hits: Hit[] = []
-  const ignoreRules: IgnoreRule[] = []
+  const ignoreRules: IgnoreRule[] = resumed?.ignoreRules ? [...resumed.ignoreRules] : []
+  const mappedFiles = new Map<string, FileStamp>()
+  const fileLines = new Map<string, string[]>()
+  const negSnapshots = new Map<string, PathSnapshot>()
+  const visitedDirsForSnap = new Set<string>()
   let used = 0
   let partial = false
-  let singleFile = false
+
   const loadIgnore = async (dir: string, prefix: string, fileName = ".gitignore") => {
     const file = join(dir, fileName)
     const stat = await lstat(file).catch(() => undefined)
@@ -193,32 +473,40 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       partial = true
     }
   }
-  let scope = base
-  for (const [i, part] of parts.entries()) {
-    signal.throwIfAborted()
-    scope = join(scope, part)
-    await authorize("glob", scope)
-    const stat = await lstat(scope).catch(() => undefined)
-    if (!stat || stat.isSymbolicLink()) return "STOP invalid_scope"
-    if (!stat.isDirectory()) {
-      if (i !== parts.length - 1 || !stat.isFile()) return "STOP invalid_scope"
-      singleFile = true
-    }
-  }
-  if (!singleFile && parts.length > 0) {
+
+  if (!singleFile && parts.length > 0 && !resumed) {
     await loadIgnore(base, "", ".gitignore")
     await loadIgnore(base, "", ".cartoignore")
   }
+
+  const filterSig = () => JSON.stringify([
+    intent,
+    zoom,
+    [...exts].sort(),
+    [...includeList].sort(),
+    [...excludeList].sort(),
+    exportedOnly,
+    [...kinds].sort(),
+    matchMode,
+    ignoreRules.map(r => `${r.prefix}:${r.negate ? 1 : 0}:${r.dirOnly ? 1 : 0}:${r.regex.source}`),
+  ])
+
   const tsPaths: TsPaths | undefined = (zoom === 2 || isRelIntent) ? await loadTsPaths(base, authorize, signal) : undefined
   const targetFile = singleFile ? scopePath : undefined
-  const changedFiles = (intent === "changes" || intent === "impact" || intent === "debug")
+  const shouldCochange = cochangeOpt === true || (cochangeOpt !== false && (intent === "related" || intent === "impact"))
+  const cochangeTargets = targetFile ? [targetFile] : scopePath ? [scopePath] : terms
+  const coChanged = (!signal.aborted && steps > 1 && requestedShards === 1 && shouldCochange)
+    ? await getCoChangedFiles(base, cochangeTargets, signal, 50, !targetFile && !scopePath)
+    : new Map<string, number>()
+
+  const changedFiles = (requestedShards === 1 && (intent === "changes" || intent === "impact" || intent === "debug"))
     ? await getChangedFiles(base, signal)
     : new Set<string>()
   const stackFrames = intent === "error" || intent === "debug" ? parseStackTrace(input.query) : []
   for (const frame of stackFrames) {
-    hits.push({ file: frame.file, text: `H ${frame.file}:${frame.line} stack frame`, score: 90 })
+    hits.push({ file: frame.file, text: `H ${frame.file}:${frame.line} stack frame`, score: 90, conf: "H", line: frame.line, symbol: "stack" })
   }
-  const resumed = takeCursor(input.cursor)
+
   const visited = resumed?.visited ?? new Set<string>()
   const emitted = resumed?.emitted ?? new Set<string>()
   let dirCount = resumed?.dirs ?? 0
@@ -226,7 +514,276 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const queue: Candidate[] = resumed ? [...resumed.queue] : [{ path: scopePath, directory: !singleFile, score: 0 }]
   if (resumed) hits.push(...resumed.deferred)
 
-  while (queue.length && used < steps) {
+  const expandDir = async (
+    item: Candidate,
+    recordHits: boolean,
+  ): Promise<{ children: Candidate[]; produced: number; dirPartial: boolean; full: string }> => {
+    const full = join(base, item.path)
+    await authorize("glob", full)
+    visitedDirsForSnap.add(full)
+    let dirPartial = false
+    const out: Candidate[] = []
+    let produced = 0
+    if (await realpath(full) !== full) {
+      return { children: out, produced, dirPartial: true, full }
+    }
+    if (cacheEnabled && !resumed && recordHits) {
+      const corridorKey = `${full}\0${filterSig()}`
+      if (await sessionNegativeLedger.checkCorridor(corridorKey, signal)) {
+        return { children: out, produced, dirPartial: false, full }
+      }
+    }
+    dirCount++
+    let count = 0
+    const children: { name: string; directory: boolean; file: boolean }[] = []
+    let hasIgnore = false
+    let hasCartoIgnore = false
+    for await (const child of await opendir(full)) {
+      signal.throwIfAborted()
+      if (++count > 256) {
+        dirPartial = true
+        break
+      }
+      if (child.name === ".gitignore" && !child.isSymbolicLink() && child.isFile()) {
+        hasIgnore = true
+        continue
+      }
+      if (child.name === ".cartoignore" && !child.isSymbolicLink() && child.isFile()) {
+        hasCartoIgnore = true
+        continue
+      }
+      if (!safe(child.name) || child.isSymbolicLink()) continue
+      children.push({ name: child.name, directory: child.isDirectory(), file: child.isFile() })
+    }
+    if (hasIgnore) await loadIgnore(full, item.path, ".gitignore")
+    if (hasCartoIgnore) await loadIgnore(full, item.path, ".cartoignore")
+    for (const child of children) {
+      const path = normalizePosix(item.path ? `${item.path}/${child.name}` : child.name)
+      const directory = child.directory
+      if (isIgnoredByRules(ignoreRules, path, directory)) continue
+      if (excludeGlobs.length && matchesGlobs(excludeGlobs, path, directory)) continue
+      const isConfig = !directory && child.file && CONFIG_FILE.test(child.name)
+      const isWorkspace = !directory && child.file && WORKSPACE_FILE.test(child.name)
+      if (intent === "config" && isConfig) {
+        if (recordHits) {
+          hits.push({ file: path, text: `D ${path}:1 config`, score: score(path) + 32, conf: "D", line: 1, symbol: "config" })
+        }
+        produced++
+        continue
+      }
+      if (intent === "architecture" && isWorkspace) {
+        if (recordHits) {
+          hits.push({ file: path, text: `D ${path}:1 workspace`, score: score(path) + 40, conf: "D", line: 1, symbol: "workspace" })
+        }
+        produced++
+        continue
+      }
+      const isManifest = !directory && child.file && manifest.test(child.name)
+      if (isManifest) {
+        if (zoom === 0 || intent === "architecture" || intent === "config") {
+          if (recordHits) {
+            hits.push({ file: path, text: `D ${path}:1 manifest`, score: score(path) + (intent === "architecture" ? 28 : 2), conf: "D", line: 1, symbol: "manifest" })
+          }
+          produced++
+        }
+        continue
+      }
+      if (!directory && (!child.file || !source.test(path) || /\.(min|generated)\./i.test(path))) continue
+      if (!directory && includeGlobs.length && !matchesGlobs(includeGlobs, path, false)) continue
+      if (!directory && exts.size > 0) {
+        const dot = child.name.lastIndexOf(".")
+        const ext = dot >= 0 ? child.name.slice(dot + 1).toLowerCase() : ""
+        if (!exts.has(ext)) continue
+      }
+      const changedBoost = changedFiles.has(path) ? 20 : 0
+      const coCount = !directory ? (coChanged.get(path) ?? 0) : 0
+      const coBoost = coCount > 0 ? Math.min(30, coCount * 10) : 0
+      const priority = score(path) + changedBoost + coBoost
+      if (recordHits) {
+        if (coCount > 0 && shouldCochange) {
+          hits.push({ file: path, text: `H ${path}:1 co-changed ${coCount}x`, score: priority + 32, conf: "H", line: 1, symbol: `co-changed:${coCount}x` })
+          produced++
+        }
+        if (intent === "changes" && !directory && changedFiles.has(path)) {
+          hits.push({ file: path, text: `D ${path}:1 changed`, score: priority + 45, conf: "D", line: 1, symbol: "changed" })
+          produced++
+        } else if (intent === "related" && !directory && targetFile && isCompanionFile(targetFile, path)) {
+          hits.push({ file: path, text: `R ${path}:1 companion ${targetFile}`, score: priority + 40, conf: "R", line: 1, symbol: targetFile })
+          produced++
+        } else if (intent === "related" && !directory && !targetFile && terms.length && matches(path)) {
+          hits.push({ file: path, text: `D ${path}:1 related candidate`, score: priority + 20, conf: "D", line: 1 })
+          produced++
+        } else if (zoom === 0 || (!directory && !isRelIntent && !kinds.size && !exportedOnly && (matches(path) || (!terms.length && (entry.test(path) || focus.test(path)))))) {
+          const role = directory ? "/ directory" : entry.test(path) ? ":1 entry candidate" : ":1 source"
+          const conf = directory || !entry.test(path) ? "D" : "H"
+          hits.push({ file: path, text: `${conf} ${path}${role}`, score: priority, conf, line: directory ? undefined : 1, dir: directory })
+          produced++
+        }
+      }
+      if (directory || zoom > 0 || isRelIntent || !recordHits) {
+        out.push({ path, directory, score: priority })
+        produced++
+      }
+    }
+    if (cacheEnabled && !resumed && recordHits && !dirPartial && produced === 0) {
+      const snap = new Map<string, PathSnapshot>()
+      snap.set(full, await snapshotPath(full))
+      snap.set(join(full, ".gitignore"), await snapshotPath(join(full, ".gitignore")))
+      snap.set(join(full, ".cartoignore"), await snapshotPath(join(full, ".cartoignore")))
+      sessionNegativeLedger.setCorridor(`${full}\0${filterSig()}`, snap)
+    }
+    return { children: out, produced, dirPartial, full }
+  }
+
+  if (requestedShards > 1 && !resumed) {
+    let shardCandidates: Candidate[] = []
+    const expandedDirs = new Set<string>()
+    if (singleFile) {
+      shardCandidates = [{ path: scopePath, directory: false, score: 0 }]
+    } else {
+      const pending: Candidate[] = [{ path: scopePath, directory: true, score: 0 }]
+      const maxExpand = Math.min(steps, requestedShards)
+      while (pending.length && used < maxExpand && shardCandidates.length + pending.length < requestedShards) {
+        signal.throwIfAborted()
+        pending.sort((a, b) => b.score - a.score || compare(a.path, b.path))
+        const dirItem = pending.shift()!
+        if (expandedDirs.has(dirItem.path)) continue
+        expandedDirs.add(dirItem.path)
+        used++
+        try {
+          const res = await expandDir(dirItem, false)
+          if (res.dirPartial) partial = true
+          for (const child of res.children) {
+            if (child.directory) pending.push(child)
+            else shardCandidates.push(child)
+          }
+        } catch {
+          signal.throwIfAborted()
+          partial = true
+        }
+      }
+      shardCandidates.push(...pending)
+    }
+    if (!shardCandidates.length) {
+      if (cacheEnabled) {
+        const snaps = new Map<string, PathSnapshot>()
+        for (const d of visitedDirsForSnap) snaps.set(d, await snapshotPath(d))
+        snaps.set(join(base, ".gitignore"), await snapshotPath(join(base, ".gitignore")))
+        snaps.set(join(base, ".cartoignore"), await snapshotPath(join(base, ".cartoignore")))
+        snaps.set(join(base, ".carto.json"), await snapshotPath(join(base, ".carto.json")))
+        sessionNegativeLedger.setNoMatch(negKey, snaps)
+      }
+      const emptyLines = [`STOP no_matches ${used}/${steps}`]
+      if (showStats) emitFooterFit(emptyLines, `STATS dirs=${dirCount} files=${fileCount} hits=0`, bytes)
+      return emptyLines.join("\n")
+    }
+    shardCandidates.sort((a, b) => compare(a.path, b.path))
+    const shardCount = Math.min(requestedShards, shardCandidates.length)
+    const baseSize = Math.floor(shardCandidates.length / shardCount)
+    const rem = shardCandidates.length % shardCount
+    const shardLines: string[] = []
+    let idx = 0
+    for (let s = 0; s < shardCount; s++) {
+      const size = baseSize + (s < rem ? 1 : 0)
+      const slice = shardCandidates.slice(idx, idx + size)
+      idx += size
+      const cid = makeCursorId()
+      saveCursor({
+        id: cid,
+        queue: slice,
+        deferred: [],
+        emitted: new Set<string>(),
+        visited: new Set<string>(expandedDirs),
+        usedTotal: used,
+        dirs: dirCount,
+        files: fileCount,
+        ignoreRules: [...ignoreRules],
+        meta: cursorMeta,
+      })
+      const partsLine = [`NEXT cursor=${cid}`, `shard=${s + 1}/${shardCount}`]
+      if (scopePath) partsLine.push(`scope=${scopePath}`)
+      shardLines.push(partsLine.join(" "))
+    }
+    const maxStopLine = `STOP output ${used}/${steps} clipped`
+    const statsLine = showStats ? `STATS dirs=${dirCount} files=${fileCount} hits=${shardCandidates.length}` : ""
+    const maxHeader = `SHARDS ${shardCount}/${shardCount}`
+    const reserved = Buffer.byteLength(maxHeader, "utf8") + 1 +
+      Buffer.byteLength(maxStopLine, "utf8") + 1 +
+      (statsLine ? Buffer.byteLength(statsLine, "utf8") + 1 : 0)
+    let avail = Math.max(0, bytes - reserved)
+    const picked: string[] = []
+    let clippedShards = false
+    for (const line of shardLines) {
+      const cost = Buffer.byteLength(line, "utf8") + 1
+      if (cost <= avail) {
+        picked.push(line)
+        avail -= cost
+      } else {
+        clippedShards = true
+        break
+      }
+    }
+    const header = clippedShards ? `SHARDS ${picked.length}/${shardCount}` : `SHARDS ${shardCount}`
+    const stopStatus = clippedShards ? "output" : partial ? "partial" : "complete"
+    const out = [header, ...picked, `STOP ${stopStatus} ${used}/${steps}${clippedShards ? " clipped" : ""}`]
+    if (statsLine) emitFooterFit(out, statsLine, bytes)
+    return out.join("\n")
+  }
+
+  if (singleFile && coChanged.size > 0 && shouldCochange) {
+    const rankedCo = [...coChanged.entries()]
+      .sort((a, b) => b[1] - a[1] || compare(a[0], b[0]))
+      .slice(0, 6)
+    for (const [coPath, coCount] of rankedCo) {
+      if (used >= steps) break
+      signal.throwIfAborted()
+      const coParts = validateScope(coPath)
+      if (!coParts || !coParts.length) continue
+      if (isIgnoredByRules(ignoreRules, coPath, false)) continue
+      if (excludeGlobs.length && matchesGlobs(excludeGlobs, coPath, false)) continue
+      if (includeGlobs.length && !matchesGlobs(includeGlobs, coPath, false)) continue
+      if (exts.size > 0) {
+        const dot = coPath.lastIndexOf(".")
+        const ext = dot >= 0 ? coPath.slice(dot + 1).toLowerCase() : ""
+        if (!exts.has(ext)) continue
+      }
+      const absCo = join(base, coPath)
+      const stat = await lstat(absCo).catch(() => undefined)
+      if (!stat?.isFile() || stat.isSymbolicLink()) continue
+      await authorize("read", absCo)
+      if (await realpath(absCo) !== absCo) continue
+      hits.push({
+        file: coPath,
+        text: `H ${coPath}:1 co-changed ${coCount}x`,
+        score: score(coPath) + Math.min(30, coCount * 10) + 32,
+        conf: "H",
+        line: 1,
+        symbol: `co-changed:${coCount}x`,
+      })
+    }
+  }
+
+  const canUsePersistedMeta = usePersistent && zoom <= 1 && !showSignatures && peekLines === 0 &&
+    intent !== "routes" && intent !== "architecture" && intent !== "error" && !input.checkStale
+
+  while (queue.length) {
+    if (used >= steps) {
+      if (isAdaptive && steps < ceilingSteps) {
+        const hHits = hits.filter(h => h.conf === "H").length
+        const clearExact = isNarrow &&
+          hits.some(h => h.kind === "decl" && h.symbol && terms.includes(h.symbol.toLowerCase())) &&
+          queue.length < 6
+        if (!clearExact && (isBroadIntent || queue.length >= 6 || hHits >= 4 || hits.length === 0)) {
+          steps = Math.min(ceilingSteps, steps + Math.max(4, Math.ceil(ceilingSteps * 0.25)))
+          bytes = Math.min(ceilingBytes, bytes + Math.max(128, Math.ceil(ceilingBytes * 0.25)))
+          maxRows = Math.min(ceilingRows, maxRows + Math.max(4, Math.ceil(ceilingRows * 0.25)))
+        } else {
+          break
+        }
+      } else {
+        break
+      }
+    }
     signal.throwIfAborted()
     queue.sort((a, b) => b.score - a.score || compare(a.path, b.path))
     const item = queue.shift()!
@@ -234,129 +791,140 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     visited.add(item.path)
     used++
     const full = join(base, item.path)
-    await authorize(item.directory ? "glob" : "read", full)
-    try {
-      if (await realpath(full) !== full) {
-        partial = true
-        continue
-      }
-      if (item.directory) {
-        dirCount++
-        let count = 0
-        const children: { name: string; directory: boolean; file: boolean }[] = []
-        let hasIgnore = false
-        let hasCartoIgnore = false
-        for await (const child of await opendir(full)) {
-          signal.throwIfAborted()
-          if (++count > 256) {
-            partial = true
-            break
-          }
-          if (child.name === ".gitignore" && !child.isSymbolicLink() && child.isFile()) {
-            hasIgnore = true
-            continue
-          }
-          if (child.name === ".cartoignore" && !child.isSymbolicLink() && child.isFile()) {
-            hasCartoIgnore = true
-            continue
-          }
-          if (!safe(child.name) || child.isSymbolicLink()) continue
-          children.push({ name: child.name, directory: child.isDirectory(), file: child.isFile() })
-        }
-        if (hasIgnore) await loadIgnore(full, item.path, ".gitignore")
-        if (hasCartoIgnore) await loadIgnore(full, item.path, ".cartoignore")
-        for (const child of children) {
-          const path = normalizePosix(item.path ? `${item.path}/${child.name}` : child.name)
-          const directory = child.directory
-          if (isIgnoredByRules(ignoreRules, path, directory)) continue
-          if (excludeGlobs.length && matchesGlobs(excludeGlobs, path, directory)) continue
-          const isConfig = !directory && child.file && CONFIG_FILE.test(child.name)
-          const isWorkspace = !directory && child.file && WORKSPACE_FILE.test(child.name)
-          if (intent === "config" && isConfig) {
-            hits.push({ file: path, text: `D ${path}:1 config`, score: score(path) + 32 })
-            continue
-          }
-          if (intent === "architecture" && isWorkspace) {
-            hits.push({ file: path, text: `D ${path}:1 workspace`, score: score(path) + 40 })
-            continue
-          }
-          const isManifest = !directory && child.file && manifest.test(child.name)
-          if (isManifest) {
-            if (zoom === 0 || intent === "architecture" || intent === "config") {
-              hits.push({ file: path, text: `D ${path}:1 manifest`, score: score(path) + (intent === "architecture" ? 28 : 2) })
-            }
-            continue
-          }
-          if (!directory && (!child.file || !source.test(path) || /\.(min|generated)\./i.test(path))) continue
-          if (!directory && includeGlobs.length && !matchesGlobs(includeGlobs, path, false)) continue
-          if (!directory && exts.size > 0) {
-            const dot = child.name.lastIndexOf(".")
-            const ext = dot >= 0 ? child.name.slice(dot + 1).toLowerCase() : ""
-            if (!exts.has(ext)) continue
-          }
-          const changedBoost = changedFiles.has(path) ? 20 : 0
-          const priority = score(path) + changedBoost
-          if (intent === "changes" && !directory && changedFiles.has(path)) {
-            hits.push({ file: path, text: `D ${path}:1 changed`, score: priority + 45 })
-          } else if (intent === "related" && !directory && targetFile && isCompanionFile(targetFile, path)) {
-            hits.push({ file: path, text: `R ${path}:1 companion ${targetFile}`, score: priority + 40 })
-          } else if (intent === "related" && !directory && !targetFile && terms.length && matches(path)) {
-            hits.push({ file: path, text: `D ${path}:1 related candidate`, score: priority + 20 })
-          } else if (zoom === 0 || (!directory && !isRelIntent && !kinds.size && !exportedOnly && (matches(path) || (!terms.length && (entry.test(path) || focus.test(path)))))) {
-            const role = directory ? "/ directory" : entry.test(path) ? ":1 entry candidate" : ":1 source"
-            hits.push({ file: path, text: `${directory || !entry.test(path) ? "D" : "H"} ${path}${role}`, score: priority })
-          }
-          if (directory || zoom > 0 || isRelIntent) queue.push({ path, directory, score: priority })
-        }
+    if (item.directory) {
+      try {
+        const res = await expandDir(item, true)
+        if (res.dirPartial) partial = true
+        queue.push(...res.children)
         if (queue.length > 512) {
           queue.sort((a, b) => b.score - a.score || compare(a.path, b.path))
           queue.length = 512
           partial = true
         }
+      } catch {
+        signal.throwIfAborted()
+        partial = true
+      }
+      continue
+    }
+    await authorize("read", full)
+    try {
+      if (await realpath(full) !== full) {
+        partial = true
         continue
       }
       fileCount++
+      const canCache = reqOffset === 0 && sampleMode !== "tail"
+      const statInfo = (canCache && (useFileCache || usePersistent))
+        ? await lstat(full).catch(() => undefined)
+        : undefined
+      if (statInfo && statInfo.isFile() && !statInfo.isSymbolicLink()) {
+        negSnapshots.set(full, { mtimeMs: statInfo.mtimeMs, size: statInfo.size })
+      }
+      const persistedHit = (canUsePersistedMeta && canCache && statInfo)
+        ? persistentEntries.get(item.path)
+        : undefined
+      if (persistedHit && statInfo && persistedHit.mtimeMs === statInfo.mtimeMs && persistedHit.size === statInfo.size) {
+        if (cacheEnabled) {
+          const stamp: FileStamp = { relPath: item.path, absPath: full, mtimeMs: statInfo.mtimeMs, size: statInfo.size, hash: persistedHit.hash }
+          mappedFiles.set(item.path, stamp)
+          sessionStampStore.recordFile(base, stamp)
+        }
+        if (persistedHit.truncated) {
+          partial = true
+          hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20, conf: "H", line: 1 })
+        }
+        if (persistedHit.binary) continue
+        for (const decl of persistedHit.decls) {
+          if (exportedOnly && !decl.exported) continue
+          if (kinds.size && !kinds.has(decl.kind.toLowerCase())) continue
+          const weight = item.score
+          const nameScore = matchScore(decl.name)
+          const exactBonus = terms.includes(decl.name.toLowerCase()) ? 24 : 0
+          if (nameScore > 0 || (decl.exported && (matches(item.path) || (!terms.length && entry.test(item.path)))) || (!terms.length && decl.name === "main")) {
+            hits.push({
+              file: item.path,
+              text: `H ${item.path}:${decl.line} ${decl.kind} ${decl.name}`,
+              score: weight + 10 + nameScore * 16 + exactBonus,
+              conf: "H",
+              line: decl.line,
+              symbol: decl.name,
+              kind: "decl",
+            })
+          }
+        }
+        continue
+      }
+
       let content = ""
       let isTruncated = false
       let isBinary = false
-      const reqOffset = input.offset !== undefined && Number.isInteger(input.offset) && input.offset > 0 ? input.offset : 0
-      const canCache = useCache && reqOffset === 0 && input.sample !== "tail"
-      const statInfo = canCache ? await lstat(full).catch(() => undefined) : undefined
-      const cached = canCache && statInfo ? sessionFileCache.get(full, statInfo.mtimeMs, statInfo.size) : undefined
+      let contentHash = ""
+      let fileMtimeMs = statInfo?.mtimeMs ?? 0
+      let fileSize = statInfo?.size ?? 0
+      const cached = useFileCache && canCache && statInfo ? sessionFileCache.get(full, statInfo.mtimeMs, statInfo.size) : undefined
       if (cached) {
         content = cached.content
         isTruncated = cached.truncated
         isBinary = cached.binary
+        contentHash = cached.hash
       } else {
         const handle = await open(full, "r")
         const buffer = Buffer.alloc(32769)
         try {
           const fstat = await handle.stat()
-          const fileSize = fstat.size
+          fileMtimeMs = fstat.mtimeMs
+          fileSize = fstat.size
           const clampedOffset = Math.min(reqOffset, Math.max(0, fileSize))
-          const readPos = input.sample === "tail" && fileSize > 32768
+          const readPos = sampleMode === "tail" && fileSize > 32768
             ? fileSize - 32768
             : clampedOffset
           const res = await handle.read(buffer, 0, 32769, readPos)
           const bytesRead = res.bytesRead
-          isTruncated = fileSize > readPos + 32768 || (readPos > 0 && input.sample !== "tail")
+          isTruncated = fileSize > readPos + 32768 || (readPos > 0 && sampleMode !== "tail")
           isBinary = buffer.subarray(0, Math.min(bytesRead, 32768)).includes(0)
           content = isBinary ? "" : buffer.toString("utf8", 0, Math.min(bytesRead, 32768))
+          contentHash = isBinary ? "" : hashContent(content)
+          if (useFileCache && canCache) {
+            sessionFileCache.set(full, { mtimeMs: fileMtimeMs, size: fileSize, hash: contentHash, content, truncated: isTruncated, binary: isBinary })
+          }
           if (canCache) {
-            sessionFileCache.set(full, { mtimeMs: fstat.mtimeMs, size: fstat.size, content, truncated: isTruncated, binary: isBinary })
+            negSnapshots.set(full, { mtimeMs: fileMtimeMs, size: fileSize })
           }
         } finally {
           await handle.close()
         }
       }
+      if (cacheEnabled && canCache && !isBinary) {
+        const stamp: FileStamp = { relPath: item.path, absPath: full, mtimeMs: fileMtimeMs, size: fileSize, hash: contentHash }
+        mappedFiles.set(item.path, stamp)
+        sessionStampStore.recordFile(base, stamp)
+      }
       if (isTruncated) {
         partial = true
-        hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20 })
+        hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20, conf: "H", line: 1 })
       }
-      if (isBinary) continue
+      if (isBinary) {
+        if (usePersistent && canCache) {
+          persistentEntries.set(item.path, {
+            mtimeMs: fileMtimeMs,
+            size: fileSize,
+            hash: "",
+            truncated: isTruncated,
+            binary: true,
+            updatedAt: Date.now(),
+            decls: [],
+            imports: [],
+          })
+          persistentDirty = true
+        }
+        continue
+      }
       const rawLines = content.split("\n")
+      if (peekLines > 0 && format !== "pointer") fileLines.set(item.path, rawLines)
       const strippedLines = stripCommentsAndStrings(content, item.path)
       const declLines = new Set<number>()
+      const collectedDecls: PersistedDecl[] = []
 
       if (intent === "routes" || intent === "architecture") {
         for (const fh of detectFrameworkHits(item.path, rawLines, intent)) {
@@ -365,6 +933,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
               file: item.path,
               text: `H ${item.path}:${fh.line} ${fh.label}`,
               score: item.score + fh.scoreBoost + matchScore(fh.label) * 6,
+              conf: "H",
+              line: fh.line,
+              symbol: fh.label,
             })
           }
         }
@@ -379,6 +950,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         const decl = matchDecl(raw, line, nextLine, item.path, nextLines)
         if (!decl) continue
         declLines.add(i)
+        if (usePersistent && canCache && collectedDecls.length < 64) {
+          collectedDecls.push({ line: i + 1, kind: decl.kind, name: decl.name, exported: decl.exported })
+        }
         if (exportedOnly && !decl.exported) continue
         if (kinds.size && !kinds.has(decl.kind.toLowerCase())) continue
         const weight = item.score + (focus.test(line) ? 6 : 0)
@@ -391,127 +965,195 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
             file: item.path,
             text: `H ${item.path}:${i + 1} ${decl.kind} ${decl.name}${detail}`,
             score: weight + 10 + nameScore * 16 + exactBonus,
+            conf: "H",
+            line: i + 1,
+            symbol: decl.name,
+            kind: "decl",
           })
         }
       }
 
-      if (zoom === 2 || isRelIntent || intent === "error") {
+      const collectedImports: PersistedImport[] = []
+      if (zoom === 2 || isRelIntent || intent === "error" || (usePersistent && canCache)) {
         const imports = extractImports(rawLines, item.path)
-        const importLines = new Set(imports.map(imp => imp.line - 1))
-        for (const imp of imports) {
-          const resolved = await resolveModule(base, item.path, imp.specifier, tsPaths, signal)
-          const relLabel = imp.reexport ? "re-exports" : "imports"
-          if (intent === "dependencies") {
-            if (!terms.length || matches(item.path) || matches(imp.specifier) || (resolved ? matches(resolved) : false)) {
-              const target = resolved ?? imp.specifier
-              const conf = resolved ? "R" : "H"
-              const q = resolved ? "" : "?"
-              hits.push({
-                file: item.path,
-                text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
-                score: item.score + (resolved ? 36 : 16) + matchScore(target) * 8,
-              })
-            }
-            continue
-          }
-          if (intent === "dependents") {
-            const hitsTarget = (targetFile && resolved === targetFile) ||
-              (terms.length > 0 && (matches(imp.specifier) || (resolved ? matches(resolved) : false) || (imp.aliases?.some(matches) ?? false)))
-            if (hitsTarget) {
-              const target = resolved ?? imp.specifier
-              const conf = resolved ? "R" : "H"
-              const q = resolved ? "" : "?"
-              hits.push({
-                file: item.path,
-                text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
-                score: item.score + (resolved ? 40 : 20) + matchScore(target) * 8,
-              })
-            }
-            continue
-          }
-          if (intent === "exports") {
-            if (imp.reexport) {
-              const target = resolved ?? imp.specifier
-              const conf = resolved ? "R" : "H"
-              const q = resolved ? "" : "?"
-              hits.push({
-                file: item.path,
-                text: `${conf} ${item.path}:${imp.line} re-exports${q} ${target}`,
-                score: item.score + (resolved ? 32 : 18) + matchScore(target) * 8,
-              })
-            }
-            continue
-          }
-          if (intent === "related") {
-            if (resolved && (!terms.length || matches(item.path) || matches(resolved))) {
-              hits.push({
-                file: item.path,
-                text: `R ${item.path}:${imp.line} ${relLabel} ${resolved}`,
-                score: item.score + 28 + matchScore(resolved) * 6,
-              })
-            }
-            continue
-          }
-          if (intent === "impact") {
-            const hitsTarget = (targetFile && resolved === targetFile) ||
-              (terms.length > 0 && (matches(imp.specifier) || (resolved ? matches(resolved) : false) || (imp.aliases?.some(matches) ?? false)))
-            if (hitsTarget) {
-              const target = resolved ?? imp.specifier
-              const conf = resolved ? "R" : "H"
-              const q = resolved ? "" : "?"
-              const isTest = TEST_FILE.test(item.path)
-              hits.push({
-                file: item.path,
-                text: `${isTest ? "H" : conf} ${item.path}:${imp.line} ${isTest ? "tests?" : relLabel + q} ${target}`,
-                score: item.score + (isTest ? 34 : resolved ? 40 : 20) + matchScore(target) * 8,
-              })
-            }
-            continue
-          }
-          if (!kinds.size && !exportedOnly && (!terms.length || matches(imp.specifier) || (imp.aliases?.some(matches) ?? false) || matches(rawLines[imp.line - 1] ?? ""))) {
-            const target = resolved ?? imp.specifier
-            const conf = resolved ? "R" : "H"
-            const q = resolved ? "" : "?"
-            hits.push({
-              file: item.path,
-              text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
-              score: item.score + (resolved ? 22 : 12) + matchScore(imp.specifier) * 8,
+        if (usePersistent && canCache) {
+          for (const imp of imports.slice(0, 64)) {
+            collectedImports.push({
+              specifier: imp.specifier,
+              line: imp.line,
+              reexport: imp.reexport,
+              aliases: imp.aliases,
             })
           }
         }
-        if ((zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) || intent === "impact" || intent === "error") {
-          for (let i = 0; i < strippedLines.length; i++) {
-            if (declLines.has(i) || importLines.has(i)) continue
-            const rawLine = rawLines[i].trim().slice(0, 512)
-            if (intent === "error" && ERROR_ORIGIN.test(rawLine) && (!terms.length || matches(rawLine))) {
-              hits.push({
-                file: item.path,
-                text: `H ${item.path}:${i + 1} error origin`,
-                score: item.score + 36 + matchScore(rawLine) * 8,
-              })
+        if (zoom === 2 || isRelIntent || intent === "error") {
+          const importLines = new Set(imports.map(imp => imp.line - 1))
+          for (const imp of imports) {
+            const resolved = await resolveModule(base, item.path, imp.specifier, tsPaths, signal)
+            const relLabel = imp.reexport ? "re-exports" : "imports"
+            if (intent === "dependencies") {
+              if (!terms.length || matches(item.path) || matches(imp.specifier) || (resolved ? matches(resolved) : false)) {
+                const target = resolved ?? imp.specifier
+                const conf: "R" | "H" = resolved ? "R" : "H"
+                const q = resolved ? "" : "?"
+                hits.push({
+                  file: item.path,
+                  text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
+                  score: item.score + (resolved ? 36 : 16) + matchScore(target) * 8,
+                  conf,
+                  line: imp.line,
+                  symbol: target,
+                  kind: "import",
+                  target,
+                })
+              }
               continue
             }
-            const line = strippedLines[i].trim().slice(0, 512)
-            if (!line) continue
-            const weight = item.score + (focus.test(line) ? 6 : 0)
-            const seen = new Set<string>()
-            for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
-              const fn = call[1]
-              if (seen.size >= 4 || seen.has(fn) || control.test(fn)) continue
-              const fnScore = matchScore(fn)
-              if (fnScore <= 0) continue
-              seen.add(fn)
-              const member = line[call.index! - 1] === "."
-              const exactBonus = terms.includes(fn.toLowerCase()) ? 12 : 0
-              const isTest = intent === "impact" && TEST_FILE.test(item.path)
+            if (intent === "dependents") {
+              const hitsTarget = (targetFile && resolved === targetFile) ||
+                (terms.length > 0 && (matches(imp.specifier) || (resolved ? matches(resolved) : false) || (imp.aliases?.some(matches) ?? false)))
+              if (hitsTarget) {
+                const target = resolved ?? imp.specifier
+                const conf: "R" | "H" = resolved ? "R" : "H"
+                const q = resolved ? "" : "?"
+                hits.push({
+                  file: item.path,
+                  text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
+                  score: item.score + (resolved ? 40 : 20) + matchScore(target) * 8,
+                  conf,
+                  line: imp.line,
+                  symbol: target,
+                  kind: "import",
+                  target,
+                })
+              }
+              continue
+            }
+            if (intent === "exports") {
+              if (imp.reexport) {
+                const target = resolved ?? imp.specifier
+                const conf: "R" | "H" = resolved ? "R" : "H"
+                const q = resolved ? "" : "?"
+                hits.push({
+                  file: item.path,
+                  text: `${conf} ${item.path}:${imp.line} re-exports${q} ${target}`,
+                  score: item.score + (resolved ? 32 : 18) + matchScore(target) * 8,
+                  conf,
+                  line: imp.line,
+                  symbol: target,
+                  kind: "import",
+                  target,
+                })
+              }
+              continue
+            }
+            if (intent === "related") {
+              if (resolved && (!terms.length || matches(item.path) || matches(resolved))) {
+                hits.push({
+                  file: item.path,
+                  text: `R ${item.path}:${imp.line} ${relLabel} ${resolved}`,
+                  score: item.score + 28 + matchScore(resolved) * 6,
+                  conf: "R",
+                  line: imp.line,
+                  symbol: resolved,
+                  kind: "import",
+                  target: resolved,
+                })
+              }
+              continue
+            }
+            if (intent === "impact") {
+              const hitsTarget = (targetFile && resolved === targetFile) ||
+                (terms.length > 0 && (matches(imp.specifier) || (resolved ? matches(resolved) : false) || (imp.aliases?.some(matches) ?? false)))
+              if (hitsTarget) {
+                const target = resolved ?? imp.specifier
+                const isTest = TEST_FILE.test(item.path)
+                const conf: "R" | "H" = isTest ? "H" : (resolved ? "R" : "H")
+                const q = resolved ? "" : "?"
+                hits.push({
+                  file: item.path,
+                  text: `${conf} ${item.path}:${imp.line} ${isTest ? "tests?" : relLabel + q} ${target}`,
+                  score: item.score + (isTest ? 34 : resolved ? 40 : 20) + matchScore(target) * 8,
+                  conf,
+                  line: imp.line,
+                  symbol: target,
+                  kind: "import",
+                  target,
+                })
+              }
+              continue
+            }
+            if (!kinds.size && !exportedOnly && (!terms.length || matches(imp.specifier) || (imp.aliases?.some(matches) ?? false) || matches(rawLines[imp.line - 1] ?? ""))) {
+              const target = resolved ?? imp.specifier
+              const conf: "R" | "H" = resolved ? "R" : "H"
+              const q = resolved ? "" : "?"
               hits.push({
                 file: item.path,
-                text: `H ${item.path}:${i + 1} ${isTest ? "tests?" : "calls?"} ${fn}`,
-                score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
+                text: `${conf} ${item.path}:${imp.line} ${relLabel}${q} ${target}`,
+                score: item.score + (resolved ? 22 : 12) + matchScore(imp.specifier) * 8,
+                conf,
+                line: imp.line,
+                symbol: target,
+                kind: "import",
+                target,
               })
             }
           }
+          if ((zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) || intent === "impact" || intent === "error") {
+            for (let i = 0; i < strippedLines.length; i++) {
+              if (declLines.has(i) || importLines.has(i)) continue
+              const rawLine = rawLines[i].trim().slice(0, 512)
+              if (intent === "error" && ERROR_ORIGIN.test(rawLine) && (!terms.length || matches(rawLine))) {
+                hits.push({
+                  file: item.path,
+                  text: `H ${item.path}:${i + 1} error origin`,
+                  score: item.score + 36 + matchScore(rawLine) * 8,
+                  conf: "H",
+                  line: i + 1,
+                  symbol: "error",
+                })
+                continue
+              }
+              const line = strippedLines[i].trim().slice(0, 512)
+              if (!line) continue
+              const weight = item.score + (focus.test(line) ? 6 : 0)
+              const seen = new Set<string>()
+              for (const call of line.matchAll(/\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
+                const fn = call[1]
+                if (seen.size >= 4 || seen.has(fn) || control.test(fn)) continue
+                const fnScore = matchScore(fn)
+                if (fnScore <= 0) continue
+                seen.add(fn)
+                const member = line[call.index! - 1] === "."
+                const exactBonus = terms.includes(fn.toLowerCase()) ? 12 : 0
+                const isTest = intent === "impact" && TEST_FILE.test(item.path)
+                hits.push({
+                  file: item.path,
+                  text: `H ${item.path}:${i + 1} ${isTest ? "tests?" : "calls?"} ${fn}`,
+                  score: weight + (member ? 12 : 24) + fnScore * 4 + exactBonus,
+                  conf: "H",
+                  line: i + 1,
+                  col: (call.index ?? 0) + 1,
+                  symbol: fn,
+                  kind: "call",
+                })
+              }
+            }
+          }
         }
+      }
+      if (usePersistent && canCache) {
+        persistentEntries.set(item.path, {
+          mtimeMs: fileMtimeMs,
+          size: fileSize,
+          hash: contentHash,
+          truncated: isTruncated,
+          binary: false,
+          updatedAt: Date.now(),
+          decls: collectedDecls,
+          imports: collectedImports,
+        })
+        persistentDirty = true
       }
     } catch {
       signal.throwIfAborted()
@@ -519,10 +1161,26 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     }
   }
   signal.throwIfAborted()
-  const rawRows: string[] = []
-  const footerReserve = input.stats ? 96 : 56
+
+  const lspBridge = options?.lsp ?? probeLspBridge(options?.hostContext, authorize)
+  if (lspBridge && hits.length > 0) {
+    await promoteHitsWithLsp(base, hits, lspBridge, signal)
+  }
+
+  if (isAdaptive && bytes < ceilingBytes) {
+    const hCount = hits.filter(h => h.conf === "H").length
+    if (isBroadIntent || hits.length > maxRows || hCount >= 6) {
+      bytes = ceilingBytes
+      maxRows = ceilingRows
+    }
+  }
+
+  const staleLines = [...stalePaths].sort(compare).slice(0, 4).map(p => `STALE ${p}`)
+  const staleReserve = staleLines.reduce((sum, l) => sum + Buffer.byteLength(l, "utf8") + 1, 0)
+  const footerReserve = (showStats ? 96 : 56) + staleReserve
   let remaining = Math.max(40, bytes - footerReserve)
   let omitted = false
+
   const sorted = hits
     .filter(h => !emitted.has(h.text))
     .sort((a, b) => b.score - a.score || compare(a.text, b.text))
@@ -530,8 +1188,10 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const perDir = new Map<string, number>()
   const deferred: Hit[] = []
   const unemitted: Hit[] = []
+  const selected: { hit: Hit; row: string }[] = []
   const maxPerFile = singleFile ? Infinity : 3
   const maxPerDir = singleFile ? Infinity : Math.max(4, Math.ceil(maxRows / 2))
+
   for (const hit of sorted) {
     const count = perFile.get(hit.file) ?? 0
     const dir = hit.file.includes("/") ? hit.file.slice(0, hit.file.indexOf("/")) : ""
@@ -540,8 +1200,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       deferred.push(hit)
       continue
     }
-    const cost = Buffer.byteLength(hit.text) + 1
-    if (cost > remaining || rawRows.length >= maxRows) {
+    const rowText = formatHit(hit, format)
+    const cost = Buffer.byteLength(rowText, "utf8") + 1
+    if (cost > remaining || selected.length >= maxRows) {
       omitted = true
       unemitted.push(hit)
       continue
@@ -549,29 +1210,52 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     perFile.set(hit.file, count + 1)
     perDir.set(dir, dcount + 1)
     emitted.add(hit.text)
-    rawRows.push(hit.text)
+    selected.push({ hit, row: rowText })
     remaining -= cost
   }
   for (const hit of deferred) {
-    const cost = Buffer.byteLength(hit.text) + 1
-    if (cost > remaining || rawRows.length >= maxRows) {
+    const rowText = formatHit(hit, format)
+    const cost = Buffer.byteLength(rowText, "utf8") + 1
+    if (cost > remaining || selected.length >= maxRows) {
       omitted = true
       unemitted.push(hit)
       continue
     }
     emitted.add(hit.text)
-    rawRows.push(hit.text)
+    selected.push({ hit, row: rowText })
     remaining -= cost
   }
-  const rows = input.compact ? compactRows(rawRows) : rawRows
-  const stop = queue.length ? "steps" : partial ? "partial" : omitted ? "output" : rows.length ? "complete" : "no_matches"
-  const lines = [...rows, `STOP ${stop} ${used}/${steps}${omitted ? " clipped" : ""}`]
-  let totalBytes = lines.reduce((sum, l) => sum + Buffer.byteLength(l) + 1, -1)
-  if (input.stats) {
+
+  const rawRows = selected.map(s => s.row)
+  const displayRows = compact ? compactRows(rawRows) : rawRows
+  const hasPrefixLine = compact && displayRows.length === rawRows.length + 1
+  const prefixLine = hasPrefixLine ? displayRows[0] : undefined
+  const coordRows = hasPrefixLine ? displayRows.slice(1) : displayRows
+
+  const stop = queue.length ? "steps" : partial ? "partial" : omitted ? "output" : coordRows.length ? "complete" : "no_matches"
+  const stopLine = `STOP ${stop} ${used}/${steps}${omitted ? " clipped" : ""}`
+
+  const fittedStale: string[] = []
+  let footerBytes = Buffer.byteLength(stopLine, "utf8") + 1
+  const coordBytes = (prefixLine ? Buffer.byteLength(prefixLine, "utf8") + 1 : 0) +
+    coordRows.reduce((sum, r) => sum + Buffer.byteLength(r, "utf8") + 1, 0)
+  let postReserve = coordBytes + footerBytes
+  for (const sLine of staleLines) {
+    const c = Buffer.byteLength(sLine, "utf8") + 1
+    if (postReserve + c <= bytes) {
+      fittedStale.push(sLine)
+      postReserve += c
+      footerBytes += c
+    }
+  }
+
+  const footerExtras: string[] = []
+  if (showStats) {
     const statsLine = `STATS dirs=${dirCount} files=${fileCount} hits=${hits.length}`
-    if (totalBytes + Buffer.byteLength(statsLine) + 1 <= bytes) {
-      lines.push(statsLine)
-      totalBytes += Buffer.byteLength(statsLine) + 1
+    const c = Buffer.byteLength(statsLine, "utf8") + 1
+    if (postReserve + c <= bytes) {
+      footerExtras.push(statsLine)
+      postReserve += c
     }
   }
   if (queue.length || unemitted.length) {
@@ -585,13 +1269,103 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       usedTotal: (resumed?.usedTotal ?? 0) + used,
       dirs: dirCount,
       files: fileCount,
+      ignoreRules: [...ignoreRules],
+      meta: cursorMeta,
     })
     const nextParts = [`NEXT cursor=${cursorId}`]
     if (scopePath) nextParts.push(`scope=${scopePath}`)
     const nextLine = nextParts.join(" ")
-    if (totalBytes + Buffer.byteLength(nextLine) + 1 <= bytes) {
-      lines.push(nextLine)
+    const c = Buffer.byteLength(nextLine, "utf8") + 1
+    if (postReserve + c <= bytes) {
+      footerExtras.push(nextLine)
+      postReserve += c
     }
   }
+  if (cacheEnabled && mappedFiles.size > 0) {
+    const stampId = sessionStampStore.saveSnapshot(base, mappedFiles)
+    const stampLine = `STAMP ${stampId}`
+    const c = Buffer.byteLength(stampLine, "utf8") + 1
+    if (postReserve + c <= bytes) {
+      footerExtras.push(stampLine)
+      postReserve += c
+    }
+  }
+
+  const bodyLines: string[] = []
+  if (prefixLine) bodyLines.push(prefixLine)
+  let peekRemaining = peekLines > 0 && format !== "pointer" ? Math.max(0, bytes - (postReserve - 1)) : 0
+  let peekStopped = false
+  for (let i = 0; i < coordRows.length; i++) {
+    bodyLines.push(coordRows[i])
+    if (peekStopped || peekLines <= 0 || peekRemaining <= 0) continue
+    const hit = selected[i].hit
+    const srcLines = hit.line ? fileLines.get(hit.file) : undefined
+    if (!srcLines || !hit.line) continue
+    const snippets = buildPeekLines(srcLines, hit.line, peekLines)
+    for (const snip of snippets) {
+      const cost = Buffer.byteLength(snip, "utf8") + 1
+      if (cost <= peekRemaining) {
+        bodyLines.push(snip)
+        peekRemaining -= cost
+      } else if (peekRemaining >= 20) {
+        const clipped = `${sliceUtf8(snip, peekRemaining - 4)}...`
+        const clippedCost = Buffer.byteLength(clipped, "utf8") + 1
+        if (clippedCost <= peekRemaining) {
+          bodyLines.push(clipped)
+          peekRemaining -= clippedCost
+        }
+        peekStopped = true
+        break
+      } else {
+        peekStopped = true
+        break
+      }
+    }
+  }
+
+  const lines = [...bodyLines, ...fittedStale, stopLine, ...footerExtras]
+  if (Buffer.byteLength(lines.join("\n"), "utf8") > bytes) {
+    while (lines.length > 1 && Buffer.byteLength(lines.join("\n"), "utf8") > bytes) {
+      const snipIdx = lines.findIndex(l => l.startsWith("  "))
+      if (snipIdx >= 0) {
+        lines.splice(snipIdx, 1)
+        continue
+      }
+      if (footerExtras.length > 0) {
+        const dropped = footerExtras.pop()!
+        const dIdx = lines.lastIndexOf(dropped)
+        if (dIdx >= 0) lines.splice(dIdx, 1)
+        continue
+      }
+      if (fittedStale.length > 0) {
+        const dropped = fittedStale.pop()!
+        const dIdx = lines.lastIndexOf(dropped)
+        if (dIdx >= 0) lines.splice(dIdx, 1)
+        continue
+      }
+      const stopIdx = lines.indexOf(stopLine)
+      if (stopIdx > 0) lines.splice(stopIdx - 1, 1)
+      else break
+    }
+  }
+
+  if (stop === "no_matches" && cacheEnabled && !resumed && negSnapshots.size <= 128) {
+    for (const d of visitedDirsForSnap) {
+      if (!negSnapshots.has(d)) negSnapshots.set(d, await snapshotPath(d))
+      negSnapshots.set(join(d, ".gitignore"), await snapshotPath(join(d, ".gitignore")))
+      negSnapshots.set(join(d, ".cartoignore"), await snapshotPath(join(d, ".cartoignore")))
+    }
+    negSnapshots.set(join(base, ".gitignore"), await snapshotPath(join(base, ".gitignore")))
+    negSnapshots.set(join(base, ".cartoignore"), await snapshotPath(join(base, ".cartoignore")))
+    negSnapshots.set(join(base, ".carto.json"), await snapshotPath(join(base, ".carto.json")))
+    if (negSnapshots.size <= 128) {
+      sessionNegativeLedger.setNoMatch(negKey, negSnapshots)
+    }
+  }
+
+  if (persistentDirty && usePersistent) {
+    await savePersistentCache(base, persistentEntries, maxAgeMs, maxCacheEntries, signal, options?.cacheDir)
+  }
+
   return lines.join("\n")
 }

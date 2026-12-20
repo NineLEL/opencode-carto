@@ -57,12 +57,19 @@ export default Plugin.define({
                 description: "Optional glob patterns to exclude",
               },
               signatures: { type: "boolean", description: "Append compact symbol signatures" },
-              preset: { enum: ["tiny", "quick", "normal", "deep", "full"], type: "string" },
+              preset: { enum: ["tiny", "quick", "normal", "deep", "full", "auto"], type: "string" },
               cursor: { type: "string", minLength: 1, maxLength: 32, description: "Resume token from NEXT cursor=..." },
               offset: { type: "integer", minimum: 0, description: "Byte offset for large-file reads" },
               sample: { enum: ["head", "tail"], type: "string" },
               compact: { type: "boolean", description: "Factor out shared directory prefix" },
               stats: { type: "boolean", description: "Include STATS coverage line" },
+              shards: { type: "integer", minimum: 1, maximum: 8, description: "Partition traversal into disjoint shard cursors" },
+              format: { enum: ["default", "pointer"], type: "string", description: "Output format (pointer strips prose and signatures)" },
+              peek: { type: "integer", minimum: 0, maximum: 5, description: "Attach 1-5 line snippet window around top hits" },
+              since: { type: "string", minLength: 1, maxLength: 32, description: "Prior STAMP token for stale detection" },
+              checkStale: { type: "boolean", description: "Verify cached file stamps and content hashes" },
+              adaptive: { type: "boolean", description: "Start conservative and expand within ceilings on ambiguity" },
+              cochange: { type: "boolean", description: "Boost files co-changed in recent git history" },
             },
             required: ["query"],
             additionalProperties: false,
@@ -71,7 +78,7 @@ export default Plugin.define({
             const content = await map(ctx.location.directory, input as Query, (action, path) => ctx.permission.assert({
               action, resources: [path], sessionID: call.sessionID, agent: call.agent,
               source: { type: "tool", messageID: call.messageID, id: call.id },
-            }), call.signal)
+            }), call.signal, { hostContext: ctx })
             return { content }
           },
         })

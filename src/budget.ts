@@ -1,6 +1,9 @@
-export type BudgetPreset = "tiny" | "quick" | "normal" | "deep" | "full"
+import type { IgnoreRule } from "./glob"
 
-export const PRESETS: Record<BudgetPreset, { steps: number; bytes: number; rows: number }> = {
+export type BudgetPreset = "tiny" | "quick" | "normal" | "deep" | "full" | "auto"
+export type FixedPreset = Exclude<BudgetPreset, "auto">
+
+export const PRESETS: Record<FixedPreset, { steps: number; bytes: number; rows: number }> = {
   tiny: { steps: 10, bytes: 384, rows: 6 },
   quick: { steps: 18, bytes: 576, rows: 10 },
   normal: { steps: 24, bytes: 768, rows: 12 },
@@ -8,18 +11,43 @@ export const PRESETS: Record<BudgetPreset, { steps: number; bytes: number; rows:
   full: { steps: 64, bytes: 2048, rows: 32 },
 }
 
+export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: number; rows: number } {
+  if (!preset || preset === "auto") return PRESETS.normal
+  return PRESETS[preset] ?? PRESETS.normal
+}
+
+export interface CursorMeta {
+  scope?: string
+  intent?: string
+  zoom?: 0 | 1 | 2
+  ext?: string[]
+  match?: string
+  kind?: string[]
+  exported?: boolean
+  include?: string[]
+  exclude?: string[]
+  signatures?: boolean
+  format?: "default" | "pointer"
+  peek?: number
+  compact?: boolean
+  stats?: boolean
+  cochange?: boolean
+}
+
 export interface CursorState {
   id: string
   queue: { path: string; directory: boolean; score: number }[]
-  deferred: { file: string; text: string; score: number }[]
+  deferred: { file: string; text: string; score: number; conf?: "D" | "R" | "H"; line?: number; col?: number; symbol?: string; dir?: boolean; kind?: string; target?: string }[]
   emitted: Set<string>
   visited: Set<string>
   usedTotal: number
   dirs: number
   files: number
+  ignoreRules?: IgnoreRule[]
+  meta?: CursorMeta
 }
 
-const MAX_CURSORS = 32
+const MAX_CURSORS = 64
 const cursors = new Map<string, CursorState>()
 let seq = 0
 
@@ -43,6 +71,20 @@ export function takeCursor(id: string | undefined): CursorState | undefined {
   const state = cursors.get(id)!
   cursors.delete(id)
   return state
+}
+
+export function sliceUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return ""
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text
+  let used = 0
+  let out = ""
+  for (const ch of text) {
+    const cost = Buffer.byteLength(ch, "utf8")
+    if (used + cost > maxBytes) break
+    out += ch
+    used += cost
+  }
+  return out
 }
 
 export function compactRows(rows: string[]): string[] {

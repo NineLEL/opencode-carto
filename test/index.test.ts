@@ -50,6 +50,10 @@ test("registers a read-only child, runs the permission-checked tool and cleans u
     "carto", "read", "glob", "grep", "aft_outline", "aft_zoom", "aft_callgraph",
   ])
   expect(f.tool.name).toBe("carto")
+  const props = (f.tool.input as { properties: Record<string, unknown> }).properties
+  for (const key of ["shards", "format", "peek", "since", "checkStale", "adaptive", "cochange"]) {
+    expect(key in props).toBe(true)
+  }
   const result = await f.tool.execute({ query: "map", scope: "src" }, { signal: AbortSignal.timeout(5000) } as Parameters<typeof f.tool.execute>[1])
   expect(result.content).toContain("function map")
   expect(f.checks).toContain("read")

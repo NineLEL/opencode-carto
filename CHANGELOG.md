@@ -1,0 +1,102 @@
+# Changelog
+
+All notable changes to `opencode-carto` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.0] - 2026-12-20
+
+### Added
+
+- **Parallel Shard Briefs (`shards`)**: Added optional `shards` parameter (`1..8`, default `1`) to deterministically partition candidate scopes into non-overlapping `NEXT cursor=... shard=i/n` briefs under a `SHARDS` header, preserving `scope`, `intent`, filters, `.gitignore`/`.cartoignore` rules, and safety checks across concurrent subagents.
+- **Pointer-Only Handoff Mode (`format`)**: Added optional `format: "default" | "pointer"` (default `"default"`). `"pointer"` strips prose, signatures, and peeks to emit compact `<D|R|H> <path>:<line>[:<col>] <symbol?>` coordinates (and `<D> <path>/`) while keeping `compact`, `STOP`, `STATS`, `NEXT`, and `STAMP`.
+- **Tiny Snippet Peeks (`peek`)**: Added optional `peek` parameter (`0..5`, default `0`) to attach 1–5 line source windows around top-ranked hits, skipping blank/comment-only neighbors, clipping cleanly on UTF-8 codepoint boundaries within `bytes` without dropping coordinates or footers, and automatically ignored in `"pointer"` mode.
+- **Negative-Space Ledger**: Added a bounded in-memory, session-scoped ledger (opt-out via `.carto.json` `cache.enabled: false`) caching normalized `no_matches` queries and empty traversal corridors with `lstat` snapshots of visited directories, files, `.gitignore`, `.cartoignore`, and `.carto.json`. Repeat unchanged queries return `STOP no_matches 0/<steps> cached` without rescanning and automatically invalidate when files change.
+- **Hash-Stamped Stale Guards (`since`, `checkStale`)**: Tracked file stamps (`mtimeMs`, `size`, and SHA-256 content hash prefix) for mapped entries, emitted deterministic `STAMP s_<8hex>` footers, and added `since` and `checkStale` parameters to emit `STALE <path>` markers and invalidate cached symbols/stamps/negative entries (including same-size content edits when `checkStale: true`).
+- **Adaptive Budget Sizing (`adaptive`, `preset: "auto"`)**: Added conservative starting budgets for narrow/exact lookups that expand smoothly within explicit user `steps`/`bytes` hard ceilings on high fan-out or ambiguous queries (`dependents`, `impact`, `architecture`, etc.), reporting effective budgets in `STOP <status> <used>/<steps>`.
+- **Opportunistic `H -> R` LSP Promotion**: Added runtime LSP capability probing (`src/lsp.ts`) over OpenCode's host context (`verify`, `documentSymbol`/`symbols`, `definition`/`goToDefinition`, `references`/`findReferences`) with permission checks, `150ms` per-call timeouts, `400ms` total budget, and silent fail-open to `H` when unavailable, denied, unsupported, or timed out.
+- **Co-Change Ranking (`cochange`)**: Added bounded read-only `git log` analysis (`getCoChangedFiles`) surfacing files frequently modified alongside the target file or scope (`co-changed <n>x`), enabled on demand via `cochange: true` and automatically boosted inside `related` and `impact` intents (unless `cochange: false`), with graceful no-op fallback outside git repos or on abort.
+- **Opt-In Persistent Map Cache**: Extended `.carto.json` `cache` with optional `persistent` (default `false`), `maxAgeMs`, and `maxEntries` bounds. Persists only invalidated index metadata (never file contents or secrets) via atomic temp-file writes to `.carto-cache.json` (gitignored) with symlink guards, schema version validation, and silent fallback on corrupt, unreadable, or stale cache files.
+- **Tool Schema & Documentation**: Exposed all new parameters on the `carto` tool schema in `src/index.ts`, passed `{ hostContext: ctx }` into `map()`, ignored `.carto-cache.json` in `.gitignore`, and updated `README.md`.
+- **Tests**: Added `test/features.test.ts` covering all nine features and expanded `test/index.test.ts` schema assertions (31 tests, 211 assertions).
+
+### Changed
+
+- Increased cursor ring buffer capacity (`MAX_CURSORS`) from `32` to `64` and extended `CursorState` with `ignoreRules` and `meta` so resumed shards inherit parent filters and ignore rules cleanly.
+- Extracted `src/cache.ts` from `src/config.ts` (re-exporting `LruFileCache`, `sessionFileCache`, and `CachedFile` for full backward compatibility).
+- Updated the `carto` publish workflow to add `concurrency` control, `workflow_dispatch`, `npm pack --dry-run` tarball verification, and idempotent GitHub Release creation from `CHANGELOG.md` while preserving OIDC Trusted Publishing (`id-token: write`).
+
+### Security & Compatibility
+
+- Strictly backward-compatible with `1.0.x` inputs and default outputs (`@opencode/plugin` `2.6.x`, Node 20+ / Bun 1.4+).
+- Zero extra runtime dependencies (`@opencode/plugin` only), no network requests, no background services, and zero disk writes by default.
+- Enforces `lstat` + `realpath` symlink/traversal guards and `glob`/`read` permission assertions across cached reads, co-changed files, LSP probes, and optional persistent cache directories/files.
+
+## [1.0.0] - 2026-12-19
+
+### Changed
+
+- Stabilized public tool schema, output contract, and documentation.
+- Added cross-platform CI matrix across Linux, Windows, and macOS.
+
+## [0.9.0] - 2026-12-19
+
+### Added
+
+- Support for `.carto.json` repository configuration and `.cartoignore` ignore files.
+- Bounded in-memory LRU file cache with `mtimeMs`/size invalidation.
+- Added benchmark script (`bench/map.bench.ts`).
+
+## [0.8.0] - 2026-12-19
+
+### Added
+
+- Added `architecture`, `routes`, and `config` intents.
+- Added framework detectors (Express/Fastify/Hono, Next.js, FastAPI/Flask, Django, React hooks, OpenCode/NestJS hooks).
+- Expanded import extraction for Java, Kotlin, C#, PHP, Ruby, C, C++, and Swift.
+
+## [0.7.0] - 2026-12-19
+
+### Added
+
+- Added `impact`, `error`, and `changes` intents.
+- Added stack trace frame parsing, error origin matching, and git-aware ranking of working-tree changes.
+
+## [0.6.0] - 2026-12-19
+
+### Added
+
+- Added local module resolution for relative paths and `tsconfig.json` `paths` aliases.
+- Added barrel re-export tracking and `R` confidence marker for resolved relationships.
+- Added `dependencies`, `dependents`, `related`, and `exports` intents.
+
+## [0.5.0] - 2026-12-19
+
+### Added
+
+- Added budget presets (`tiny`, `quick`, `normal`, `deep`, `full`), continuation cursors (`NEXT cursor=...`), `offset`, `sample` (`head`/`tail`), `compact` directory prefix factoring (`@ dir/`), and `stats` coverage footer.
+
+## [0.4.0] - 2026-12-18
+
+### Added
+
+- Added `match` modes (`auto`, `exact`, `prefix`, `fuzzy`), `kind` and `exported` filters, `include`/`exclude` globs, and `signatures`.
+- Added multiline declaration/import parsing and comment/string stripping.
+
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- Added token-based scoring, Go receiver methods and imports, class method parsing, multi-call line detection, `ext` filter, truncation hints, and README documentation.
+
+## [0.2.0] - 2026-12-18
+
+### Added
+
+- Added per-file diversity capping, single-file scope support, `.gitignore` rules (including negation), import hints, and manifest discovery at zoom `0`.
+
+## [0.1.0] - 2026-12-18
+
+### Added
+
+- Initial read-only `opencode-carto` OpenCode plugin under MIT license with bounded `carto` tool and read-only `carto` subagent.

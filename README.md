@@ -20,9 +20,9 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 | `scope` | `string` | repo root | Relative directory or single file (`/` or `\` normalized; traversal blocked). |
 | `intent` | see below | `"understand"` | Biases ranking and extraction toward the task goal. |
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
-| `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full"` | `"normal"` | Budget preset controlling default `steps`, `bytes`, and row cap. |
-| `steps` | `integer` (1–64) | preset | Max filesystem entries visited. |
-| `bytes` | `integer` (128–2048) | preset | Max UTF-8 response size including footers. |
+| `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full" \| "auto"` | `"normal"` | Budget preset controlling default `steps`, `bytes`, and row cap (`"auto"` enables adaptive sizing). |
+| `steps` | `integer` (1–64) | preset | Max filesystem entries visited (hard ceiling when `adaptive` / `"auto"`). |
+| `bytes` | `integer` (128–2048) | preset | Max UTF-8 response size including footers (hard ceiling when `adaptive` / `"auto"`). |
 | `ext` | `string[]` (max 12) | all supported | File extensions to include (e.g. `["ts", "go"]`). |
 | `match` | `"auto" \| "exact" \| "prefix" \| "fuzzy"` | `"auto"` | Identifier matching strategy. |
 | `kind` | `string[]` (max 12) | all | Symbol kinds (`function`, `class`, `method`, `interface`, `type`, `struct`, etc.). |
@@ -35,6 +35,13 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 | `sample` | `"head" \| "tail"` | `"head"` | Read the start or end window of files > 32 KiB. |
 | `compact` | `boolean` | `false` | Factor out shared directory prefix (`@ dir/`). |
 | `stats` | `boolean` | `false` | Append `STATS dirs=.. files=.. hits=..`. |
+| `shards` | `integer` (1–8) | `1` | Partition candidate scope into disjoint `NEXT cursor=...` shard briefs. |
+| `format` | `"default" \| "pointer"` | `"default"` | `"pointer"` emits compact `<D\|R\|H> <path>:<line>[:<col>] <symbol?>` rows without prose, signatures, or peeks. |
+| `peek` | `integer` (0–5) | `0` | Attach a tiny 1–5 line snippet window around top hits (ignored in `"pointer"` mode). |
+| `since` | `string` | none | Prior `STAMP <id>` token to detect changed files and emit `STALE <path>`. |
+| `checkStale` | `boolean` | `false` | Verify cached stamps and content hashes against disk before serving. |
+| `adaptive` | `boolean` | `false` | Start with conservative effective `steps`/`bytes` and expand within ceilings on ambiguity. |
+| `cochange` | `boolean` | `false` | Boost files co-changed in recent `git log` history (auto-used in `related`/`impact`). |
 
 ### Intents
 
@@ -69,8 +76,10 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope> <used>/<steps>[ cl
 
 Optional footers (included only when within `bytes`):
 
+- `STALE <path>` (when `since` or `checkStale` detects modified files)
 - `STATS dirs=<d> files=<f> hits=<h>` (when `stats: true`)
-- `NEXT cursor=c_<id>[ scope=<scope>]` (when more results or queue entries remain)
+- `NEXT cursor=c_<id>[ shard=<i>/<n>][ scope=<scope>]` (when more results remain or `shards > 1`)
+- `STAMP s_<hash>` (deterministic stamp token for subsequent `since` checks)
 
 ## Configuration
 
@@ -85,7 +94,9 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
   "languages": ["ts", "tsx"],
   "cache": {
     "enabled": true,
-    "maxEntries": 256
+    "maxEntries": 256,
+    "persistent": false,
+    "maxAgeMs": 86400000
   }
 }
 ```
@@ -95,18 +106,22 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 ## Safety guarantees
 
 - Read-only operation with zero extra runtime dependencies (`@opencode/plugin` only).
-- Permission checks (`glob` / `read`) on every filesystem access, including cached reads.
-- Path traversal and symlink protection via `lstat` + `realpath`.
+- Permission checks (`glob` / `read`) on every filesystem access, including cached reads and optional LSP verification.
+- Path traversal and symlink protection via `lstat` + `realpath` (including optional `.carto-cache.json`).
 - Strict UTF-8 byte and step budgets, `AbortSignal` support throughout, deterministic ordering.
-- No network requests, no background services, no persistent cache by default.
+- No network requests, no background services, no persistent cache by default (opt-in via `cache.persistent: true`, storing metadata only with atomic writes).
+- Graceful fail-open fallbacks when LSP capabilities or `git` history are unavailable.
 
 ## Compatibility
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
+| `2.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 | `1.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 
-## Upgrading from `0.x`
+## Upgrading
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 
 - `0.3.0 → 0.4.0`: Added `match`, `kind`, `exported`, `include`, `exclude`, `signatures`, multiline parsing, comment/string stripping. Defaults remain backward-compatible.
 - `0.4.0 → 0.5.0`: Added `preset`, `cursor`, `offset`, `sample`, `compact`, `stats`, and `NEXT` continuation lines.
@@ -115,6 +130,7 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 - `0.7.0 → 0.8.0`: Added `architecture`, `routes`, `config`, framework detectors, and Java/Kotlin/C#/PHP/Ruby/C/C++/Swift imports.
 - `0.8.0 → 0.9.0`: Added `.carto.json`, `.cartoignore`, bounded LRU file cache, and `bench/map.bench.ts`.
 - `0.9.0 → 1.0.0`: Stabilized public schema, output contract, cross-platform CI matrix (Linux/Windows/macOS), and docs.
+- `1.0.0 → 2.0.0`: Added backward-compatible `shards`, `format: "pointer"`, `peek`, negative-space ledger, `since`/`checkStale` hash-stamped stale guards, `adaptive`/`preset: "auto"` budget sizing, opportunistic LSP `H → R` promotion, `cochange` ranking via `git log`, and opt-in persistent metadata cache (`cache.persistent: true`).
 
 ## Development
 
