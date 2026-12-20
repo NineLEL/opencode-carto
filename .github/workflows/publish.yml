@@ -29,7 +29,15 @@ jobs:
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
       - run: bun install --frozen-lockfile
-      - run: bun run release:check
+      - name: Require reviewed results for this exact candidate
+        env:
+          REPORT: ${{ vars.CARTO_RELEASE_REPORT }}
+        run: |
+          printf '%s' "$REPORT" > "$RUNNER_TEMP/cartoreport.json"
+          bun bench/evidence.ts "$RUNNER_TEMP/cartoreport.json" "${GITHUB_REF_NAME#v}" "$(git rev-parse HEAD)"
+      - run: bun run release:verify
+      - run: bun run bench:scale
+      - run: bun run bench:workload
       - run: bun run bench
       - name: Preview package tarball
         run: npm pack --dry-run

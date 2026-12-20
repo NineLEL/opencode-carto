@@ -86,6 +86,17 @@ Include subagent calls and tokens in totals. Keep failed trials in the results. 
 
 ## 8. Release decision
 
+### Automated publication checks
+
+Before tagging, have the release reviewer set the GitHub Actions repository variable `CARTO_RELEASE_REPORT` to the reviewed JSON report. Keep transcripts outside the report and link to them. A missing or stale report blocks the tag workflow. Run `bun bench/evidence.ts report.json 4.0.0 <full-commit>` to check the same data locally. Use the following fields:
+
+- `version`, `commit`: exact package version and full Git commit.
+- `gates`: entries for `correctness`, `accuracy`, `performance`, `compatibility`, `reliability`, `migration`, `adoption`, `release`. Each needs `status` equal to `pass`, a named `reviewer` and an HTTPS `evidence` link.
+- `models`: keyed by exact model version. For each model supply arrays `baseline` (3.2.7), `balanced`, `passive`, `preferred`. Use the same unique `task` IDs and `category` labels across all runs. Use `first` for a navigation task where Carto should lead, `navigation` for other navigation tasks and `control` for unrelated tasks. Give repeated trials distinct IDs.
+- Each trial records `task`, `category`, `trace` (HTTPS), integer `tokens` and `calls` including delegated work, and booleans `correct`, `used` (Carto invoked), `first` (Carto selected first), `useful` (first Carto response provided relevant evidence). Score all tasks, including failures.
+
+The checker calculates adoption thresholds from the supplied data. Reviewers must check trace authenticity, task labels, artifact identity and evidence links before approval. Keep private data out of the variable.
+
 From a clean checkout run `bun install --frozen-lockfile`, `bun run release:verify`, `bun run bench:accuracy` and the performance checks above. Record exact pass, fail, skip and assertion counts separately for source and installed tests. Require zero lint errors or warnings, zero type errors, passing formatting and build checks, zero failed or skipped required tests, and all required CI jobs passing. Reproduce a clean build twice and compare unpacked file inventories and content hashes.
 
 Record remaining limitations, issue links and reviewer sign-off. Confirm the package version, change log, candidate commit and tested artifact match. Mark ready only when all eight rows pass. Tagging and publication require explicit release authorization.

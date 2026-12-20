@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [4.0.0] - Unreleased
 
+### Fixed
+
+- Inferred symbol questions default to exact matching. Literal searches retain their interpretation across pages.
+- Publishing requires a candidate-specific report with all eight reviews and passing paired agent measurements.
+
 ### Changed
 
 - **Breaking:** With no intent, Carto interprets common navigation questions as structured searches. Set `intent: "understand"` to preserve literal keyword searches. Explicit intents, strict and exact queries retain their meaning.
