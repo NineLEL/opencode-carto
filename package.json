@@ -15,13 +15,21 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist", "CHANGELOG.md", "bench/results.svg"],
+  "files": [
+    "dist",
+    "CHANGELOG.md",
+    "bench/results.svg",
+    "bench/compare-accuracy.svg",
+    "bench/compare-context.svg",
+    "bench/compare-latency.svg"
+  ],
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "bench": "bun bench/map.bench.ts",
+    "bench:compare": "bun bench/compare.ts",
     "bench:scale": "bun bench/scale.ts",
     "bench:accuracy": "bun bench/accuracy.ts",
     "build": "bun -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build ./src/index.ts --target=node --minify-whitespace --external @opencode/plugin --external typescript --outdir ./dist && tsc -p tsconfig.build.json",

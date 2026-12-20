@@ -24,6 +24,22 @@ Run `bun run bench` to print the measurements or `bun run bench --plot` to regen
 
 `bun run bench:accuracy` checks ten labeled examples of direct TypeScript calls, aliases and lookalikes. `bun run bench:scale` creates and removes 10,000 small Python files, traverses them through cursors, and separately checks a path in a synthetic 100,000-module graph. The script reports process RSS at each measurement, not peak memory.
 
+### Competitive comparison
+
+![Call-site precision, recall, and F1 comparison across Carto, TypeScript compiler API, regex call search, and ripgrep.](bench/compare-accuracy.svg)
+
+![Context payload size in UTF-8 bytes comparing Carto, ripgrep, grep-plus-read, and full src dump.](bench/compare-context.svg)
+
+![Median and 95th-percentile query latency comparing Carto, ripgrep CLI, and TypeScript compiler API.](bench/compare-latency.svg)
+
+The [comparison benchmark](bench/compare.ts) runs three reproducible suites on Windows x64 with Bun 1.4.5:
+
+- **Accuracy**: Scores the ten labeled TypeScript call-site fixtures from `bench/accuracy.ts` (direct calls, aliases, barrel re-exports, namespace imports, typed arrows, shadowing, callbacks, strings, and lookalike methods). The regex and `rg -w` baselines exclude `import` and `function` declaration lines and are scored per fixture.
+- **Context payload**: Measures UTF-8 bytes returned on `src/` (17 TypeScript files, 208.2 KB) for single-query Carto output versus raw `rg -n`, reading matched files after grep (or the three-file chain for `trace`), and dumping all of `src/`. For unique identifiers like `loadCartoConfig`, raw `rg` output is nearly as small as Carto's, though it lacks semantic classification and multi-hop resolution.
+- **Latency**: Compares warm in-process Carto graph queries (`callers`, `trace`), `rg -n` CLI subprocess invocations (which include process spawn overhead and perform lexical search only), Carto's isolated no-lib TypeScript compiler pass (`usages`), and cold `ts.createProgram` with default libs (without an incremental language server).
+
+Run `bun run bench:compare` to print the JSON results or `bun run bench:compare --plot` to regenerate the three comparison SVGs. If `rg` is not on `PATH`, the script falls back to an in-process regex scanner labeled `Text search (regex)`.
+
 ## Tool: `carto`
 
 | Parameter | Type | Default | Description |
@@ -205,6 +221,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 ```bash
 bun run release:check   # typecheck + build + bun test
 bun run bench
+bun run bench:compare
 bun run bench:accuracy
 bun run bench:scale
 bun bench/host.ts       # after build, requires the OpenCode CLI

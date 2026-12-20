@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="450" viewBox="0 0 880 450" role="img" aria-labelledby="title desc">
+  <title id="title">Context payload size vs. agent workflows</title>
+  <desc id="desc">callers(map): Carto (1 query) 134 B, Ripgrep (rg -n) 4.8 KB, Grep + Read matched 188.0 KB, Full src/ dump 208.2 KB. trace(loadCartoConfig): Carto (1 query) 198 B, Ripgrep (rg -n) 5.1 KB, Grep + Read matched 98.4 KB, Full src/ dump 208.2 KB. usages(loadCartoConfig): Carto (1 query) 214 B, Ripgrep (rg -n) 274 B, Grep + Read matched 87.9 KB, Full src/ dump 208.2 KB.</desc>
+  <rect width="100%" height="100%" fill="#101b2c" rx="12"/>
+  <g font-family="Arial, sans-serif" font-size="16" fill="#edf4ff">
+    <text x="24" y="34" font-size="21" font-weight="bold">Context payload size vs. agent workflows (log scale)</text>
+    <text x="24" y="57" font-size="13.5" fill="#b9c9de">UTF-8 bytes entering context on src/ (17 TS files, 208.2 KB) · lower is better · ~tok = bytes / 4</text>
+    <rect x="24" y="69" width="13" height="13" rx="3" fill="#52d8bd"/><text x="43" y="80" font-size="13">Carto (1 query)</text>
+    <rect x="185" y="69" width="13" height="13" rx="3" fill="#93b5ff"/><text x="204" y="80" font-size="13">Ripgrep (rg -n)</text>
+    <rect x="345" y="69" width="13" height="13" rx="3" fill="#f5b969"/><text x="364" y="80" font-size="13">Grep + Read matched</text>
+    <rect x="545" y="69" width="13" height="13" rx="3" fill="#a78bfa"/><text x="564" y="80" font-size="13">Full src/ dump</text>
+    <text x="856" y="112" text-anchor="end" font-size="13" fill="#b9c9de">Payload (~tokens)</text>
+    <path d="M230.5263157894737 120V438" stroke="#34445c"/>
+    <text x="230.5263157894737" y="112" text-anchor="middle" font-size="13" fill="#b9c9de">100 B</text>
+    <path d="M348.9473684210526 120V438" stroke="#34445c"/>
+    <text x="348.9473684210526" y="112" text-anchor="middle" font-size="13" fill="#b9c9de">1 KB</text>
+    <path d="M467.3684210526316 120V438" stroke="#34445c"/>
+    <text x="467.3684210526316" y="112" text-anchor="middle" font-size="13" fill="#b9c9de">10 KB</text>
+    <path d="M585.7894736842105 120V438" stroke="#34445c"/>
+    <text x="585.7894736842105" y="112" text-anchor="middle" font-size="13" fill="#b9c9de">100 KB</text>
+    <path d="M642.2906749010126 120V438" stroke="#34445c"/>
+    <text x="642.2906749010126" y="112" text-anchor="middle" font-size="13" fill="#b9c9de">300 KB</text>
+    <g transform="translate(0 128)">
+    <text x="24" y="32" font-size="15" font-weight="bold">callers(map)</text>
+    <text x="24" y="51" font-size="12" fill="#b9c9de">1,437× smaller vs read</text>
+    <rect x="195" y="0" width="50.57819980635881" height="15" rx="3" fill="#52d8bd"/>
+    <text x="856" y="12" text-anchor="end" font-size="13" fill="#edf4ff" font-weight="bold">134 B (~34 tok)</text>
+    <rect x="195" y="21" width="236.21363601293893" height="15" rx="3" fill="#93b5ff"/>
+    <text x="856" y="33" text-anchor="end" font-size="13" fill="#edf4ff">4.8 KB (~1.2K tok)</text>
+    <rect x="195" y="42" width="424.47499933772747" height="15" rx="3" fill="#f5b969"/>
+    <text x="856" y="54" text-anchor="end" font-size="13" fill="#edf4ff">188.0 KB (~48.1K tok)</text>
+    <rect x="195" y="63" width="429.71177213067017" height="15" rx="3" fill="#a78bfa"/>
+    <text x="856" y="75" text-anchor="end" font-size="13" fill="#edf4ff">208.2 KB (~53.3K tok)</text>
+    <path d="M24 94H856" stroke="#1f2e44"/>
+  </g>
+    <g transform="translate(0 234)">
+    <text x="24" y="32" font-size="15" font-weight="bold">trace(loadCartoConfig)</text>
+    <text x="24" y="51" font-size="12" fill="#b9c9de">509× smaller vs read</text>
+    <rect x="195" y="0" width="70.65771989939185" height="15" rx="3" fill="#52d8bd"/>
+    <text x="856" y="12" text-anchor="end" font-size="13" fill="#edf4ff" font-weight="bold">198 B (~50 tok)</text>
+    <rect x="195" y="21" width="238.9839033295766" height="15" rx="3" fill="#93b5ff"/>
+    <text x="856" y="33" text-anchor="end" font-size="13" fill="#edf4ff">5.1 KB (~1.3K tok)</text>
+    <rect x="195" y="42" width="391.17273554571693" height="15" rx="3" fill="#f5b969"/>
+    <text x="856" y="54" text-anchor="end" font-size="13" fill="#edf4ff">98.4 KB (~25.2K tok)</text>
+    <rect x="195" y="63" width="429.71177213067017" height="15" rx="3" fill="#a78bfa"/>
+    <text x="856" y="75" text-anchor="end" font-size="13" fill="#edf4ff">208.2 KB (~53.3K tok)</text>
+    <path d="M24 94H856" stroke="#1f2e44"/>
+  </g>
+    <g transform="translate(0 340)">
+    <text x="24" y="32" font-size="15" font-weight="bold">usages(loadCartoConfig)</text>
+    <text x="24" y="51" font-size="12" fill="#b9c9de">421× smaller vs read</text>
+    <rect x="195" y="0" width="74.65426263345682" height="15" rx="3" fill="#52d8bd"/>
+    <text x="856" y="12" text-anchor="end" font-size="13" fill="#edf4ff" font-weight="bold">214 B (~54 tok)</text>
+    <rect x="195" y="21" width="87.36519822873015" height="15" rx="3" fill="#93b5ff"/>
+    <text x="856" y="33" text-anchor="end" font-size="13" fill="#edf4ff">274 B (~69 tok)</text>
+    <rect x="195" y="42" width="385.3742520125995" height="15" rx="3" fill="#f5b969"/>
+    <text x="856" y="54" text-anchor="end" font-size="13" fill="#edf4ff">87.9 KB (~22.5K tok)</text>
+    <rect x="195" y="63" width="429.71177213067017" height="15" rx="3" fill="#a78bfa"/>
+    <text x="856" y="75" text-anchor="end" font-size="13" fill="#edf4ff">208.2 KB (~53.3K tok)</text>
+  </g>
+  </g>
+</svg>
