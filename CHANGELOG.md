@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [4.0.0] - Unreleased
 
+### Added
+
+- Ask for shortest call paths, upstream traces, downstream trees, test callers and JS/TS implementations in plain English. Path questions support `targetFile` and `toFile` for selecting specific definitions.
+
 ### Fixed
 
 - Inferred symbol questions default to exact matching. Literal searches retain their interpretation across pages.

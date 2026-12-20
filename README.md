@@ -11,6 +11,11 @@ With no explicit intent, the following question forms select a search automatica
 | Query | Search |
 | --- | --- |
 | Who calls save? | `callers` |
+| How does run reach save? | `path` (also accepts `Path from run to save`) |
+| Show the call tree for run | `call-tree` |
+| Trace callers of save | `trace` |
+| Which tests call save? | `tests` |
+| What implements Storage? | `implementations` (JS/TS) |
 | What does save call? | `callees` |
 | Where is save defined? | `definitions` (JS/TS) |
 | Where is save used? | `usages` (JS/TS) |
@@ -32,6 +37,22 @@ Optional project guidance for `AGENTS.md`:
 To roll back, restore your original plugin configuration, pin `opencode-carto@3.2.7`, reload and start a new session. No repository cache conversion is required. Repeat the example with `{"query":"loadCartoConfig","intent":"callers","scope":"src"}`.
 
 Symbol questions use case-sensitive exact matching by default. Ask `Who calls save?` to exclude `saveAs` and `saveAll`. Supply `match: "prefix"` for a wider search. Once a page returns a cursor, repeat the original query and cursor; Carto remembers literal search settings.
+
+### Follow a call across files
+
+Ask `How does run reach save?` for the shortest resolved call path. Use the exact symbol names, including capitalization. For example, if several files define `save`, select both endpoints while keeping the intermediate files in scope:
+
+```json
+{
+  "query": "How does run reach save?",
+  "targetFile": "src/entry.ts",
+  "toFile": "src/store.ts",
+  "scope": "src",
+  "depth": 5
+}
+```
+
+The default depth is three calls. Increase it up to eight for longer paths. If you want to explore without choosing a destination, try `Show the call tree for run` for downstream calls or `Trace callers of save` for upstream calls. Include the test directory in scope when asking `Which tests call save?`.
 
 ## Install
 

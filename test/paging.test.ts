@@ -145,6 +145,26 @@ test("inferred callers exclude similarly named functions unless prefix matching 
     expect((await search("prefix")).hits).toHaveLength(2)
   }))
 
+test("a multi-page path question finds both edges and excludes a lookalike", () =>
+  fixture(async (root) => {
+    await writeFile(
+      join(root, "entry.ts"),
+      "import {target} from './api'\nfunction middle(){target()}\nfunction run(){middle()}\nfunction runner(){target()}",
+    )
+    const query = "How does run reach target?"
+    const search = async (input: Query) =>
+      JSON.parse(await map(root, input, async () => {}, AbortSignal.timeout(10000)))
+    let page = await search({ query, format: "json", steps: 3, bytes: 512, targetFile: "entry.ts", toFile: "api.ts" })
+    expect(page.cursor).toBeTruthy()
+    const hits = [...page.hits]
+    for (let i = 0; page.cursor && i < 20; i++) {
+      page = await search({ query, cursor: page.cursor })
+      hits.push(...page.hits)
+    }
+    expect(page.stop).toBe("complete")
+    expect(hits.map((h) => h.target).sort()).toEqual(["api.ts:target", "entry.ts:middle"])
+  }))
+
 test("a rename invalidates the previous directory snapshot", () =>
   fixture(async (root, names) => {
     const { cursor } = await readPage(root, 384)
