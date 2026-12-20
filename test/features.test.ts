@@ -258,6 +258,21 @@ test("LSP bridge promotes verified H hits to R and fails open on errors, timeout
   const promoted = await run({ scope: "src/index.ts", query: "login", zoom: 2 }, { hostContext })
   expect(promoted).toContain("R src/index.ts:3 calls login")
   expect(promoted).not.toContain("calls? login")
+  const alias = join(root, "alias")
+  await symlink(join(root, "src"), alias, "junction")
+  const viaAlias = await run(
+    { scope: "src/index.ts", query: "login", zoom: 2 },
+    {
+      hostContext: {
+        lsp: {
+          definition: async () => [
+            { uri: pathToFileURL(join(alias, "login.ts")).href, range: { start: { line: 0, character: 0 } } },
+          ],
+        },
+      },
+    },
+  )
+  expect(viaAlias).toContain("R src/index.ts:3 calls login")
   const unrelated = await run(
     { scope: "src/index.ts", query: "login", zoom: 2 },
     {

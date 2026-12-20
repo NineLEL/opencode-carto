@@ -1,5 +1,6 @@
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { realpath } from "node:fs/promises"
 
 export interface LspQuery {
   expectedPath?: string
@@ -78,22 +79,27 @@ function hasSymbolMatch(result: unknown, symbol: string | undefined, line: numbe
   return false
 }
 
-function hasLocationResult(result: unknown, expectedPath: string): boolean {
+async function hasLocationResult(result: unknown, expectedPath: string, authorize?: Authorize): Promise<boolean> {
   if (!result) return false
-  if (Array.isArray(result)) return result.length === 1 && hasLocationResult(result[0], expectedPath)
+  if (Array.isArray(result)) return result.length === 1 && hasLocationResult(result[0], expectedPath, authorize)
   if (typeof result === "object") {
     const rec = result as Record<string, unknown>
     const start = (rec.range as { start?: { line: number; character: number } })?.start
-    return (
-      typeof rec.uri === "string" &&
-      rec.uri.startsWith("file:") &&
-      fileURLToPath(rec.uri) === expectedPath &&
-      !!start &&
-      Number.isInteger(start.line) &&
-      start.line >= 0 &&
-      Number.isInteger(start.character) &&
-      start.character >= 0
+    if (
+      typeof rec.uri !== "string" ||
+      !rec.uri.startsWith("file:") ||
+      !start ||
+      !Number.isInteger(start.line) ||
+      start.line < 0 ||
+      !Number.isInteger(start.character) ||
+      start.character < 0
     )
+      return false
+    const candidate = fileURLToPath(rec.uri)
+    if (candidate === expectedPath) return true
+    if (!authorize) return false
+    await authorize("glob", candidate)
+    return (await realpath(candidate)) === expectedPath
   }
   return false
 }
@@ -153,7 +159,7 @@ export function probeLspBridge(hostContext: unknown, authorize?: Authorize): Lsp
         if (typeof defFn === "function" && query.expectedPath && query.kind === "call" && query.character) {
           if (authorize) await authorize("read", query.expectedPath)
           const out = await withTimeout(Promise.resolve(defFn.call(provider, position)), 150, signal)
-          if (hasLocationResult(out, query.expectedPath)) return true
+          if (await hasLocationResult(out, query.expectedPath, authorize)) return true
         }
         return false
       } catch {
