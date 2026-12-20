@@ -16,6 +16,11 @@ With no explicit intent, the following question forms select a search automatica
 | Trace callers of save | `trace` |
 | Which tests call save? | `tests` |
 | What implements Storage? | `implementations` (JS/TS) |
+| Show references to save | `references` (includes callbacks) |
+| Show the hierarchy of Base | `hierarchy` (JS/TS inheritance) |
+| What is affected by my changes? | `changed-impact` (requires Git) |
+| How does value flow through run? | `flow` (JS/TS, heuristic) |
+| Import path from src/entry.ts to src/api.ts | `module-path` (file imports) |
 | What does save call? | `callees` |
 | Where is save defined? | `definitions` (JS/TS) |
 | Where is save used? | `usages` (JS/TS) |
@@ -39,6 +44,10 @@ To roll back, restore your original plugin configuration, pin `opencode-carto@3.
 Symbol questions use case-sensitive exact matching by default. Ask `Who calls save?` to exclude `saveAs` and `saveAll`. Supply `match: "prefix"` for a wider search. Once a page returns a cursor, repeat the original query and cursor; Carto remembers literal search settings.
 
 ### Follow a call across files
+
+For **file dependencies**, use `Import path from src/entry.ts to src/api.ts` with repository-relative filenames. Include intermediate files in scope. The shorthand accepts paths without spaces. Use `intent: "module-path"` with `targetFile` and `toFile` for names containing spaces.
+
+For **value flow**, ask `How does value flow through run?` with a local variable or parameter and the function that owns it. Check the reported steps in source. For **change review**, ask `What is affected by my changes?` in a Git checkout. Add `changedOnly: true` to limit starting functions to those intersecting changed lines.
 
 Ask `How does run reach save?` for the shortest resolved call path. Use the exact symbol names, including capitalization. For example, if several files define `save`, select both endpoints while keeping the intermediate files in scope:
 

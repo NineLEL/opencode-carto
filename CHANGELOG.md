@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Ask about references, inheritance, Git change impact, local value flow and import paths without choosing an intent. Explicit search settings remain available.
+
 - Ask for shortest call paths, upstream traces, downstream trees, test callers and JS/TS implementations in plain English. Path questions support `targetFile` and `toFile` for selecting specific definitions.
 
 ### Fixed

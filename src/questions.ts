@@ -10,6 +10,8 @@ export function guidance(mode: unknown) {
 
 // Only rewrite complete, unambiguous questions. Keep arbitrary keywords literal.
 const patterns: [RegExp, NonNullable<Query["intent"]>][] = [
+  [/^(?:find|show) references to (.+)$/i, "references"],
+  [/^show (?:the )?hierarchy of (.+)$/i, "hierarchy"],
   [/^show (?:the )?call tree for (.+)$/i, "call-tree"],
   [/^trace callers of (.+)$/i, "trace"],
   [/^which tests call (.+)$/i, "tests"],
@@ -30,6 +32,27 @@ function symbolName(text: string) {
 export function interpret(input: Query): Query {
   if (input.intent !== undefined || input.strict || input.match === "exact") return input
   const question = input.query.trim().replace(/\?$/, "").replace(/\s+/g, " ")
+  if (/^what is affected by my changes$/i.test(question)) {
+    return { ...input, query: "*", intent: "changed-impact" }
+  }
+  const flow = /^how does (\S+) flow through (\S+)$/i.exec(question)
+  if (flow) {
+    const expression = symbolName(flow[1])
+    const query = symbolName(flow[2])
+    if (!expression || expression.includes(".") || flow[1].includes("(") || !query) return input
+    if (input.expression !== undefined && input.expression !== expression) return input
+    return { ...input, query, expression, intent: "flow", match: input.match ?? "exact" }
+  }
+  const modules = /^(?:show )?(?:the )?import path from (\S+) to (\S+)$/i.exec(question)
+  if (modules) {
+    const source = moduleName(modules[1])
+    const destination = moduleName(modules[2])
+    if (!source || !destination) return input
+    if (input.targetFile !== undefined && input.targetFile !== source) return input
+    if (input.toFile !== undefined && input.toFile !== destination) return input
+    if (input.to !== undefined && input.to !== destination) return input
+    return { ...input, query: source, targetFile: source, toFile: destination, intent: "module-path" }
+  }
   const path =
     /^how does (\S+) reach (\S+)$/i.exec(question) ?? /^(?:show )?(?:the )?path from (\S+) to (\S+)$/i.exec(question)
   if (path) {
@@ -50,4 +73,10 @@ export function interpret(input: Query): Query {
     if (query) return { ...input, query, intent, match: input.match ?? "exact" }
   }
   return input
+}
+
+function moduleName(text: string) {
+  const path = text.replace(/^`([^`]+)`$/, "$1").replace(/\\/g, "/")
+  if (!path.split("/").every((part) => /^[\p{L}\p{N}_@-][\p{L}\p{N}\p{M}_@.-]*$/u.test(part))) return
+  return /\.[a-z0-9]+$/i.test(path) ? path : undefined
 }
