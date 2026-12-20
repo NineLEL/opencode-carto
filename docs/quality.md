@@ -1,5 +1,7 @@
 # Carto quality checks
 
+For the next major release, use the [v4.0.0 acceptance criteria and evidence checklist](v4-acceptance.md). The measurements below describe the earlier baseline.
+
 Baseline (3.2.0, Bun 1.4.5, Windows): 89 tests passed, 0 failed, 806 assertions. Lint reported zero errors and warnings. Formatting and type checking passed. The original ten caller fixtures returned all five expected locations and no extras.
 
 | Query on `src` | Warm median (ms) | Warm p95 (ms) | Maximum bytes |
