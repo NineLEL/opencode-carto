@@ -12,6 +12,16 @@ npm install opencode-carto
 
 Register `opencode-carto` in your OpenCode plugin configuration.
 
+## Benchmark
+
+![Median and 95th-percentile warm latency and maximum response size for trace, callers, and dependents queries.](bench/results.svg)
+
+Carto searched its own `src/` directory (13 TypeScript files, 139,268 bytes) on Windows x64 with Bun 1.4.5. `trace` and `dependents` looked up `loadCartoConfig`; `callers` looked up `map` with exact matching. All 300 timed searches visited every file, returned the expected relationships, and reported `STOP complete`.
+
+The [benchmark](bench/map.bench.ts) calls `map()` directly with the `full` preset and statistics enabled. It reports the first run separately, then rotates the query order across 100 rounds. The bars show median and 95th-percentile latency; response sizes include footers. Measurements exclude OpenCode and model overhead and will vary with hardware and repository size.
+
+Run `bun run bench` to print the measurements or `bun run bench --plot` to regenerate the SVG.
+
 ## Tool: `carto`
 
 | Parameter | Type | Default | Description |
@@ -80,8 +90,6 @@ Each JSON page has `stop` and `hits`. A graph edge includes `file`, `line`, `col
 Resume with the same `query` and the returned `cursor`. Cursors are single-use, session-local and bound to the repository. When traversal spans pages, graph edges are produced after the scope has been visited. Keep both definitions and consumers in scope; shard results only connect files within that shard. If the first read clips a file, the continuation widens the scan of that file to 1 MiB. Explicit tail/offset reads count newlines in up to 16 MiB of preceding content to preserve line numbers. Larger prefixes and incomplete samples report partial coverage.
 
 The session index reuses declarations, calls and imports by canonical path and content hash. `stats` includes a `reused` count for graph queries. `cache.enabled: false` disables reuse. JS/TS resolution follows named, default and namespace imports, aliases, barrel files, nested TypeScript path maps, and simple `package.json` workspaces (literal directories and `dir/*`, with entry points and subpath exports). Python supports local modules and aliases. Other languages rely more heavily on name matching. Dynamic dispatch, shadowing, generated code, multiline syntax and indirect references can yield missing or ambiguous edges. File-level Git impact can include unchanged functions in an edited file.
-
-Run `bun run bench` to verify expected relationships and measure first-run latency, warm median/p95, files visited and response bytes. The token estimate uses four UTF-8 bytes per token. Reduction compares response bytes with the full `src` TypeScript source size.
 
 ### Confidence markers & footers
 
@@ -158,7 +166,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 
 ```bash
 bun run release:check   # typecheck + build + bun test
-bun run bench/map.bench.ts
+bun run bench
 ```
 
 ## License

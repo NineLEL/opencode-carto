@@ -1,6 +1,7 @@
 import { map, type Query } from "../src/map"
-import { readdir, stat } from "node:fs/promises"
+import { readdir, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { plot, type Measurement } from "./plot"
 
 const root = process.cwd()
 const allow = async () => {}
@@ -14,19 +15,34 @@ const cases: [Query, string[]][] = [
   [{ query: "loadCartoConfig", intent: "dependents", zoom: 2 }, ["imports src/config.ts", "calls? loadCartoConfig"]],
 ]
 
-for (const [query, expected] of cases) {
-  const times = []
-  let out = ""
-  for (let i=0; i<21; i++) {
+const runs = 100
+const results: Measurement[] = []
+const samples = cases.map(() => ({ times: [] as number[], size: 0 }))
+// Rotate the starting query each round to distribute transient machine load.
+for (let round = 0; round <= runs; round++) {
+  for (let j = 0; j < cases.length; j++) {
+    const index = (round + j) % cases.length
+    const [query, expected] = cases[index]
+    const sample = samples[index]
     const start = performance.now()
-    out = await map(root, { ...query, scope:"src", stats:true, preset:"full" }, allow, AbortSignal.timeout(10000))
-    times.push(performance.now()-start)
-    if (!expected.every(s => out.includes(s)) || !out.includes("STOP complete")) throw new Error(out)
+    const out = await map(root, { ...query, scope:"src", stats:true, preset:"full" }, allow, AbortSignal.timeout(10000))
+    sample.times.push(performance.now()-start)
+    if (!expected.every(s => out.includes(s)) || !out.includes("STOP complete") ||
+        Number(out.match(/files=(\d+)/)?.[1]) !== files.length) throw new Error(out)
+    if (round) sample.size = Math.max(sample.size, Buffer.byteLength(out))
   }
+}
+for (const [i, [query, expected]] of cases.entries()) {
+  const { times, size } = samples[i]
   const first = times.shift()!
   times.sort((a,b) => a-b)
-  const size = Buffer.byteLength(out)
-  console.log(JSON.stringify({ intent:query.intent, expectedHits:expected.length, files:out.match(/files=(\d+)/)?.[1],
-    firstMs:+first.toFixed(2), warmMedianMs:+times[9].toFixed(2), warmP95Ms:+times[18].toFixed(2),
-    sourceBytes:bytes, responseBytes:size, estimatedTokens:Math.ceil(size/4), reductionPercent:+(100*(1-size/bytes)).toFixed(2) }))
+  const median = (times[runs/2-1] + times[runs/2]) / 2
+  const p95 = times[Math.ceil(runs * 0.95)-1]
+  const result = { intent:query.intent!, warmMedianMs:+median.toFixed(2), warmP95Ms:+p95.toFixed(2), responseBytes:size }
+  results.push(result)
+  console.log(JSON.stringify({ ...result, expectedHits:expected.length, files:files.length, runs,
+    firstMs:+first.toFixed(2), sourceBytes:bytes, estimatedTokens:Math.ceil(size/4), reductionPercent:+(100*(1-size/bytes)).toFixed(2) }))
+}
+if (process.argv.includes("--plot")) {
+  await writeFile(join(root, "bench", "results.svg"), plot(results, runs, files.length))
 }
