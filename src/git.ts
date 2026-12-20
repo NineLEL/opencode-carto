@@ -6,27 +6,35 @@ export interface StackFrame {
   line: number
 }
 
-export async function getChangedFiles(root: string, signal: AbortSignal): Promise<Set<string>> {
+export async function getChangedFiles(root: string, signal: AbortSignal, unavailable = () => {}): Promise<Set<string>> {
   const changed = new Set<string>()
   if (signal.aborted) return changed
-  return await new Promise<Set<string>>(resolve => {
+  return await new Promise<Set<string>>((resolve) => {
     const child = execFile(
       "git",
-      ["status", "--porcelain=v1", "-uall"],
-      { cwd: root, timeout: 2000, maxBuffer: 65536, windowsHide: true },
+      ["--no-optional-locks", "-c", "status.relativePaths=true", "status", "--short", "-z", "-uall", "--", "."],
+      { cwd: root, timeout: 5000, maxBuffer: 4194304, windowsHide: true },
       (err, stdout) => {
-        if (err || !stdout) { resolve(changed); return }
-        for (const raw of stdout.split("\n")) {
+        if (err) {
+          unavailable()
+          resolve(changed)
+          return
+        }
+        const records = stdout.split("\0")
+        for (let i = 0; i < records.length; i++) {
+          const raw = records[i]
           if (raw.length < 4) continue
-          const entry = raw.slice(3).trim()
-          const target = entry.includes(" -> ") ? entry.split(" -> ").pop()! : entry
-          const clean = normalizePosix(target.replace(/^"|"$/g, ""))
+          if (/[RC]/.test(raw.slice(0, 2))) i++
+          const clean = normalizePosix(raw.slice(3))
           if (clean && !clean.startsWith("..") && !clean.includes("/../")) changed.add(clean)
         }
         resolve(changed)
       },
     )
-    const onAbort = () => { child.kill(); resolve(changed) }
+    const onAbort = () => {
+      child.kill()
+      resolve(changed)
+    }
     signal.addEventListener("abort", onAbort, { once: true })
     child.on("close", () => signal.removeEventListener("abort", onAbort))
   })
@@ -41,22 +49,32 @@ export async function getCoChangedFiles(
 ): Promise<Map<string, number>> {
   const counts = new Map<string, number>()
   if (signal.aborted || !targets.length) return counts
-  const normTargets = targets
-    .map(t => normalizePosix(t).replace(/^\.\//, "").replace(/\/+$/, ""))
-    .filter(Boolean)
+  const normTargets = targets.map((t) => normalizePosix(t).replace(/^\.\//, "").replace(/\/+$/, "")).filter(Boolean)
   if (!normTargets.length) return counts
-  const lowerTargets = normTargets.map(t => t.toLowerCase())
+  const lowerTargets = normTargets.map((t) => t.toLowerCase())
   const boundedCommits = Math.min(100, Math.max(1, Math.trunc(maxCommits)))
-  return await new Promise<Map<string, number>>(resolve => {
+  return await new Promise<Map<string, number>>((resolve) => {
     const child = execFile(
       "git",
-      ["log", "--name-only", "--pretty=format:---", "-n", String(boundedCommits), "--no-merges"],
-      { cwd: root, timeout: 1500, maxBuffer: 131072, windowsHide: true },
+      [
+        "log",
+        "--relative",
+        "-z",
+        "--name-only",
+        "--pretty=format:%x00%x00",
+        "-n",
+        String(boundedCommits),
+        "--no-merges",
+      ],
+      { cwd: root, timeout: 3000, maxBuffer: 4194304, windowsHide: true },
       (err, stdout) => {
-        if (err || !stdout) { resolve(counts); return }
-        for (const block of stdout.split("---")) {
+        if (err || !stdout) {
+          resolve(counts)
+          return
+        }
+        for (const block of stdout.split(/\0{2,}/)) {
           const files = new Set<string>()
-          for (const raw of block.split("\n")) {
+          for (const raw of block.split("\0")) {
             const clean = normalizePosix(raw.trim()).replace(/^\.\//, "")
             if (!clean || clean.startsWith("..") || clean.includes("/../") || clean.startsWith("/")) continue
             files.add(clean)
@@ -82,7 +100,10 @@ export async function getCoChangedFiles(
         resolve(counts)
       },
     )
-    const onAbort = () => { child.kill(); resolve(counts) }
+    const onAbort = () => {
+      child.kill()
+      resolve(counts)
+    }
     signal.addEventListener("abort", onAbort, { once: true })
     child.on("close", () => signal.removeEventListener("abort", onAbort))
   })
@@ -91,7 +112,9 @@ export async function getCoChangedFiles(
 export function parseStackTrace(query: string): StackFrame[] {
   const frames: StackFrame[] = []
   const seen = new Set<string>()
-  for (const m of query.matchAll(/(?:^|[\s("'])((?:[\w.-]+[\\/])*[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|c|cpp|h|cs|swift)):(\d{1,6})(?::\d{1,6})?/g)) {
+  for (const m of query.matchAll(
+    /(?:^|[\s("'])((?:[\w.-]+[\\/])*[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|c|cpp|h|cs|swift)):(\d{1,6})(?::\d{1,6})?/g,
+  )) {
     const file = normalizePosix(m[1]).replace(/^\.\//, "")
     const line = Number(m[2])
     const key = `${file}:${line}`
@@ -103,5 +126,7 @@ export function parseStackTrace(query: string): StackFrame[] {
   return frames
 }
 
-export const ERROR_ORIGIN = /\b(?:throw\s+new\s+\w*Error|throw\s+|raise\s+\w*|panic\(|return\s+Err\(|Promise\.reject\(|new\s+[A-Z]\w*Error\()/
-export const TEST_FILE = /(?:^|\/)(?:(?:__tests__|tests?|specs?|__mocks__|mocks?|fixtures?)\/|test_[^/]+\.py$)|_test\.(?:py|go|rs)$|\.(?:test|spec|mock|fixture)\./i
+export const ERROR_ORIGIN =
+  /\b(?:throw\s+new\s+\w*Error|throw\s+|raise\s+\w*|panic\(|return\s+Err\(|Promise\.reject\(|new\s+[A-Z]\w*Error\()/
+export const TEST_FILE =
+  /(?:^|\/)(?:(?:__tests__|tests?|specs?|__mocks__|mocks?|fixtures?)\/|test_[^/]+\.py$)|_test\.(?:py|go|rs)$|\.(?:test|spec|mock|fixture)\./i

@@ -4,6 +4,22 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-20
+
+### Fixed
+
+- Added compiler-backed TypeScript and JavaScript analysis for symbols, calls, callback references, shadowing, destructuring, typed arrows, generics, and class methods.
+- Added `targetFile` graph disambiguation and the `references` intent for callback and value references.
+- Preserved cursor state after invalid resumes, isolated session caches and cursors, detected stale pages, retained large-directory candidates, and made shard pagination resumable.
+- Fixed explicit-file filters, wildcard exports, clean-tree `changes`, route fixture false positives, same-line deduplication, and type-only cycle handling.
+- Hardened permission checks around metadata, resolution, stale checks, negative caches, and workspace discovery. Persistent repository caches remain disabled for plugin-host requests and read-only calls.
+- Improved TypeScript path inheritance and baseUrl resolution, pnpm workspace discovery, CommonJS probes, Python docstring masking, and declarations for Kotlin, Java, C and C++ fixtures.
+- Added audit regression tests, package smoke testing, lint and formatting checks, and Node 20/22/24 CI coverage.
+
+### Compatibility
+
+- `typescript@6.0.3` is now a runtime dependency used as a syntax analysis engine. It is externalized from the bundled entry point and receives no compiler host capable of reading outside the authorized source window.
+
 ## [3.0.0] - 2026-12-20
 
 ### Added

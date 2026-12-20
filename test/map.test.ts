@@ -6,7 +6,8 @@ import { map, type Query } from "../src/map"
 
 let root: string
 const allow = async () => {}
-const run = (options: Partial<Query> = {}) => map(root, { query: "login", ...options }, allow, AbortSignal.timeout(5000))
+const run = (options: Partial<Query> = {}) =>
+  map(root, { query: "login", ...options }, allow, AbortSignal.timeout(5000))
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "carto-"))
@@ -17,7 +18,9 @@ beforeEach(async () => {
   await writeFile(join(root, "node_modules/login.ts"), "function loginDependency() {}")
 })
 
-afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true })
+})
 
 test("progressive resolution separates topology, definitions and potential calls", async () => {
   const layout = await run({ zoom: 0 })
@@ -57,10 +60,19 @@ test("blocks traversal, absolute paths and symlink scopes", async () => {
 })
 
 test("propagates permission denials and cancellation", async () => {
-  await expect(map(root, { query: "login" }, async action => {
-    if (action === "read") throw new Error("denied")
-  }, AbortSignal.timeout(5000))).rejects.toThrow("denied")
-  await expect(map(root, { query: "login" }, allow, AbortSignal.abort(new Error("cancelled")))).rejects.toThrow("cancelled")
+  await expect(
+    map(
+      root,
+      { query: "login" },
+      async (action) => {
+        if (action === "read") throw new Error("denied")
+      },
+      AbortSignal.timeout(5000),
+    ),
+  ).rejects.toThrow("denied")
+  await expect(map(root, { query: "login" }, allow, AbortSignal.abort(new Error("cancelled")))).rejects.toThrow(
+    "cancelled",
+  )
 })
 
 test("reports no matches and incomplete reads", async () => {
@@ -115,21 +127,18 @@ test("scores token matches above substrings", async () => {
 })
 
 test("parses Go receiver methods, Go imports, class methods, and multi-call lines", async () => {
-  await writeFile(join(root, "src/auth.go"), [
-    "package auth",
-    "import (",
-    '  "fmt"',
-    '  "example.com/login"',
-    ")",
-    "func (s *Server) HandleLogin() {}",
-  ].join("\n"))
-  await writeFile(join(root, "src/service.ts"), [
-    "class AuthService {",
-    "  loginUser(req: unknown) {",
-    "    return loginFirst(loginSecond(req))",
-    "  }",
-    "}",
-  ].join("\n"))
+  await writeFile(
+    join(root, "src/auth.go"),
+    ["package auth", "import (", '  "fmt"', '  "example.com/login"', ")", "func (s *Server) HandleLogin() {}"].join(
+      "\n",
+    ),
+  )
+  await writeFile(
+    join(root, "src/service.ts"),
+    ["class AuthService {", "  loginUser(req: unknown) {", "    return loginFirst(loginSecond(req))", "  }", "}"].join(
+      "\n",
+    ),
+  )
   const goOnly = await run({ query: "login", zoom: 2, ext: ["go"] })
   expect(goOnly).toContain("imports? example.com/login")
   expect(goOnly).toContain("func HandleLogin")
@@ -152,23 +161,28 @@ test("zoom 2 and impact find initializer calls at their original columns", async
   await writeFile(join(root, scope), lines.join("\n"))
   for (const intent of ["understand", "impact"] as const) {
     const result = await run({ scope, query: "loadCartoConfig", zoom: 2, intent, cochange: false, format: "pointer" })
-    lines.forEach((line, i) => expect(result).toContain(`${scope}:${i + 1}:${line.indexOf("loadCartoConfig") + 1} loadCartoConfig`))
+    lines.forEach((line, i) =>
+      expect(result).toContain(`${scope}:${i + 1}:${line.indexOf("loadCartoConfig") + 1} loadCartoConfig`),
+    )
   }
 })
 
 test("inline bodies include nested and recursive calls without matching signatures or literals", async () => {
   const scope = "src/service.ts"
-  await writeFile(join(root, scope), [
-    "function login(x: number) { return login(x - 1) }",
-    "class Service {",
-    "  loginMethod() { return loginOuter(loginInner()) }",
-    "}",
-    "function loginEmpty() {}",
-    "const run = function loginNamed() { return loginActual() }",
-    "const msg = 'loginString()' // loginComment()",
-    "interface Handler { loginSignature(): void }",
-    "type Callback = { loginType(): void }",
-  ].join("\n"))
+  await writeFile(
+    join(root, scope),
+    [
+      "function login(x: number) { return login(x - 1) }",
+      "class Service {",
+      "  loginMethod() { return loginOuter(loginInner()) }",
+      "}",
+      "function loginEmpty() {}",
+      "const run = function loginNamed() { return loginActual() }",
+      "const msg = 'loginString()' // loginComment()",
+      "interface Handler { loginSignature(): void }",
+      "type Callback = { loginType(): void }",
+    ].join("\n"),
+  )
   const result = await run({ scope, zoom: 2, bytes: 2048 })
   expect(result).toContain(":1 calls? login")
   expect(result).toContain(":3 calls? loginOuter")
@@ -201,16 +215,26 @@ test("respects nested .gitignore and skips binary files", async () => {
 })
 
 test("supports match modes, kind/exported filters, include/exclude globs, and signatures", async () => {
-  await writeFile(join(root, "src/auth.ts"), [
-    "export function authenticate(",
-    "  user: string,",
-    "): boolean { return true }",
-    "function authenticateInternal() {}",
-    "export class Authenticator {}",
-    "// authenticate()",
-    'const msg = "authenticate()"',
-  ].join("\n"))
-  const exact = await run({ query: "authenticate", match: "exact", exported: true, kind: ["function"], signatures: true, exclude: ["**/*.test.ts"] })
+  await writeFile(
+    join(root, "src/auth.ts"),
+    [
+      "export function authenticate(",
+      "  user: string,",
+      "): boolean { return true }",
+      "function authenticateInternal() {}",
+      "export class Authenticator {}",
+      "// authenticate()",
+      'const msg = "authenticate()"',
+    ].join("\n"),
+  )
+  const exact = await run({
+    query: "authenticate",
+    match: "exact",
+    exported: true,
+    kind: ["function"],
+    signatures: true,
+    exclude: ["**/*.test.ts"],
+  })
   expect(exact).toContain("function authenticate — export function authenticate( user: string, ): boolean")
   expect(exact).not.toContain("authenticateInternal")
   expect(exact).not.toContain("Authenticator")
@@ -228,12 +252,10 @@ test("supports match modes, kind/exported filters, include/exclude globs, and si
 })
 
 test("detects multiline JS/TS imports and normalizes relative backslash scopes", async () => {
-  await writeFile(join(root, "src/multi.ts"), [
-    "import {",
-    "  login as doLogin,",
-    '} from "./login"',
-    "doLogin()",
-  ].join("\n"))
+  await writeFile(
+    join(root, "src/multi.ts"),
+    ["import {", "  login as doLogin,", '} from "./login"', "doLogin()"].join("\n"),
+  )
   const result = await run({ scope: "src\\multi.ts", query: "login", zoom: 2 })
   expect(result).toContain("R src/multi.ts:1 imports src/login.ts")
 })
@@ -248,8 +270,8 @@ test("supports budget presets, continuation cursors without duplicates, compact 
   expect(cursorMatch).toBeTruthy()
   const second = await run({ query: "login", preset: "deep", cursor: cursorMatch![1], stats: true })
   expect(second).toContain("STATS ")
-  const firstRows = first.split("\n").filter(l => l.startsWith("H "))
-  const secondRows = second.split("\n").filter(l => l.startsWith("H "))
+  const firstRows = first.split("\n").filter((l) => l.startsWith("H "))
+  const secondRows = second.split("\n").filter((l) => l.startsWith("H "))
   for (const row of firstRows) expect(secondRows).not.toContain(row)
 
   const compact = await run({ query: "login", scope: "src", compact: true })
@@ -261,11 +283,17 @@ test("supports budget presets, continuation cursors without duplicates, compact 
 })
 
 test("resolves relative imports, tsconfig path aliases, barrel re-exports, dependents, and exports", async () => {
-  await writeFile(join(root, "tsconfig.json"), JSON.stringify({
-    compilerOptions: { baseUrl: ".", paths: { "@/*": ["src/*"] } },
-  }))
+  await writeFile(
+    join(root, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: { baseUrl: ".", paths: { "@/*": ["src/*"] } },
+    }),
+  )
   await writeFile(join(root, "src/barrel.ts"), 'export { login } from "@/login"\n')
-  await writeFile(join(root, "src/consumer.ts"), 'import { login } from "./barrel"\nexport function useLogin() { return login() }\n')
+  await writeFile(
+    join(root, "src/consumer.ts"),
+    'import { login } from "./barrel"\nexport function useLogin() { return login() }\n',
+  )
   const deps = await run({ scope: "src/barrel.ts", query: "login", intent: "dependencies" })
   expect(deps).toContain("R src/barrel.ts:1 re-exports src/login.ts")
   const consumers = await run({ query: "login", intent: "dependents" })
@@ -293,7 +321,7 @@ test("detects routes, architecture hooks, config files, and expanded language im
   await writeFile(join(root, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
   await writeFile(join(root, "src/server.ts"), 'app.post("/api/login", () => {})\n')
   await writeFile(join(root, "src/plugin.ts"), "export default Plugin.define({})\n")
-  await writeFile(join(root, "src/Main.java"), 'import com.example.Auth;\npublic class Main {}\n')
+  await writeFile(join(root, "src/Main.java"), "import com.example.Auth;\npublic class Main {}\n")
   const routes = await run({ query: "login", intent: "routes" })
   expect(routes).toContain("H src/server.ts:1 route POST /api/login")
   const arch = await run({ query: "", intent: "architecture" })
@@ -309,11 +337,14 @@ test("loads .carto.json, respects .cartoignore, and caches with mtime invalidati
   await writeFile(join(root, ".cartoignore"), "skipme.ts\n")
   await writeFile(join(root, "src/skipme.ts"), "export function loginSkipMe() {}")
   await writeFile(join(root, "src/cached.ts"), "export function loginV1() {}")
-  await writeFile(join(root, ".carto.json"), JSON.stringify({
-    preset: "quick",
-    exclude: ["**/excluded.ts"],
-    cache: { enabled: true, maxEntries: 32 },
-  }))
+  await writeFile(
+    join(root, ".carto.json"),
+    JSON.stringify({
+      preset: "quick",
+      exclude: ["**/excluded.ts"],
+      cache: { enabled: true, maxEntries: 32 },
+    }),
+  )
   await writeFile(join(root, "src/excluded.ts"), "export function loginExcluded() {}")
   const first = await run({ query: "login" })
   expect(first).not.toContain("skipme.ts")

@@ -1,47 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="336" viewBox="0 0 880 336" role="img" aria-labelledby="title desc">
   <title id="title">Carto warm query latency and maximum response size</title>
-  <desc id="desc">trace: median 17.2 ms, p95 36.91 ms, 191 bytes. callers: median 17.51 ms, p95 38.36 ms, 128 bytes. dependents: median 19.44 ms, p95 37.26 ms, 187 bytes.</desc>
+  <desc id="desc">trace: median 9.49 ms, p95 16.83 ms, 198 bytes. callers: median 9.14 ms, p95 16.98 ms, 135 bytes. dependents: median 11.55 ms, p95 22.81 ms, 187 bytes.</desc>
   <rect width="100%" height="100%" fill="#101b2c" rx="12"/>
   <g font-family="Arial, sans-serif" font-size="16" fill="#edf4ff">
     <text x="24" y="36" font-size="22" font-weight="bold">Warm latency (ms)</text>
-    <text x="24" y="60" fill="#b9c9de">100 runs per query · 13 source files · Bun 1.4.5 · win32 x64</text>
+    <text x="24" y="60" fill="#b9c9de">100 runs per query · 14 source files · Bun 1.4.5 · win32 x64</text>
     <rect x="633" y="21" width="15" height="15" rx="3" fill="#52d8bd"/><text x="656" y="35">Median</text>
     <rect x="756" y="21" width="15" height="15" rx="3" fill="#93b5ff"/><text x="779" y="35">p95</text>
     <text x="846" y="89" text-anchor="end" fill="#b9c9de">Max response</text>
     <path d="M158 98V320" stroke="#34445c"/>
     <text x="158" y="89" text-anchor="middle" fill="#b9c9de">0</text>
     <path d="M256 98V320" stroke="#34445c"/>
-    <text x="256" y="89" text-anchor="middle" fill="#b9c9de">8</text>
+    <text x="256" y="89" text-anchor="middle" fill="#b9c9de">5</text>
     <path d="M354 98V320" stroke="#34445c"/>
-    <text x="354" y="89" text-anchor="middle" fill="#b9c9de">16</text>
+    <text x="354" y="89" text-anchor="middle" fill="#b9c9de">10</text>
     <path d="M452 98V320" stroke="#34445c"/>
-    <text x="452" y="89" text-anchor="middle" fill="#b9c9de">24</text>
+    <text x="452" y="89" text-anchor="middle" fill="#b9c9de">15</text>
     <path d="M550 98V320" stroke="#34445c"/>
-    <text x="550" y="89" text-anchor="middle" fill="#b9c9de">32</text>
+    <text x="550" y="89" text-anchor="middle" fill="#b9c9de">20</text>
     <path d="M648 98V320" stroke="#34445c"/>
-    <text x="648" y="89" text-anchor="middle" fill="#b9c9de">40</text>
+    <text x="648" y="89" text-anchor="middle" fill="#b9c9de">25</text>
     <g transform="translate(0 110)">
     <text x="24" y="28" font-weight="bold">trace</text>
-    <rect x="158" width="210.7" height="17" rx="3" fill="#52d8bd"/>
-    <text x="376.7" y="14">17.20</text>
-    <rect x="158" y="25" width="452.1474999999999" height="17" rx="3" fill="#93b5ff"/>
-    <text x="618.1474999999999" y="39">36.91</text>
-    <text x="846" y="28" text-anchor="end" font-weight="bold">191 B</text>
+    <rect x="158" width="186.00400000000002" height="17" rx="3" fill="#52d8bd"/>
+    <text x="352.004" y="14">9.49</text>
+    <rect x="158" y="25" width="329.86799999999994" height="17" rx="3" fill="#93b5ff"/>
+    <text x="495.86799999999994" y="39">16.83</text>
+    <text x="846" y="28" text-anchor="end" font-weight="bold">198 B</text>
   </g>
     <g transform="translate(0 184)">
     <text x="24" y="28" font-weight="bold">callers</text>
-    <rect x="158" width="214.49750000000006" height="17" rx="3" fill="#52d8bd"/>
-    <text x="380.49750000000006" y="14">17.51</text>
-    <rect x="158" y="25" width="469.9100000000001" height="17" rx="3" fill="#93b5ff"/>
-    <text x="635.9100000000001" y="39">38.36</text>
-    <text x="846" y="28" text-anchor="end" font-weight="bold">128 B</text>
+    <rect x="158" width="179.144" height="17" rx="3" fill="#52d8bd"/>
+    <text x="345.144" y="14">9.14</text>
+    <rect x="158" y="25" width="332.80800000000005" height="17" rx="3" fill="#93b5ff"/>
+    <text x="498.80800000000005" y="39">16.98</text>
+    <text x="846" y="28" text-anchor="end" font-weight="bold">135 B</text>
   </g>
     <g transform="translate(0 258)">
     <text x="24" y="28" font-weight="bold">dependents</text>
-    <rect x="158" width="238.14" height="17" rx="3" fill="#52d8bd"/>
-    <text x="404.14" y="14">19.44</text>
-    <rect x="158" y="25" width="456.43499999999995" height="17" rx="3" fill="#93b5ff"/>
-    <text x="622.435" y="39">37.26</text>
+    <rect x="158" width="226.38" height="17" rx="3" fill="#52d8bd"/>
+    <text x="392.38" y="14">11.55</text>
+    <rect x="158" y="25" width="447.076" height="17" rx="3" fill="#93b5ff"/>
+    <text x="613.076" y="39">22.81</text>
     <text x="846" y="28" text-anchor="end" font-weight="bold">187 B</text>
   </g>
   </g>

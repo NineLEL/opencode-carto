@@ -148,7 +148,7 @@ export class StampStore {
   }
 
   saveSnapshot(base: string, files: Map<string, FileStamp>): string {
-    const ordered = [...files.values()].sort((a, b) => a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0)
+    const ordered = [...files.values()].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
     const digest = createHash("sha256")
     for (const f of ordered) {
       digest.update(`${f.relPath}\0${f.mtimeMs}\0${f.size}\0${f.hash}\n`)
@@ -157,7 +157,7 @@ export class StampStore {
     const snapshot: StampSnapshot = {
       id,
       base,
-      files: new Map(ordered.map(f => [f.relPath, f])),
+      files: new Map(ordered.map((f) => [f.relPath, f])),
       createdAt: Date.now(),
     }
     if (this.snapshots.has(id)) this.snapshots.delete(id)
@@ -200,8 +200,12 @@ export class NegativeSpaceLedger {
     this.trim(this.noMatches)
   }
 
-  async checkNoMatch(key: string, signal: AbortSignal): Promise<boolean> {
-    return this.checkEntry(this.noMatches, key, signal)
+  async checkNoMatch(
+    key: string,
+    signal: AbortSignal,
+    allow: (action: "glob" | "read", path: string) => Promise<void>,
+  ): Promise<boolean> {
+    return this.checkEntry(this.noMatches, key, signal, allow)
   }
 
   setCorridor(key: string, snapshots: Map<string, PathSnapshot>) {
@@ -210,8 +214,12 @@ export class NegativeSpaceLedger {
     this.trim(this.corridors)
   }
 
-  async checkCorridor(key: string, signal: AbortSignal): Promise<boolean> {
-    return this.checkEntry(this.corridors, key, signal)
+  async checkCorridor(
+    key: string,
+    signal: AbortSignal,
+    allow: (action: "glob" | "read", path: string) => Promise<void>,
+  ): Promise<boolean> {
+    return this.checkEntry(this.corridors, key, signal, allow)
   }
 
   invalidatePath(absPath: string) {
@@ -230,12 +238,19 @@ export class NegativeSpaceLedger {
     this.corridors.clear()
   }
 
-  private async checkEntry(store: Map<string, NegativeEntry>, key: string, signal: AbortSignal): Promise<boolean> {
+  private async checkEntry(
+    store: Map<string, NegativeEntry>,
+    key: string,
+    signal: AbortSignal,
+    allow: (action: "glob" | "read", path: string) => Promise<void>,
+  ): Promise<boolean> {
     const entry = store.get(key)
     if (!entry) return false
     for (const [absPath, snap] of entry.snapshots.entries()) {
       signal.throwIfAborted()
+      await allow("glob", absPath)
       const stat = await lstat(absPath).catch(() => undefined)
+      if (stat?.isFile()) await allow("read", absPath)
       if (snap.mtimeMs === -1) {
         if (stat) {
           store.delete(key)
@@ -263,6 +278,22 @@ export const sessionFileCache = new LruFileCache()
 export const sessionStampStore = new StampStore()
 export const sessionNegativeLedger = new NegativeSpaceLedger()
 
+const defaults = { sessionFileCache, sessionStampStore, sessionNegativeLedger }
+const sessions = new Map<string, typeof defaults>()
+export function cachesFor(base: string, session?: string) {
+  if (!session) return defaults
+  const key = `${base}\0${session}`
+  const state = sessions.get(key) ?? {
+    sessionFileCache: new LruFileCache(),
+    sessionStampStore: new StampStore(),
+    sessionNegativeLedger: new NegativeSpaceLedger(),
+  }
+  sessions.delete(key)
+  sessions.set(key, state)
+  while (sessions.size > 16) sessions.delete(sessions.keys().next().value!)
+  return state
+}
+
 export function resolveCacheFile(base: string, cacheDir?: string): string {
   return cacheDir ? join(cacheDir, "carto-cache.json") : join(base, ".carto-cache.json")
 }
@@ -270,10 +301,16 @@ export function resolveCacheFile(base: string, cacheDir?: string): string {
 function isValidDecl(raw: unknown): raw is PersistedDecl {
   if (!raw || typeof raw !== "object") return false
   const d = raw as Record<string, unknown>
-  return typeof d.line === "number" && Number.isInteger(d.line) && d.line > 0 &&
-    typeof d.kind === "string" && d.kind.length <= 24 &&
-    typeof d.name === "string" && d.name.length <= 128 &&
+  return (
+    typeof d.line === "number" &&
+    Number.isInteger(d.line) &&
+    d.line > 0 &&
+    typeof d.kind === "string" &&
+    d.kind.length <= 24 &&
+    typeof d.name === "string" &&
+    d.name.length <= 128 &&
     typeof d.exported === "boolean"
+  )
 }
 
 function isValidImport(raw: unknown): raw is PersistedImport {
@@ -282,7 +319,11 @@ function isValidImport(raw: unknown): raw is PersistedImport {
   if (typeof imp.specifier !== "string" || imp.specifier.length > 160) return false
   if (typeof imp.line !== "number" || !Number.isInteger(imp.line) || imp.line <= 0) return false
   if (imp.reexport !== undefined && typeof imp.reexport !== "boolean") return false
-  if (imp.aliases !== undefined && (!Array.isArray(imp.aliases) || !imp.aliases.every(a => typeof a === "string" && a.length <= 128))) return false
+  if (
+    imp.aliases !== undefined &&
+    (!Array.isArray(imp.aliases) || !imp.aliases.every((a) => typeof a === "string" && a.length <= 128))
+  )
+    return false
   return true
 }
 
@@ -326,10 +367,10 @@ export async function loadPersistentCache(
     const dir = dirname(file)
     const dirStat = await lstat(dir).catch(() => undefined)
     if (!dirStat?.isDirectory() || dirStat.isSymbolicLink()) return empty
-    if (await realpath(dir) !== dir) return empty
+    if ((await realpath(dir)) !== dir) return empty
     const stat = await lstat(file).catch(() => undefined)
     if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > MAX_PERSISTENT_BYTES) return empty
-    if (await realpath(file) !== file) return empty
+    if ((await realpath(file)) !== file) return empty
     const handle = await open(file, "r")
     const buf = Buffer.alloc(MAX_PERSISTENT_BYTES + 1)
     let bytesRead = 0
@@ -371,10 +412,10 @@ export async function savePersistentCache(
   try {
     const dirStat = await lstat(dir).catch(() => undefined)
     if (!dirStat?.isDirectory() || dirStat.isSymbolicLink()) return
-    if (await realpath(dir) !== dir) return
+    if ((await realpath(dir)) !== dir) return
     const existing = await lstat(file).catch(() => undefined)
     if (existing && (!existing.isFile() || existing.isSymbolicLink())) return
-    if (existing && await realpath(file) !== file) return
+    if (existing && (await realpath(file)) !== file) return
     const now = Date.now()
     const pruned = pruneEntries(entries, maxAgeMs, maxEntries, now)
     const obj: Record<string, PersistedFileEntry> = {}

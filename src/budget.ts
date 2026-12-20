@@ -1,5 +1,7 @@
 import type { IgnoreRule } from "./glob"
 import type { GraphFile } from "./graph"
+import type { FileStamp, PathSnapshot } from "./cache"
+import { randomBytes } from "node:crypto"
 
 export type BudgetPreset = "tiny" | "quick" | "normal" | "deep" | "full" | "auto"
 export type FixedPreset = Exclude<BudgetPreset, "auto">
@@ -18,6 +20,13 @@ export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: nu
 }
 
 export interface CursorMeta {
+  session?: string
+  targetFile?: string
+  preset?: BudgetPreset
+  steps?: number
+  bytes?: number
+  adaptive?: boolean
+  config?: string
   base: string
   query: string
   depth: number
@@ -42,13 +51,28 @@ export interface CursorMeta {
 }
 
 export interface CursorState {
+  stamps?: Map<string, FileStamp>
+  snapshots?: Map<string, PathSnapshot>
+  briefs?: string[]
+  total?: number
   lineOffsets?: Map<string, number>
   retry?: string[]
   partial?: boolean
   graph?: GraphFile[]
   id: string
   queue: { path: string; directory: boolean; score: number }[]
-  deferred: { file: string; text: string; score: number; conf?: "D" | "R" | "H"; line?: number; col?: number; symbol?: string; dir?: boolean; kind?: string; target?: string }[]
+  deferred: {
+    file: string
+    text: string
+    score: number
+    conf?: "D" | "R" | "H"
+    line?: number
+    col?: number
+    symbol?: string
+    dir?: boolean
+    kind?: string
+    target?: string
+  }[]
   emitted: Set<string>
   visited: Set<string>
   usedTotal: number
@@ -61,23 +85,35 @@ export interface CursorState {
 const MAX_CURSORS = 64
 const MAX_FACTS = 100_000
 const cursors = new Map<string, CursorState>()
-let seq = 0
+
+export function cursorSize(c: CursorState) {
+  return (
+    c.deferred.length +
+    c.emitted.size +
+    c.queue.length +
+    c.visited.size +
+    (c.stamps?.size ?? 0) +
+    (c.snapshots?.size ?? 0) +
+    (c.ignoreRules?.length ?? 0) +
+    (c.graph?.reduce((n, f) => n + f.calls.length + f.imports.length + f.symbols.length, 0) ?? 0)
+  )
+}
 
 export function makeCursorId(): string {
-  seq = (seq + 1) & 0xfffffff
-  return `c_${seq.toString(36)}`
+  return `c_${randomBytes(8).toString("hex")}`
 }
 
 export function saveCursor(state: CursorState): string {
+  if (cursorSize(state) > MAX_FACTS) throw new RangeError("Carto cursor capacity exceeded; narrow scope or use shards")
   if (cursors.has(state.id)) cursors.delete(state.id)
   cursors.set(state.id, state)
   let facts = 0
-  for (const c of cursors.values()) facts += c.deferred.length + c.emitted.size + (c.graph?.reduce((n,f) => n + f.calls.length + f.imports.length + f.symbols.length, 0) ?? 0)
+  for (const c of cursors.values()) facts += cursorSize(c)
   while (cursors.size > MAX_CURSORS || (facts > MAX_FACTS && cursors.size > 1)) {
     const oldest = cursors.keys().next().value
     if (oldest !== undefined) {
       const c = cursors.get(oldest)!
-      facts -= c.deferred.length + c.emitted.size + (c.graph?.reduce((n,f) => n + f.calls.length + f.imports.length + f.symbols.length, 0) ?? 0)
+      facts -= cursorSize(c)
       cursors.delete(oldest)
     }
   }
@@ -89,6 +125,10 @@ export function takeCursor(id: string | undefined): CursorState | undefined {
   const state = cursors.get(id)!
   cursors.delete(id)
   return state
+}
+
+export function peekCursor(id: string | undefined): CursorState | undefined {
+  return id ? cursors.get(id) : undefined
 }
 
 export function sliceUtf8(text: string, maxBytes: number): string {
@@ -108,10 +148,10 @@ export function sliceUtf8(text: string, maxBytes: number): string {
 export function compactRows(rows: string[]): string[] {
   if (rows.length < 2) return rows
   const paths = rows
-    .map(r => /^(?:D|H|R) ([^:\s]+)(?::\d+|\/)/.exec(r)?.[1])
+    .map((r) => /^(?:D|H|R) ([^:]+?)(?::\d+|\/(?: directory)?$)/.exec(r)?.[1])
     .filter((p): p is string => Boolean(p))
   if (paths.length !== rows.length) return rows
-  const dirs = paths.map(p => {
+  const dirs = paths.map((p) => {
     const slash = p.lastIndexOf("/")
     return slash >= 0 ? p.slice(0, slash + 1) : ""
   })
@@ -123,6 +163,6 @@ export function compactRows(rows: string[]): string[] {
     return slash >= 0 ? cut.slice(0, slash + 1) : ""
   })
   if (!common || common.length < 4) return rows
-  const stripped = rows.map(r => r.replace(` ${common}`, " ./"))
+  const stripped = rows.map((r) => r.replace(` ${common}`, " ./"))
   return [`@ ${common}`, ...stripped]
 }

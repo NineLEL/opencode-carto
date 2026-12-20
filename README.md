@@ -1,6 +1,6 @@
 # opencode-carto
 
-Stable, zero-dependency, read-only repository intelligence plugin for OpenCode. Adds a budget-bounded `carto` tool and a read-only `carto` subagent that locate entry points, symbols, resolved imports, call hints, error origins, routes, and configs without dumping full files into context.
+Read-only repository navigation for OpenCode. The `carto` tool and subagent locate entry points, symbols, resolved imports, calls, error origins, routes, and configs. JavaScript and TypeScript use the TypeScript compiler for syntax and local bindings; other languages use lightweight scanners.
 
 ## Install
 
@@ -16,7 +16,7 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 
 ![Median and 95th-percentile warm latency and maximum response size for trace, callers, and dependents queries.](bench/results.svg)
 
-Carto searched its own `src/` directory (13 TypeScript files, 139,268 bytes) on Windows x64 with Bun 1.4.5. `trace` and `dependents` looked up `loadCartoConfig`; `callers` looked up `map` with exact matching. All 300 timed searches visited every file, returned the expected relationships, and reported `STOP complete`.
+The chart uses Carto’s own `src/` directory on Windows x64 with Bun 1.4.5. `trace` and `dependents` look up `loadCartoConfig`; `callers` looks up `map` with exact matching. Each run checks expected relationships, visited file count and `STOP complete`. The benchmark measures warm latency on a small project. It does not measure precision, recall or performance across large monorepos.
 
 The [benchmark](bench/map.bench.ts) calls `map()` directly with the `full` preset and statistics enabled. It reports the first run separately, then rotates the query order across 100 rounds. The bars show median and 95th-percentile latency; response sizes include footers. Measurements exclude OpenCode and model overhead and will vary with hardware and repository size.
 
@@ -27,12 +27,13 @@ Run `bun run bench` to print the measurements or `bun run bench --plot` to regen
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `query` | `string` (1–200 chars) | *required* | Concise keywords, identifiers, or stack trace fragment. |
+| `targetFile` | `string` | none | Graph definition file used to disambiguate same-named symbols while callers remain in the traversal scope. |
 | `scope` | `string` | repo root | Relative directory or single file (`/` or `\` normalized; traversal blocked). |
 | `intent` | see below | `"understand"` | Biases ranking and extraction toward the task goal. |
 | `depth` | `integer` (1–8) | `3` | Maximum call hops. `callers` and `callees` default to one hop. |
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
 | `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full" \| "auto"` | `"normal"` | Budget preset controlling default `steps`, `bytes`, and row cap (`"auto"` enables adaptive sizing). |
-| `steps` | `integer` (1–64) | preset | Max filesystem entries visited (hard ceiling when `adaptive` / `"auto"`). |
+| `steps` | `integer` (1–64) | preset | Traversal candidates processed per page. Directory enumeration, permissions, cache validation, Git, LSP and resolution are additional work. |
 | `bytes` | `integer` (128–2048) | preset | Max UTF-8 response size including footers (hard ceiling when `adaptive` / `"auto"`). |
 | `ext` | `string[]` (max 12) | all supported | File extensions to include (e.g. `["ts", "go"]`). |
 | `match` | `"auto" \| "exact" \| "prefix" \| "fuzzy"` | `"auto"` | Identifier matching strategy. |
@@ -73,6 +74,7 @@ Run `bun run bench` to print the measurements or `bun run bench --plot` to regen
 | `routes` | Express/Fastify/Hono, Next.js, FastAPI/Flask, Django routes and React hooks. |
 | `config` | Project config, env, build, and workspace files. |
 | `callers` / `callees` | Incoming / outgoing calls with enclosing function names and call-site coordinates. |
+| `references` | Callback, value, and non-call symbol references. |
 | `trace` | Follow incoming calls breadth-first. Hop 1 calls the query symbol; hop 2 calls a hop-1 function. |
 | `tests` | Find direct and indirect callers in test files. This is static mapping, not runtime coverage. |
 | `changed-impact` | Start from files in Git status, include importers, and follow callers of functions in changed files. Use `*` for all changes. |
@@ -80,6 +82,10 @@ Run `bun run bench` to print the measurements or `bun run bench --plot` to regen
 | `unused` | Flag potentially unused non-exported functions. Use `*` to scan the scope. Verify before deleting. |
 
 ### Graph queries
+
+Use `{"query":"validate","targetFile":"src/auth.ts","intent":"callers","match":"exact"}` to keep callers across the project while selecting one definition file. `references` includes calls and selected JS/TS value uses such as callbacks. Use `*` with `exports` to list public declarations. Exact identifier matching is case sensitive.
+
+`complete` means the selected traversal and page finished. Static analysis can still miss indirect calls, runtime dispatch, unsupported files and generated code. Directory enumeration stops at 32,768 entries, the queue at 65,536, and a cursor can retain up to 100,000 counted facts. Narrow scope for capacity errors. Read `coverage` in JSON with `stats:true` when space permits. A clipped shard brief has a separate continuation cursor for more shard IDs. Restart the query on `stale_cursor`, `invalid_cursor` or `invalid_stamp`. Use `checkStale` for same-size, same-timestamp changes inside scanned windows.
 
 ```json
 {"query":"loadCartoConfig","scope":"src","intent":"trace","depth":3,"match":"exact","format":"json","bytes":1024}
@@ -100,7 +106,7 @@ The session index reuses declarations, calls and imports by canonical path and c
 Text responses include:
 
 ```text
-STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor> <used>/<steps>[ clipped]
+STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stale_cursor|invalid_stamp> [<used>/<steps>][ clipped]
 ```
 
 Optional footers (included only when within `bytes`):
@@ -124,7 +130,6 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
   "cache": {
     "enabled": true,
     "maxEntries": 256,
-    "persistent": false,
     "maxAgeMs": 86400000
   }
 }
@@ -134,17 +139,18 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 
 ## Safety guarantees
 
-- Read-only operation with zero extra runtime dependencies (`@opencode/plugin` only).
-- Permission checks (`glob` / `read`) on every filesystem access, including cached reads and optional LSP verification.
+- Read-only operation with `@opencode/plugin` and the compiler-backed TypeScript runtime dependency.
+- The plugin requests `glob` for traversal and metadata and `read` for source contents. Git status/history run locally in the project; optional LSP probes depend on host capabilities.
 - Path traversal and symlink protection via `lstat` + `realpath` (including optional `.carto-cache.json`).
-- Strict UTF-8 byte and step budgets, `AbortSignal` support throughout, deterministic ordering.
-- No network requests, no background services, no persistent cache by default (opt-in via `cache.persistent: true`, storing metadata only with atomic writes).
+- UTF-8 response budgets and traversal steps are bounded separately. Cancellation is cooperative; synchronous parsing can delay it.
+- OpenCode calls use in-memory caches. Repository configuration cannot enable disk writes in the hosted tool. The internal standalone benchmark/test API retains opt-in metadata persistence.
 - Graceful fail-open fallbacks when LSP capabilities or `git` history are unavailable.
 
 ## Compatibility
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
+| `3.1.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 | `2.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 | `1.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |

@@ -47,12 +47,10 @@ function asProvider(value: unknown): RawLspProvider | undefined {
 function extractProvider(hostContext: unknown): RawLspProvider | undefined {
   if (!hostContext || typeof hostContext !== "object") return undefined
   const ctx = hostContext as Record<string, unknown>
-  const exp = ctx.experimental && typeof ctx.experimental === "object" ? ctx.experimental as Record<string, unknown> : undefined
-  const client = ctx.client && typeof ctx.client === "object" ? ctx.client as Record<string, unknown> : undefined
-  return asProvider(ctx.lsp) ??
-    asProvider(exp?.lsp) ??
-    asProvider(client?.lsp) ??
-    asProvider(ctx.languageServer)
+  const exp =
+    ctx.experimental && typeof ctx.experimental === "object" ? (ctx.experimental as Record<string, unknown>) : undefined
+  const client = ctx.client && typeof ctx.client === "object" ? (ctx.client as Record<string, unknown>) : undefined
+  return asProvider(ctx.lsp) ?? asProvider(exp?.lsp) ?? asProvider(client?.lsp) ?? asProvider(ctx.languageServer)
 }
 
 function hasSymbolMatch(result: unknown, symbol: string | undefined, line: number): boolean {
@@ -60,10 +58,19 @@ function hasSymbolMatch(result: unknown, symbol: string | undefined, line: numbe
   for (const item of result) {
     if (!item || typeof item !== "object") continue
     const rec = item as Record<string, unknown>
-    if (symbol && typeof rec.name === "string" && rec.name === symbol) return true
-    const range = (rec.selectionRange ?? rec.range ?? (rec.location && typeof rec.location === "object" ? (rec.location as Record<string, unknown>).range : undefined)) as Record<string, unknown> | undefined
+    const range = (rec.selectionRange ??
+      rec.range ??
+      (rec.location && typeof rec.location === "object"
+        ? (rec.location as Record<string, unknown>).range
+        : undefined)) as Record<string, unknown> | undefined
     const start = range?.start as Record<string, unknown> | undefined
-    if (typeof start?.line === "number" && Math.abs(start.line + 1 - line) <= 1) return true
+    if (
+      typeof start?.line === "number" &&
+      typeof rec.name === "string" &&
+      rec.name === symbol &&
+      start.line + 1 === line
+    )
+      return true
     if (Array.isArray(rec.children) && hasSymbolMatch(rec.children, symbol, line)) return true
   }
   return false
@@ -71,10 +78,17 @@ function hasSymbolMatch(result: unknown, symbol: string | undefined, line: numbe
 
 function hasLocationResult(result: unknown): boolean {
   if (!result) return false
-  if (Array.isArray(result)) return result.length > 0
+  if (Array.isArray(result)) return result.length === 1 && hasLocationResult(result[0])
   if (typeof result === "object") {
     const rec = result as Record<string, unknown>
-    return Boolean(rec.uri || rec.file || rec.path || rec.range)
+    const start = (rec.range as { start?: { line: number; character: number } })?.start
+    return (
+      typeof rec.uri === "string" &&
+      rec.uri.startsWith("file:") &&
+      !!start &&
+      Number.isInteger(start.line) &&
+      Number.isInteger(start.character)
+    )
   }
   return false
 }
@@ -86,7 +100,7 @@ async function withTimeout<T>(work: Promise<T>, timeoutMs: number, signal: Abort
   try {
     return await Promise.race<T | undefined>([
       work,
-      new Promise<undefined>(resolve => {
+      new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), timeoutMs)
         onAbort = () => resolve(undefined)
         signal.addEventListener("abort", onAbort, { once: true })
@@ -128,22 +142,12 @@ export function probeLspBridge(hostContext: unknown, authorize?: Authorize): Lsp
             const out = await withTimeout(Promise.resolve(symFn.call(provider, position)), 150, signal)
             if (hasSymbolMatch(out, query.symbol, query.line)) return true
           }
-          const defFn = provider.definition ?? provider.goToDefinition
-          if (typeof defFn === "function") {
-            const out = await withTimeout(Promise.resolve(defFn.call(provider, position)), 150, signal)
-            return hasLocationResult(out)
-          }
           return false
         }
         const defFn = provider.definition ?? provider.goToDefinition
         if (typeof defFn === "function") {
           const out = await withTimeout(Promise.resolve(defFn.call(provider, position)), 150, signal)
           if (hasLocationResult(out)) return true
-        }
-        const refFn = provider.references ?? provider.findReferences
-        if (typeof refFn === "function") {
-          const out = await withTimeout(Promise.resolve(refFn.call(provider, position)), 150, signal)
-          return hasLocationResult(out)
         }
         return false
       } catch {
@@ -174,29 +178,36 @@ export async function promoteHitsWithLsp<
 ): Promise<void> {
   if (!bridge || signal.aborted || maxProbes <= 0 || totalBudgetMs <= 0) return
   const candidates = hits
-    .filter(h => (h.conf === "H" || h.text.startsWith("H ")) && h.line !== undefined && (h.kind === "decl" || h.kind === "import" || h.kind === "call"))
+    .filter(
+      (h) =>
+        (h.conf === "H" || h.text.startsWith("H ")) &&
+        h.line !== undefined &&
+        (h.kind === "decl" || h.kind === "import" || h.kind === "call"),
+    )
     .sort((a, b) => b.score - a.score || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0))
     .slice(0, maxProbes)
   const deadline = performance.now() + totalBudgetMs
   for (const hit of candidates) {
     if (signal.aborted || performance.now() >= deadline) break
     try {
-      const ok = await bridge.verify(
-        {
-          file: hit.file,
-          absPath: join(base, hit.file),
-          line: hit.line!,
-          character: hit.col,
-          symbol: hit.symbol,
-          kind: hit.kind as "decl" | "import" | "call",
-        },
+      const ok = await withTimeout(
+        bridge.verify(
+          {
+            file: hit.file,
+            absPath: join(base, hit.file),
+            line: hit.line!,
+            character: hit.col,
+            symbol: hit.symbol,
+            kind: hit.kind as "decl" | "import" | "call",
+          },
+          signal,
+        ),
+        deadline - performance.now(),
         signal,
       )
       if (!ok) continue
       hit.conf = "R"
-      hit.text = hit.text
-        .replace(/^H /, "R ")
-        .replace(/\b(calls|imports|re-exports|tests)\?/, "$1")
+      hit.text = hit.text.replace(/^H /, "R ").replace(/\b(calls|imports|re-exports|tests)\?/, "$1")
       hit.score += 6
     } catch {
       continue

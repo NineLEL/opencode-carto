@@ -12,9 +12,14 @@ const put = async (file: string, text: string) => {
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, text)
 }
-const run = (options: Partial<Query> = {}) => map(root, { query: "fetchItem", ...options }, async () => {}, AbortSignal.timeout(10000))
-beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "carto-graph-")) })
-afterEach(async () => { await rm(root, { recursive: true, force: true }) })
+const run = (options: Partial<Query> = {}) =>
+  map(root, { query: "fetchItem", ...options }, async () => {}, AbortSignal.timeout(10000))
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "carto-graph-"))
+})
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true })
+})
 
 async function fixture() {
   await put("api.ts", "export function fetchItem() {}\nfunction orphan() {}")
@@ -64,23 +69,23 @@ test("graph traversal joins step pages and detects content edits", async () => {
 
 test("persistent declarations and text and JSON pages retain all 120 results", async () => {
   await put(".carto.json", '{"cache":{"enabled":true,"persistent":true}}')
-  await put("many.ts", Array.from({length:120}, (_,i) => `export function demo${i}() {}`).join("\n"))
-  for (let i=0; i<2; i++) {
-    expect(await run({ query:"demo119", match:"exact" })).toContain("many.ts:120 function demo119")
+  await put("many.ts", Array.from({ length: 120 }, (_, i) => `export function demo${i}() {}`).join("\n"))
+  for (let i = 0; i < 2; i++) {
+    expect(await run({ query: "demo119", match: "exact" })).toContain("many.ts:120 function demo119")
     sessionFileCache.clear()
   }
   for (const format of ["default", "json"] as const) {
     let cursor: string | undefined
     const names: string[] = []
-    for (let page=0; page<60; page++) {
-      const out = await run({ query:"demo", bytes:768, cursor, format })
+    for (let page = 0; page < 60; page++) {
+      const out = await run({ query: "demo", bytes: 768, cursor, format })
       expect(Buffer.byteLength(out)).toBeLessThanOrEqual(768)
       if (format === "json") {
         const data = JSON.parse(out)
-        names.push(...data.hits.map((h: {symbol:string}) => h.symbol))
+        names.push(...data.hits.map((h: { symbol: string }) => h.symbol))
         cursor = data.cursor
       } else {
-        names.push(...[...out.matchAll(/function (demo\d+)/g)].map(m=>m[1]))
+        names.push(...[...out.matchAll(/function (demo\d+)/g)].map((m) => m[1]))
         cursor = /NEXT cursor=(\w+)/.exec(out)?.[1]
       }
       if (!cursor) break
@@ -92,9 +97,13 @@ test("persistent declarations and text and JSON pages retain all 120 results", a
 
 test("large UTF-8 files retain global coordinates in tail, offset, peek, and full scans", async () => {
   const prefix = "// 界 abcdef\r\n".repeat(16000)
-  await put("big.ts", prefix+"export function fetchItem() {}")
-  for (const query of [{ sample: "tail" as const }, { offset: Buffer.byteLength(prefix) }, { preset:"full" as const }]) {
-    const text = await run({ ...query, peek:1 })
+  await put("big.ts", prefix + "export function fetchItem() {}")
+  for (const query of [
+    { sample: "tail" as const },
+    { offset: Buffer.byteLength(prefix) },
+    { preset: "full" as const },
+  ]) {
+    const text = await run({ ...query, peek: 1 })
     expect(text).toContain("big.ts:16001 function fetchItem")
     expect(text).toContain("16001| export function fetchItem")
   }
@@ -103,13 +112,13 @@ test("large UTF-8 files retain global coordinates in tail, offset, peek, and ful
 test("JSON stays parseable and within budget, including failures and small pages", async () => {
   await fixture()
   for (const bytes of [128, 256, 512, 2048]) {
-    const out = await run({ intent:"trace", stats:true, bytes, format:"json" })
+    const out = await run({ intent: "trace", stats: true, bytes, format: "json" })
     expect(Buffer.byteLength(out)).toBeLessThanOrEqual(bytes)
     const data = JSON.parse(out)
     if (bytes >= 512) expect(data.hits[0].target).toBe("api.ts:fetchItem")
     else expect(data.cursor).toBeTruthy()
   }
-  expect(JSON.parse(await run({ format:"json", scope:"../bad" })).stop).toBe("invalid_scope")
+  expect(JSON.parse(await run({ format: "json", scope: "../bad" })).stop).toBe("invalid_scope")
 })
 
 test("nested aliases, package exports and namespace calls resolve together", async () => {
@@ -117,9 +126,12 @@ test("nested aliases, package exports and namespace calls resolve together", asy
   await put("packages/shared/package.json", '{"name":"@org/shared","exports":{".":{"import":"./src/index.js"}}}')
   await put("packages/shared/src/index.ts", "export function fetchItem() {}")
   await put("packages/app/tsconfig.json", '{"compilerOptions":{"paths":{"@app/*":["src/*"]}}}')
-  await put("packages/app/src/client.ts", "import * as api from '@org/shared'\nexport function load() { api.fetchItem() }")
+  await put(
+    "packages/app/src/client.ts",
+    "import * as api from '@org/shared'\nexport function load() { api.fetchItem() }",
+  )
   await put("packages/app/entry.ts", "import { load } from '@app/client'\nload()")
-  const out = await run({ intent:"trace" })
+  const out = await run({ intent: "trace" })
   expect(out).toContain("load calls packages/shared/src/index.ts:fetchItem")
   expect(out).toContain("hop=2 <module> calls packages/app/src/client.ts:load")
 })
@@ -128,15 +140,15 @@ test("module cycles and unused candidates exclude referenced callbacks", async (
   await fixture()
   await put("a.ts", "import './b'\nfunction callback() {}\nregister(callback)")
   await put("b.ts", "import './a'")
-  expect(await run({ intent:"cycles", query:"*" })).toContain("cycle a.ts -> b.ts -> a.ts")
-  const out = await run({ intent:"unused", query:"*" })
+  expect(await run({ intent: "cycles", query: "*" })).toContain("cycle a.ts -> b.ts -> a.ts")
+  const out = await run({ intent: "unused", query: "*" })
   expect(out).toContain("unused? orphan")
   expect(out).not.toContain("callback")
 })
 
 test("large-file continuation widens only clipped files and retains absolute coordinates", async () => {
-  await put("big.ts", "// abcdef\n".repeat(16000)+"export function fetchItem() {}")
-  const first = await run({ scope:"big.ts" })
+  await put("big.ts", "// abcdef\n".repeat(16000) + "export function fetchItem() {}")
+  const first = await run({ scope: "big.ts" })
   const cursor = /NEXT cursor=(\w+)/.exec(first)?.[1]
   expect(cursor).toBeTruthy()
   expect(await run({ cursor })).toContain("big.ts:16001 function fetchItem")
@@ -146,7 +158,7 @@ test("large-file continuation widens only clipped files and retains absolute coo
 test("Python aliases and test file conventions link across files", async () => {
   await put("service.py", "def fetchItem():\n    return 42")
   await put("test_service.py", "from service import fetchItem as get_item\ndef test_load():\n    get_item()")
-  expect(await run({ intent:"tests" })).toContain("R test_service.py:3 hop=1 test_load tests service.py:fetchItem")
+  expect(await run({ intent: "tests" })).toContain("R test_service.py:3 hop=1 test_load tests service.py:fetchItem")
 })
 
 test("permission denials block workspace metadata and cached page reads", async () => {
@@ -155,23 +167,42 @@ test("permission denials block workspace metadata and cached page reads", async 
   const deny = async (action: string, file: string) => {
     if (action === "read" && file.endsWith("package.json")) throw new Error("denied")
   }
-  await expect(map(root, {query:"thing",intent:"trace"}, deny, AbortSignal.timeout(5000))).rejects.toThrow("denied")
-  await put("many.ts", Array.from({length:20}, (_,i) => `export function fetchItem${i}() {}`).join("\n"))
-  const cursor = /NEXT cursor=(\w+)/.exec(await run({scope:"many.ts"}))?.[1]
+  await expect(map(root, { query: "thing", intent: "trace" }, deny, AbortSignal.timeout(5000))).rejects.toThrow(
+    "denied",
+  )
+  await put("many.ts", Array.from({ length: 20 }, (_, i) => `export function fetchItem${i}() {}`).join("\n"))
+  const cursor = /NEXT cursor=(\w+)/.exec(await run({ scope: "many.ts" }))?.[1]
   expect(cursor).toBeTruthy()
-  await expect(map(root, {query:"fetchItem",cursor}, async action => {
-    if (action === "read") throw new Error("denied")
-  }, AbortSignal.timeout(5000))).rejects.toThrow("denied")
+  await expect(
+    map(
+      root,
+      { query: "fetchItem", cursor },
+      async (action) => {
+        if (action === "read") throw new Error("denied")
+      },
+      AbortSignal.timeout(5000),
+    ),
+  ).rejects.toThrow("denied")
 })
 
 test("changed impact includes consumers and transitive test callers", async () => {
   await fixture()
-  const git = (...args:string[]) => execFileSync("git", args, {cwd:root, stdio:"ignore"})
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" })
   git("init", "-q")
   git("add", ".")
-  git("-c", "user.name=Carto", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+  git(
+    "-c",
+    "user.name=Carto",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "fixture",
+  )
   await put("api.ts", "export function fetchItem() { return 1 }")
-  const out = await run({ intent:"changed-impact", query:"*" })
+  const out = await run({ intent: "changed-impact", query: "*" })
   expect(out).toContain("api.ts:1 changed")
   expect(out).toContain("client.ts:1 consumes api.ts")
   expect(out).toContain("test/service.test.ts:2 hop=2")

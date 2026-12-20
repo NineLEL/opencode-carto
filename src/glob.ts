@@ -6,7 +6,10 @@ export interface IgnoreRule {
 }
 
 export function compileGlob(pattern: string): { regex: RegExp; dirOnly: boolean } | undefined {
-  let line = pattern.replace(/\r$/, "").replace(/(?<!\\)[ \t]+$/, "").trimStart()
+  let line = pattern
+    .replace(/\r$/, "")
+    .replace(/(?<!\\)[ \t]+$/, "")
+    .trimStart()
   if (!line || line.startsWith("#")) return undefined
   if (line.startsWith("\\#") || line.startsWith("\\!")) line = line.slice(1)
   const dirOnly = line.endsWith("/")
@@ -27,7 +30,10 @@ export function compileGlob(pattern: string): { regex: RegExp; dirOnly: boolean 
 }
 
 export function parseIgnoreLine(raw: string, prefix: string): IgnoreRule | undefined {
-  const trimmed = raw.replace(/\r$/, "").replace(/(?<!\\)[ \t]+$/, "").trimStart()
+  const trimmed = raw
+    .replace(/\r$/, "")
+    .replace(/(?<!\\)[ \t]+$/, "")
+    .trimStart()
   if (!trimmed || trimmed.startsWith("#")) return undefined
   const negate = trimmed.startsWith("!")
   const body = negate ? trimmed.slice(1) : trimmed
@@ -47,8 +53,12 @@ export function isIgnoredByRules(rules: IgnoreRule[], relPath: string, directory
   return skip
 }
 
-export function matchesGlobs(globs: { regex: RegExp; dirOnly: boolean }[], relPath: string, directory: boolean): boolean {
-  return globs.some(g => (!g.dirOnly || directory) && g.regex.test(relPath))
+export function matchesGlobs(
+  globs: { regex: RegExp; dirOnly: boolean }[],
+  relPath: string,
+  directory: boolean,
+): boolean {
+  return globs.some((g) => (!g.dirOnly || directory) && g.regex.test(relPath))
 }
 
 export function normalizePosix(path: string): string {

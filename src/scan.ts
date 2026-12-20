@@ -1,5 +1,9 @@
 export type MatchMode = "auto" | "exact" | "prefix" | "fuzzy"
 
+export function isTypeScriptLike(filePath: string): boolean {
+  return /\.(?:[cm]?[jt]sx?)$/i.test(filePath)
+}
+
 export interface DeclInfo {
   kind: string
   name: string
@@ -8,6 +12,7 @@ export interface DeclInfo {
 }
 
 export interface ImportInfo {
+  typeOnly?: boolean
   bindings?: { original: string; local: string }[]
   specifier: string
   line: number
@@ -15,16 +20,19 @@ export interface ImportInfo {
   aliases?: string[]
 }
 
-const CONTROL = /^(?:if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield)$/
+const CONTROL =
+  /^(?:if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield)$/
 const HASH_COMMENT_LANGS = /\.(?:py|rb|sh|toml|yml|yaml|r)$/i
 const SLASH_COMMENT_LANGS = /\.(?:[cm]?[jt]sx?|go|rs|java|kt|php|c|cpp|h|hpp|cs|swift)$/i
 
 export function tokenize(text: string): string[] {
-  return text
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu) ?? []
+  return (
+    text
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  )
 }
 
 function isSubsequence(needle: string, haystack: string): boolean {
@@ -45,13 +53,13 @@ export function scoreTerm(term: string, text: string, mode: MatchMode): number {
   }
   if (mode === "prefix") {
     if (lower.startsWith(term)) return 4
-    if (tokens.some(t => t.startsWith(term))) return 2
+    if (tokens.some((t) => t.startsWith(term))) return 2
     return 0
   }
   if (mode === "fuzzy") {
     if (lower === term) return 5
     if (tokens.includes(term)) return 3
-    if (tokens.some(t => t.startsWith(term))) return 2
+    if (tokens.some((t) => t.startsWith(term))) return 2
     if (lower.includes(term)) return 1
     if (term.length >= 3 && isSubsequence(term, lower)) return 0.5
     return 0
@@ -59,7 +67,7 @@ export function scoreTerm(term: string, text: string, mode: MatchMode): number {
   // auto
   if (lower === term) return 4
   if (tokens.includes(term)) return 3
-  if (tokens.some(t => t.startsWith(term))) return 2
+  if (tokens.some((t) => t.startsWith(term))) return 2
   if (lower.includes(term)) return 1
   return 0
 }
@@ -72,6 +80,7 @@ export function stripCommentsAndStrings(source: string, filePath: string): strin
   let i = 0
   let inBlock = false
   let quote: string | undefined
+  let triple: string | undefined
   while (i < source.length) {
     const ch = source[i]
     const next = source[i + 1]
@@ -93,6 +102,21 @@ export function stripCommentsAndStrings(source: string, filePath: string): strin
       }
       continue
     }
+    if (triple || (!quote && useHash && (source.startsWith('"""', i) || source.startsWith("'''", i)))) {
+      if (!triple) {
+        triple = source.slice(i, i + 3)
+        i += 3
+        cur += "   "
+      } else if (source.startsWith(triple, i)) {
+        triple = undefined
+        i += 3
+        cur += "   "
+      } else {
+        i++
+        cur += " "
+      }
+      continue
+    }
     if (quote) {
       if (ch === "\\" && i + 1 < source.length) {
         cur += "  "
@@ -105,7 +129,10 @@ export function stripCommentsAndStrings(source: string, filePath: string): strin
       continue
     }
     if (useSlash && ch === "/" && next === "/") {
-      while (i < source.length && source[i] !== "\n") { cur += " "; i++ }
+      while (i < source.length && source[i] !== "\n") {
+        cur += " "
+        i++
+      }
       continue
     }
     if (useSlash && ch === "/" && next === "*") {
@@ -115,7 +142,10 @@ export function stripCommentsAndStrings(source: string, filePath: string): strin
       continue
     }
     if (useHash && ch === "#") {
-      while (i < source.length && source[i] !== "\n") { cur += " "; i++ }
+      while (i < source.length && source[i] !== "\n") {
+        cur += " "
+        i++
+      }
       continue
     }
     if (ch === '"' || ch === "'" || ch === "`") {
@@ -146,11 +176,30 @@ export function compactSignature(raw: string, nextLine?: string, nextLines?: str
   return sig.replace(/\s+/g, " ").trim().slice(0, 72)
 }
 
-export function matchDecl(raw: string, line: string, nextLine?: string, filePath = "", nextLines?: string[]): DeclInfo | undefined {
+export function matchDecl(
+  raw: string,
+  line: string,
+  nextLine?: string,
+  filePath = "",
+  nextLines?: string[],
+): DeclInfo | undefined {
   const isGo = filePath.endsWith(".go")
   const isPy = filePath.endsWith(".py")
   const isRs = filePath.endsWith(".rs")
   const exportedPrefix = /^\s*(?:export\b|pub(?:\([^)]*\))?\s+|public\s+)/.test(raw)
+  if (/\.(?:java|cs|c|cc|cpp|cxx|h|hpp|kts?)$/i.test(filePath)) {
+    const fn =
+      /^(?:(?:public|private|internal|protected|static|async|final|override|abstract|inline|virtual|suspend|extern)\s+)*(?:fun|[\w.:<>?[\]*&]+)\s+([\p{L}_][\p{L}\p{N}_]*)\s*\([^;]*\)\s*(?:const\s*)?(?::[^={}]+)?(?:\{|=>|=|$)/u.exec(
+        line,
+      )
+    if (fn && !/^(?:return|throw|new)\b/.test(line))
+      return {
+        kind: "function",
+        name: fn[1],
+        exported: exportedPrefix,
+        signature: compactSignature(line, nextLine, nextLines),
+      }
+  }
 
   // Go receiver method
   if (isGo || /^func\s+\(/.test(line)) {
@@ -163,7 +212,10 @@ export function matchDecl(raw: string, line: string, nextLine?: string, filePath
   }
 
   // Standard declarations
-  const decl = /^(?:(?:export|default|public|private|protected|pub(?:\([^)]*\))?|async|static|abstract|override|final|internal|open|readonly)\s+)*(function|class|interface|const|let|var|def|fn|func|struct|type|enum|trait|mod|record|protocol|namespace)\s+([\w$]{1,64})\b/.exec(line)
+  const decl =
+    /^(?:(?:export|default|public|private|protected|pub(?:\([^)]*\))?|async|static|abstract|override|final|internal|open|readonly)\s+)*(function|class|interface|const|let|var|def|fn|func|struct|type|enum|trait|mod|record|protocol|namespace)\s+([\w$]{1,64})\b/.exec(
+      line,
+    )
   if (decl) {
     const kind = decl[1]
     const name = decl[2]
@@ -176,7 +228,10 @@ export function matchDecl(raw: string, line: string, nextLine?: string, filePath
 
   // Indented bare TS/JS class method (single or multiline signature)
   if (raw !== raw.trimStart()) {
-    const method = /^(?:(?:public|private|protected|async|static|override|get|set)\s+)*([a-zA-Z_$][\w$]{0,63})\s*\((?:[^)]*\)(?:\s*:\s*[^{=;]+)?\s*\{|[^)]*$)/.exec(line)
+    const method =
+      /^(?:(?:public|private|protected|async|static|override|get|set)\s+)*([a-zA-Z_$][\w$]{0,63})\s*\((?:[^)]*\)(?:\s*:\s*[^{=;]+)?\s*\{|[^)]*$)/.exec(
+        line,
+      )
     if (method && !CONTROL.test(method[1])) {
       if (/\)\s*(?::\s*[^{=;]+)?\s*\{/.test(line) || (nextLine && /\)\s*(?::\s*[^{=;]+)?\s*\{/.test(nextLine))) {
         const exported = /^\s*(?:public|export)\s+/.test(raw)
@@ -260,9 +315,15 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
     }
 
     if (isGo) {
-      if (/^import\s*\($/.test(line)) { inGoBlock = true; continue }
+      if (/^import\s*\($/.test(line)) {
+        inGoBlock = true
+        continue
+      }
       if (inGoBlock) {
-        if (/^\)$/.test(line)) { inGoBlock = false; continue }
+        if (/^\)$/.test(line)) {
+          inGoBlock = false
+          continue
+        }
         const blockImp = /^(?:([\w.]+)\s+)?"([^"]{1,120})"/.exec(line)
         if (blockImp) {
           results.push({ specifier: blockImp[2], line: i + 1, aliases: blockImp[1] ? [blockImp[1]] : undefined })
@@ -270,7 +331,8 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
         continue
       }
       const goSingle = /^import\s+(?:([\w.]+)\s+)?"([^"]{1,120})"/.exec(line)
-      if (goSingle) results.push({ specifier: goSingle[2], line: i + 1, aliases: goSingle[1] ? [goSingle[1]] : undefined })
+      if (goSingle)
+        results.push({ specifier: goSingle[2], line: i + 1, aliases: goSingle[1] ? [goSingle[1]] : undefined })
       continue
     }
 
@@ -357,12 +419,18 @@ function extractBindings(statement: string): Pick<ImportInfo, "bindings" | "alia
   const clause = /^(?:import|export)\s*(.*?)\bfrom\s*["']/.exec(statement)?.[1]
   if (!clause) return {}
   const bindings: NonNullable<ImportInfo["bindings"]> = []
-  const clean = clause.replace(/\/\*.*?\*\//g, " ").trim().replace(/^type\s+/, "")
+  const clean = clause
+    .replace(/\/\*.*?\*\//g, " ")
+    .trim()
+    .replace(/^type\s+/, "")
   const hasDefault = statement.startsWith("import") && /^[\w$]/.test(clean)
   for (const part of clean.replace(/[{}]/g, "").split(",")) {
     const binding = /^(?:type\s+)?([a-zA-Z_$][\w$]{0,127}|\*)(?:\s+as\s+([a-zA-Z_$][\w$]{0,127}))?$/.exec(part.trim())
     if (!binding) continue
-    bindings.push({ original: hasDefault && !bindings.length ? "default" : binding[1], local: binding[2] ?? binding[1] })
+    bindings.push({
+      original: hasDefault && !bindings.length ? "default" : binding[1],
+      local: binding[2] ?? binding[1],
+    })
   }
-  return { bindings, aliases: [...new Set(bindings.flatMap(b => [b.original, b.local]).filter(n => n !== "*"))] }
+  return { bindings, aliases: [...new Set(bindings.flatMap((b) => [b.original, b.local]).filter((n) => n !== "*"))] }
 }

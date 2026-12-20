@@ -4,12 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import {
-  PERSISTENT_CACHE_VERSION,
-  sessionFileCache,
-  sessionNegativeLedger,
-  sessionStampStore,
-} from "../src/cache"
+import { PERSISTENT_CACHE_VERSION, sessionFileCache, sessionNegativeLedger, sessionStampStore } from "../src/cache"
 import { map, type Query } from "../src/map"
 
 const execFileAsync = promisify(execFile)
@@ -29,10 +24,16 @@ beforeEach(async () => {
   sessionNegativeLedger.clear()
   sessionStampStore.clear()
   for (const dir of ["src", "lib", "test"]) await mkdir(join(root, dir))
-  await writeFile(join(root, "src/login.ts"), "export function login(user: string): boolean {\n  const secret = \"never-persist\"\n  return Boolean(user)\n}\n")
-  await writeFile(join(root, "src/index.ts"), "import { login } from \"./login\"\nexport function start() {\n  return login(\"a\")\n}\n")
+  await writeFile(
+    join(root, "src/login.ts"),
+    'export function login(user: string): boolean {\n  const secret = "never-persist"\n  return Boolean(user)\n}\n',
+  )
+  await writeFile(
+    join(root, "src/index.ts"),
+    'import { login } from "./login"\nexport function start() {\n  return login("a")\n}\n',
+  )
   await writeFile(join(root, "lib/helper.ts"), "export function loginHelper() {\n  return 1\n}\n")
-  await writeFile(join(root, "test/login.test.ts"), "login(\"test\")\n")
+  await writeFile(join(root, "test/login.test.ts"), 'login("test")\n')
 })
 
 afterEach(async () => {
@@ -42,10 +43,17 @@ afterEach(async () => {
 test("reverse lookups find named imports through unrelated module names and warm caches", async () => {
   await writeFile(join(root, ".carto.json"), JSON.stringify({ cache: { enabled: true, persistent: true } }))
   await writeFile(join(root, "src/config.ts"), "export function loadCartoConfig() {}")
-  await writeFile(join(root, "src/consumer.ts"), [
-    'import {', '  loadCartoConfig,', '} from "./config"',
-    'const config = await loadCartoConfig()', '// loadCartoConfig()', 'const s = "loadCartoConfig()"',
-  ].join("\n"))
+  await writeFile(
+    join(root, "src/consumer.ts"),
+    [
+      "import {",
+      "  loadCartoConfig,",
+      '} from "./config"',
+      "const config = await loadCartoConfig()",
+      "// loadCartoConfig()",
+      'const s = "loadCartoConfig()"',
+    ].join("\n"),
+  )
   const options = { query: "loadCartoConfig", scope: "src/consumer.ts", match: "exact" } as const
   await run(options)
   sessionFileCache.clear()
@@ -104,17 +112,17 @@ test("parallel shard briefs partition deterministically without duplicates and p
     const chunk = await run({ cursor: match[1] })
     expect(chunk).toContain("STOP ")
     expect(chunk).not.toContain("gamma.py")
-    const rows = chunk.split("\n").filter(l => /^(D|R|H) /.test(l))
+    const rows = chunk.split("\n").filter((l) => /^(D|R|H) /.test(l))
     for (const row of rows) {
       expect(seenRows.has(row)).toBe(false)
       seenRows.add(row)
       allRows.push(row)
     }
   }
-  expect(allRows.some(r => r.includes("src/login.ts"))).toBe(true)
-  expect(allRows.some(r => r.includes("lib/helper.ts"))).toBe(true)
-  expect(allRows.some(r => r.includes("src/alpha.ts"))).toBe(true)
-  expect(allRows.some(r => r.includes("src/beta.ts"))).toBe(true)
+  expect(allRows.some((r) => r.includes("src/login.ts"))).toBe(true)
+  expect(allRows.some((r) => r.includes("lib/helper.ts"))).toBe(true)
+  expect(allRows.some((r) => r.includes("src/alpha.ts"))).toBe(true)
+  expect(allRows.some((r) => r.includes("src/beta.ts"))).toBe(true)
 
   const clipped = await run({ shards: 4, bytes: 128 })
   expect(Buffer.byteLength(clipped, "utf8")).toBeLessThanOrEqual(128)
@@ -132,7 +140,7 @@ test("pointer mode emits compact coordinates and strips prose, signatures, and p
   expect(pointer).not.toContain("calls?")
   expect(pointer).toContain("STOP ")
   expect(pointer).toContain("STATS ")
-  const coordLines = pointer.split("\n").filter(l => /^(D|R|H) /.test(l))
+  const coordLines = pointer.split("\n").filter((l) => /^(D|R|H) /.test(l))
   expect(coordLines.length).toBeGreaterThan(0)
   for (const line of coordLines) {
     expect(/^(D|R|H) [^\s]+(?::\d+(?::\d+)?(?: \S+)?|\/)$/.test(line)).toBe(true)
@@ -142,13 +150,12 @@ test("pointer mode emits compact coordinates and strips prose, signatures, and p
 })
 
 test("snippet peeks attach 1-5 lines, skip comment-only neighbors, clip safely, and respect pointer mode", async () => {
-  await writeFile(join(root, "src/commented.ts"), [
-    "// leading comment",
-    "export function loginPeek() {",
-    "  const emoji = \"界界界\"",
-    "  return emoji",
-    "}",
-  ].join("\n"))
+  await writeFile(
+    join(root, "src/commented.ts"),
+    ["// leading comment", "export function loginPeek() {", '  const emoji = "界界界"', "  return emoji", "}"].join(
+      "\n",
+    ),
+  )
   const peeked = await run({ scope: "src/commented.ts", query: "loginPeek", peek: 3, bytes: 512 })
   expect(peeked).toContain("H src/commented.ts:2 function loginPeek")
   expect(peeked).toContain("  2| export function loginPeek() {")
@@ -214,9 +221,19 @@ test("hash-stamped stale guards detect mtime and same-size content edits and inv
 
 test("adaptive budget starts conservative and expands smoothly without exceeding ceilings", async () => {
   for (let i = 0; i < 10; i++) {
-    await writeFile(join(root, `src/mod${i}.ts`), `import { login } from "./login"\nexport function call${i}() { return login("x") }\n`)
+    await writeFile(
+      join(root, `src/mod${i}.ts`),
+      `import { login } from "./login"\nexport function call${i}() { return login("x") }\n`,
+    )
   }
-  const narrow = await run({ scope: "src/login.ts", query: "login", match: "exact", adaptive: true, steps: 40, bytes: 1024 })
+  const narrow = await run({
+    scope: "src/login.ts",
+    query: "login",
+    match: "exact",
+    adaptive: true,
+    steps: 40,
+    bytes: 1024,
+  })
   const narrowSteps = /STOP \w+ (\d+)\/(\d+)/.exec(narrow)
   expect(narrowSteps).toBeTruthy()
   expect(Number(narrowSteps![2])).toBeLessThan(40)
@@ -239,30 +256,51 @@ test("LSP bridge promotes verified H hits to R and fails open on errors, timeout
   expect(promoted).toContain("R src/index.ts:3 calls login")
   expect(promoted).not.toContain("calls? login")
 
-  const throwing = await run({ scope: "src/index.ts", query: "login", zoom: 2 }, {
-    hostContext: { lsp: { definition: async () => { throw new Error("boom") } } },
-  })
-  expect(throwing).toContain("H src/index.ts:3 calls? login")
-
-  const empty = await run({ scope: "src/index.ts", query: "login", zoom: 2 }, {
-    hostContext: { lsp: { definition: async () => [] } },
-  })
-  expect(empty).toContain("H src/index.ts:3 calls? login")
-
-  const slow = await run({ scope: "src/index.ts", query: "login", zoom: 2 }, {
-    hostContext: {
-      lsp: {
-        definition: async () => new Promise(resolve => setTimeout(() => resolve([{ uri: "x" }]), 300)),
+  const throwing = await run(
+    { scope: "src/index.ts", query: "login", zoom: 2 },
+    {
+      hostContext: {
+        lsp: {
+          definition: async () => {
+            throw new Error("boom")
+          },
+        },
       },
     },
-  })
+  )
+  expect(throwing).toContain("H src/index.ts:3 calls? login")
+
+  const empty = await run(
+    { scope: "src/index.ts", query: "login", zoom: 2 },
+    {
+      hostContext: { lsp: { definition: async () => [] } },
+    },
+  )
+  expect(empty).toContain("H src/index.ts:3 calls? login")
+
+  const slow = await run(
+    { scope: "src/index.ts", query: "login", zoom: 2 },
+    {
+      hostContext: {
+        lsp: {
+          definition: async () => new Promise((resolve) => setTimeout(() => resolve([{ uri: "x" }]), 300)),
+        },
+      },
+    },
+  )
   expect(slow).toContain("H src/index.ts:3 calls? login")
 
   let deniedOnce = false
-  const denied = await map(root, { scope: "src/index.ts", query: "login", zoom: 2 }, async action => {
-    if (action === "read" && deniedOnce) throw new Error("denied")
-    if (action === "read") deniedOnce = true
-  }, AbortSignal.timeout(5000), { hostContext })
+  const denied = await map(
+    root,
+    { scope: "src/index.ts", query: "login", zoom: 2 },
+    async (action) => {
+      if (action === "read" && deniedOnce) throw new Error("denied")
+      if (action === "read") deniedOnce = true
+    },
+    AbortSignal.timeout(5000),
+    { hostContext },
+  )
   expect(denied).toContain("H src/index.ts:3 calls? login")
 })
 
@@ -279,7 +317,10 @@ test("co-change ranking surfaces files frequently edited together in git log and
   await git(root, ["commit", "-m", "initial"])
 
   for (let i = 1; i <= 2; i++) {
-    await writeFile(join(root, "src/login.ts"), `export function login(user: string): boolean {\n  return user.length >= ${i}\n}\n`)
+    await writeFile(
+      join(root, "src/login.ts"),
+      `export function login(user: string): boolean {\n  return user.length >= ${i}\n}\n`,
+    )
     await writeFile(join(root, "src/audit.ts"), `export function recordAudit() { return ${i} }\n`)
     await git(root, ["add", "src/login.ts", "src/audit.ts"])
     await git(root, ["commit", "-m", `pair ${i}`])
@@ -298,9 +339,12 @@ test("persistent map cache is opt-in, stores metadata only, invalidates on edit,
   const cachePath = join(root, ".carto-cache.json")
   expect(await lstat(cachePath).catch(() => undefined)).toBeUndefined()
 
-  await writeFile(join(root, ".carto.json"), JSON.stringify({
-    cache: { enabled: true, persistent: true, maxEntries: 32, maxAgeMs: 60_000 },
-  }))
+  await writeFile(
+    join(root, ".carto.json"),
+    JSON.stringify({
+      cache: { enabled: true, persistent: true, maxEntries: 32, maxAgeMs: 60_000 },
+    }),
+  )
   const first = await run({ scope: "src/login.ts", query: "login" })
   expect(first).toContain("H src/login.ts:1 function login")
   const rawCache = await readFile(cachePath, "utf8")
