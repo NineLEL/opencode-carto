@@ -100,6 +100,13 @@ test("registers a read-only child, runs the permission-checked tool and cleans u
     signal: AbortSignal.timeout(5000),
   } as Parameters<typeof f.tool.execute>[1])
   expect(result.content).toContain("function map")
+  const question = await f.tool.execute(
+    { query: "Who calls loadCartoConfig?", scope: "src", format: "json", preset: "full" },
+    { signal: AbortSignal.timeout(10000) } as Parameters<typeof f.tool.execute>[1],
+  )
+  expect(JSON.parse(String(question.content)).hits).toContainEqual(
+    expect.objectContaining({ file: "src/map.ts", target: "src/config.ts:loadCartoConfig" }),
+  )
   const trace = await f.tool.execute(
     { query: "loadCartoConfig", intent: "trace", scope: "src", format: "json", bytes: 2048 },
     { signal: AbortSignal.timeout(5000) } as Parameters<typeof f.tool.execute>[1],

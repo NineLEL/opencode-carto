@@ -20,6 +20,7 @@ export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: nu
 }
 
 export interface CursorMeta {
+  originalQuestion?: string
   checkStale?: boolean
   shard?: boolean
   to?: string

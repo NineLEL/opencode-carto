@@ -4,6 +4,13 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - Unreleased
+
+### Changed
+
+- **Breaking:** With no intent, Carto interprets common navigation questions as structured searches. Set `intent: "understand"` to preserve literal keyword searches. Explicit intents, strict and exact queries retain their meaning.
+- Tool descriptions now explain when to use Carto and when to delegate multi-file navigation. Set the plugin's `guidance` option to `passive`, `balanced` (default) or `preferred`.
+
 ## [3.2.7] - 2026-12-21
 
 ### Changed

@@ -1,0 +1,38 @@
+import { expect, test } from "bun:test"
+import { guidance, interpret } from "../src/questions"
+
+for (const [query, intent, symbol] of [
+  ["Who calls `save()`?", "callers", "save"],
+  ["What does Store.save call?", "callees", "Store.save"],
+  ["Where is   例 defined?", "definitions", "例"],
+  ["Where is $config used?", "usages", "$config"],
+  ["What breaks if I rename item?", "impact", "item"],
+  ["How does session caching work?", "concept", "session caching"],
+] as const) {
+  test(query, () => {
+    expect(interpret({ query, scope: "src", cursor: "example" })).toEqual({
+      query: symbol,
+      intent,
+      scope: "src",
+      cursor: "example",
+    })
+  })
+}
+
+test("literal and explicit searches keep their original meaning", () => {
+  const query = "Who calls save?"
+  for (const input of [
+    { query, intent: "understand" as const },
+    { query, strict: true },
+    { query, match: "exact" as const },
+    { query: "Who calls save or load?" },
+    { query: "map" },
+  ])
+    expect(interpret(input)).toBe(input)
+})
+
+test("guidance defaults to balanced and only changes the description", () => {
+  expect(guidance(undefined)).toBe(guidance("balanced"))
+  expect(guidance("passive")).toStartWith("Find implementations")
+  expect(guidance("preferred")).toStartWith("Start repository navigation")
+})

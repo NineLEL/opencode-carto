@@ -104,6 +104,16 @@ test("Unicode directories and definition paths work together in scoped caller se
   }
 })
 
+test("a question cursor requires the original question and resumes without repeating filters", () =>
+  fixture(async (root) => {
+    const question = "Who calls target?"
+    const page = async (input: Query) => JSON.parse(await map(root, input, async () => {}, AbortSignal.timeout(10000)))
+    const { cursor } = await page({ query: question, format: "json", steps: 3, bytes: 512 })
+    expect(cursor).toBeTruthy()
+    expect((await page({ query: "target", cursor })).stop).toBe("invalid_cursor")
+    expect((await page({ query: question, cursor })).stop).toBe("steps")
+  }))
+
 test("a rename invalidates the previous directory snapshot", () =>
   fixture(async (root, names) => {
     const { cursor } = await readPage(root, 384)

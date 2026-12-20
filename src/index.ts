@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin"
+import { guidance } from "./questions"
 import { map, validIntents, type Query } from "./map"
 
 const system = `You are Carto, the parent's read-only repository explorer. Answer only its question.
@@ -27,8 +28,7 @@ export default Plugin.define({
           if (editor.get("carto")) throw new Error("Carto tool name already in use")
           editor.add({
             name: "carto",
-            description:
-              "Local code map. Zoom 0 layout, 1 symbols, 2 calls/imports. concept for comments and synonyms, history for a file, trace upstream, call-tree downstream, path to a symbol, module-path to a file, changed-impact for Git. JS/TS: definitions, usages, implementations, hierarchy, flow. D observed, R resolved, H heuristic. Use stats for coverage.",
+            description: guidance(ctx.options?.guidance),
             input: {
               type: "object",
               properties: {
@@ -188,7 +188,7 @@ export default Plugin.define({
           editor.update("carto", (agent) => {
             agent.mode = "subagent"
             agent.description =
-              "Read-only explorer for focused code questions and verified call paths. Returns only relevant coordinates and gaps; resume for follow-ups."
+              "Delegate multi-file exploration, dependency tracing and change impact here. Returns read-only file coordinates, call relationships, confidence and coverage gaps."
             agent.system = system
             agent.steps = Math.min(agent.steps ?? 8, 32)
             agent.permissions = [

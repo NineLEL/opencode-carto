@@ -221,7 +221,11 @@ const SAMPLE_BYTES = 32 * 1024
 const RELATION_BYTES = 128 * 1024
 const WIDE_BYTES = 1024 * 1024
 
+import { interpret } from "./questions"
+
 export async function map(root: string, input: Query, check: Authorize, signal: AbortSignal, options?: MapOptions) {
+  const originalQuery = input.query
+  input = interpret(input)
   // Keep the same snapshot across asynchronous setup, even if another request consumes it.
   const resumed = peekCursor(input.cursor)
   const requestedFormat = input.format ?? resumed?.meta?.format
@@ -271,6 +275,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       input.cursor &&
       (!meta ||
         meta.base !== base ||
+        (meta.originalQuestion ?? meta.query) !== originalQuery ||
         meta.query !== input.query ||
         meta.session !== options?.session ||
         meta.config !== JSON.stringify(config))
@@ -517,6 +522,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       sample || reqOffset ? SAMPLE_BYTES : wide ? WIDE_BYTES : zoom === 2 || isRelIntent ? RELATION_BYTES : SAMPLE_BYTES
 
     const cursorMeta: CursorMeta = {
+      originalQuestion: originalQuery !== input.query ? originalQuery : undefined,
       checkStale: deepCheck,
       shard: meta?.shard || requestedShards > 1,
       to: input.to ?? meta?.to,

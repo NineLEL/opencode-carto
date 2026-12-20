@@ -2,6 +2,35 @@
 
 Read-only repository navigation for OpenCode. The `carto` tool and subagent locate entry points, symbols, resolved imports, calls, error origins, routes, and configs. JavaScript and TypeScript use the TypeScript compiler for syntax and local bindings; other languages use lightweight scanners.
 
+## 4.0 development version: upgrading from 3.2.7
+
+This checkout targets 4.0.0. The published 3.2.7 package does not include the new question handling. In a test checkout, build with `bun install --frozen-lockfile` and `bun run build`. Point your OpenCode V2 plugin entry at the absolute path to the built `dist/index.js`. Keep only one Carto entry and reload. Use a new session and start searches without old cursors.
+
+With no explicit intent, the following question forms select a search automatically:
+
+| Query | Search |
+| --- | --- |
+| Who calls save? | `callers` |
+| What does save call? | `callees` |
+| Where is save defined? | `definitions` (JS/TS) |
+| Where is save used? | `usages` (JS/TS) |
+| What breaks if I rename save? | `impact` |
+| How does session caching work? | `concept` |
+
+Try `{"query":"Who calls loadCartoConfig?","scope":"src"}` in this repository. Look for `map` in `src/map.ts`. Repeat the same question with the latest cursor for more results. For a literal keyword search use `intent: "understand"`. Explicit intents, strict searches and exact matching disable question interpretation.
+
+The optional plugin setting `guidance` controls the tool description. `balanced` describes suitable tasks, `passive` lists capabilities and `preferred` suggests starting with Carto. These settings leave permissions, other tools and project files alone. Example entry for a local build:
+
+```json
+{"plugins":[{"package":"/absolute/path/to/opencode-carto/dist/index.js","options":{"guidance":"preferred"}}]}
+```
+
+Optional project guidance for `AGENTS.md`:
+
+> For unfamiliar code, use Carto to locate definitions and trace relationships. Check callers before changing a signature. Follow continuation cursors for complete results and verify heuristic matches in source.
+
+To roll back, restore your original plugin configuration, pin `opencode-carto@3.2.7`, reload and start a new session. No repository cache conversion is required. Repeat the example with `{"query":"loadCartoConfig","intent":"callers","scope":"src"}`.
+
 ## Install
 
 ```bash
