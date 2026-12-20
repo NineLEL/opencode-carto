@@ -34,6 +34,19 @@ const has = (n: ts.Node, kind: ts.SyntaxKind) =>
   !!(ts.canHaveModifiers(n) && ts.getModifiers(n)?.some((m) => m.kind === kind))
 const callable = (n: ts.Node) => ts.isArrowFunction(n) || ts.isFunctionExpression(n)
 
+// Preserve the identifier node so the checker still sees its lexical binding.
+function unwrapCallee(expr: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(expr) ||
+    ts.isNonNullExpression(expr) ||
+    ts.isAsExpression(expr) ||
+    ts.isTypeAssertionExpression(expr) ||
+    ts.isSatisfiesExpression(expr)
+  )
+    expr = expr.expression
+  return expr
+}
+
 export function parseTypeScript(file: string, text: string) {
   const { source, checker, incomplete } = bind(file, text)
   const decls: [number, DeclInfo][] = []
@@ -130,7 +143,7 @@ export function parseTypeScript(file: string, text: string) {
     else if (ts.isEnumDeclaration(node)) declare(node.name.text, "enum")
     else if (ts.isModuleDeclaration(node)) declare(node.name.text, "namespace")
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const e = node.expression
+      const e = unwrapCallee(node.expression)
       const arg = node.arguments?.[0]
       if (
         (e.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(e) && e.text === "require")) &&
@@ -154,13 +167,15 @@ export function parseTypeScript(file: string, text: string) {
           line: pos(node).line + 1,
         })
       } else if (ts.isIdentifier(e)) pending.push({ token: e, owner, reference: false })
-      else if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name))
+      else if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name)) {
+        const receiver = unwrapCallee(e.expression)
         pending.push({
           token: e.name,
           owner,
-          receiver: ts.isIdentifier(e.expression) ? e.expression.text : "?",
+          receiver: ts.isIdentifier(receiver) ? receiver.text : "?",
           reference: false,
         })
+      }
     } else if (
       ts.isIdentifier(node) &&
       ((ts.isCallExpression(node.parent) && node.parent.arguments.includes(node)) ||
@@ -196,7 +211,7 @@ export function parseTypeScript(file: string, text: string) {
       continue
     let className: string | undefined
     if (receiver && !local && ts.isPropertyAccessExpression(token.parent)) {
-      const obj = token.parent.expression
+      const obj = unwrapCallee(token.parent.expression)
       const base = checker.getSymbolAtLocation(obj)?.valueDeclaration
       const initializer = base && ts.isVariableDeclaration(base) ? base.initializer : obj
       if (initializer && ts.isNewExpression(initializer) && ts.isIdentifier(initializer.expression))
