@@ -146,7 +146,10 @@ test("pointer mode emits compact coordinates and strips prose, signatures, and p
   for (const line of coordLines) {
     expect(/^(D|R|H) [^\s]+(?::\d+(?::\d+)?(?: \S+)?|\/)$/.test(line)).toBe(true)
   }
-  const compactPointer = await run({ scope: "src", format: "pointer", compact: true })
+  for (let i = 0; i < 5; i++) {
+    await writeFile(join(root, `src/login${i}.ts`), `export function login${i}() {}`)
+  }
+  const compactPointer = await run({ scope: "src", query: "login", format: "pointer", compact: true, bytes: 1024 })
   expect(compactPointer).toContain("@ src/")
 })
 

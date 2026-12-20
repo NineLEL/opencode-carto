@@ -99,6 +99,9 @@ const MAX_CURSORS = 64
 const MAX_FACTS = 500_000
 export class CapacityError extends Error {}
 const cursors = new Map<string, CursorState>()
+// Saved snapshots are consumed before mutation. Count each snapshot only once.
+const sizes = new Map<string, number>()
+let retainedFacts = 0
 
 export function cursorSize(c: CursorState) {
   return (
@@ -119,26 +122,23 @@ export function makeCursorId(): string {
 }
 
 export function saveCursor(state: CursorState): string {
-  if (cursorSize(state) > MAX_FACTS)
-    throw new CapacityError("Carto cursor capacity exceeded; narrow scope or use shards")
-  if (cursors.has(state.id)) cursors.delete(state.id)
+  const size = cursorSize(state)
+  if (size > MAX_FACTS) throw new CapacityError("Carto cursor capacity exceeded; narrow scope or use shards")
+  takeCursor(state.id)
   cursors.set(state.id, state)
-  let facts = 0
-  for (const c of cursors.values()) facts += cursorSize(c)
-  while (cursors.size > MAX_CURSORS || (facts > MAX_FACTS && cursors.size > 1)) {
-    const oldest = cursors.keys().next().value
-    if (oldest !== undefined) {
-      const c = cursors.get(oldest)!
-      facts -= cursorSize(c)
-      cursors.delete(oldest)
-    }
+  sizes.set(state.id, size)
+  retainedFacts += size
+  while (cursors.size > MAX_CURSORS || (retainedFacts > MAX_FACTS && cursors.size > 1)) {
+    takeCursor(cursors.keys().next().value)
   }
   return state.id
 }
 
 export function takeCursor(id: string | undefined): CursorState | undefined {
-  if (!id || !cursors.has(id)) return undefined
+  if (id === undefined || !cursors.has(id)) return undefined
   const state = cursors.get(id)!
+  retainedFacts -= sizes.get(id)!
+  sizes.delete(id)
   cursors.delete(id)
   return state
 }
@@ -180,5 +180,7 @@ export function compactRows(rows: string[]): string[] {
   })
   if (!common || common.length < 4) return rows
   const stripped = rows.map((r) => r.replace(` ${common}`, " ./"))
-  return [`@ ${common}`, ...stripped]
+  const header = `@ ${common}`
+  const saved = (Buffer.byteLength(common) - 2) * rows.length
+  return saved > Buffer.byteLength(header) + 1 ? [header, ...stripped] : rows
 }
