@@ -114,6 +114,37 @@ test("a question cursor requires the original question and resumes without repea
     expect((await page({ query: question, cursor })).stop).toBe("steps")
   }))
 
+for (const options of [{ intent: "understand" }, { strict: true }, { match: "exact" }] as const) {
+  test(`literal question resumes without ${JSON.stringify(options)}`, () =>
+    fixture(async (root) => {
+      const query = "Who calls target?"
+      const page = async (input: Query) =>
+        JSON.parse(await map(root, input, async () => {}, AbortSignal.timeout(10000)))
+      const first = await page({ query, ...options, steps: 2, format: "json" })
+      expect(first.cursor).toBeTruthy()
+      expect((await page({ query, cursor: first.cursor })).stop).toBe("steps")
+    }))
+}
+
+test("inferred callers exclude similarly named functions unless prefix matching is requested", () =>
+  fixture(async (root) => {
+    await writeFile(
+      join(root, "extra.ts"),
+      "export function save(){}\nfunction saveAs(){}\nfunction saveAll(){}\nfunction invoke(){ saveAs(); saveAll() }",
+    )
+    const search = async (match?: Query["match"]) =>
+      JSON.parse(
+        await map(
+          root,
+          { query: "Who calls save?", scope: "extra.ts", format: "json", match },
+          async () => {},
+          AbortSignal.timeout(10000),
+        ),
+      )
+    expect((await search()).hits).toEqual([])
+    expect((await search("prefix")).hits).toHaveLength(2)
+  }))
+
 test("a rename invalidates the previous directory snapshot", () =>
   fixture(async (root, names) => {
     const { cursor } = await readPage(root, 384)

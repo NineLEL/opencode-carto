@@ -27,7 +27,7 @@ export function interpret(input: Query): Query {
     const query = capture.replace(/^`([^`]+)`$/, "$1").replace(/\(\)$/, "")
     if (intent === "concept" && /^[\p{L}\p{N}_$ .-]+$/u.test(query)) return { ...input, query, intent }
     if (/^[\p{L}_$][\p{L}\p{M}\p{N}_$]*(?:\.[\p{L}_$][\p{L}\p{M}\p{N}_$]*)*$/u.test(query))
-      return { ...input, query, intent }
+      return { ...input, query, intent, match: input.match ?? "exact" }
   }
   return input
 }

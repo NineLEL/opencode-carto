@@ -31,6 +31,8 @@ Optional project guidance for `AGENTS.md`:
 
 To roll back, restore your original plugin configuration, pin `opencode-carto@3.2.7`, reload and start a new session. No repository cache conversion is required. Repeat the example with `{"query":"loadCartoConfig","intent":"callers","scope":"src"}`.
 
+Symbol questions use case-sensitive exact matching by default. Ask `Who calls save?` to exclude `saveAs` and `saveAll`. Supply `match: "prefix"` for a wider search. Once a page returns a cursor, repeat the original query and cursor; Carto remembers literal search settings.
+
 ## Install
 
 ```bash

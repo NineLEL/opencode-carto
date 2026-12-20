@@ -13,6 +13,7 @@ for (const [query, intent, symbol] of [
     expect(interpret({ query, scope: "src", cursor: "example" })).toEqual({
       query: symbol,
       intent,
+      ...(intent === "concept" ? {} : { match: "exact" }),
       scope: "src",
       cursor: "example",
     })

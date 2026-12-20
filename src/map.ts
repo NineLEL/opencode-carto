@@ -225,9 +225,10 @@ import { interpret } from "./questions"
 
 export async function map(root: string, input: Query, check: Authorize, signal: AbortSignal, options?: MapOptions) {
   const originalQuery = input.query
-  input = interpret(input)
   // Keep the same snapshot across asynchronous setup, even if another request consumes it.
   const resumed = peekCursor(input.cursor)
+  // A literal first page may have opted out of inference with strict, exact or an explicit intent.
+  if (!resumed || resumed.meta?.originalQuestion !== undefined) input = interpret(input)
   const requestedFormat = input.format ?? resumed?.meta?.format
   try {
     const started = performance.now()
