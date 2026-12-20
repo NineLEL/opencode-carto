@@ -7,7 +7,7 @@ const root = await mkdtemp(join(tmpdir(), "carto-accuracy-"))
 try {
   await writeFile(join(root, "api.ts"), "export function target<T>() {}")
   await writeFile(join(root, "barrel.ts"), "export { target as via } from './api'")
-  const examples = [
+  const examples: [string, string, boolean][] = [
     ["import {target} from './api'", "target()", true],
     ["import {target as t} from './api'", "t<string>()", true],
     ["import {via} from './barrel'", "via?.()", true],
@@ -18,7 +18,26 @@ try {
     ["import {target} from './api'", "const msg = 'target()'", false],
     ["function target() {}", "target()", false],
     ["import {target} from './api'", "other.target()", false],
-  ] as const
+  ]
+  // Cross lexical scopes with invocation forms. Each file has one scored line.
+  for (const [header, name] of [
+    ["import {target} from './api'", "target"],
+    ["import {target as t} from './api'", "t"],
+    ["import {via} from './barrel'", "via"],
+    ["import {via as alias} from './barrel'", "alias"],
+  ]) {
+    for (const expr of [name, `(${name})`, `${name}!`, `(${name} as Function)`, `(${name} satisfies Function)`]) {
+      for (const call of [`${expr}()`, `${expr}?.()`]) {
+        examples.push(
+          [header, `function run() { ${call} }`, true],
+          [header, `const run = () => ${call}`, true],
+          [header, `function skip(${name}: Function) { ${call} }`, false],
+          [header, `const text = '${call}'`, false],
+          [header, `// ${call}`, false],
+        )
+      }
+    }
+  }
   const expected = new Set<string>()
   for (const [i, [header, code, hit]] of examples.entries()) {
     const file = `case${i}.ts`
@@ -27,7 +46,7 @@ try {
   }
   const actual: string[] = []
   let cursor: string | undefined
-  for (let i = 0; i < 32; i++) {
+  for (let i = 0; i < examples.length * 2; i++) {
     const raw = await map(
       root,
       {
@@ -37,7 +56,7 @@ try {
         targetFile: "api.ts",
         format: "json",
         bytes: 512,
-        steps: 4,
+        steps: 32,
         cursor,
       },
       async () => {},
@@ -50,7 +69,10 @@ try {
       actual.push(`${h.file}:${h.line}`)
     }
     cursor = page.cursor
-    if (!cursor) break
+    if (!cursor) {
+      if (page.stop !== "complete") throw Error(raw)
+      break
+    }
   }
   const tp = new Set(actual.filter((x) => expected.has(x))).size
   console.log({
