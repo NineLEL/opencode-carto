@@ -282,10 +282,11 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
         if (py[2]) {
           for (const part of py[2].split(",")) {
             const asMatch = /(\w+)\s+as\s+(\w+)/.exec(part)
-            if (asMatch) aliases.push(`${asMatch[1]}=>${asMatch[2]}`)
+            if (asMatch) aliases.push(asMatch[1], asMatch[2])
+            else if (/^\w+$/.test(part.trim())) aliases.push(part.trim())
           }
         } else if (py[4]) {
-          aliases.push(`${py[3]}=>${py[4]}`)
+          aliases.push(py[3], py[4])
         }
         results.push({ specifier: spec, line: i + 1, aliases: aliases.length ? aliases : undefined })
       }
@@ -300,7 +301,7 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
 
     // JS/TS multiline import / export ... from
     if (pendingFromLine !== undefined) {
-      pendingText += " " + line
+      pendingText += " " + line.replace(/\s+\/\/.*$/, "")
       const end = /\bfrom\s+["']([^"']{1,120})["']/.exec(pendingText)
       if (end) {
         results.push({
@@ -320,7 +321,7 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
 
     if (/^(?:import|export)\s+(?:type\s+)?\{[^}]*$/.test(line)) {
       pendingFromLine = i + 1
-      pendingText = line
+      pendingText = line.replace(/\s+\/\/.*$/, "")
       pendingReexport = line.startsWith("export")
       continue
     }
@@ -344,9 +345,15 @@ export function extractImports(rawLines: string[], filePath: string): ImportInfo
 }
 
 function extractAliases(statement: string): string[] | undefined {
-  const aliases: string[] = []
-  for (const m of statement.matchAll(/\b([\w$]+)\s+as\s+([\w$]+)\b/g)) {
-    aliases.push(`${m[1]}=>${m[2]}`)
+  // Match each binding independently so exact queries work on either side of `as`.
+  const clause = /^(?:import|export)\s+(.*?)\s+from\s+["']/.exec(statement)?.[1]
+  if (!clause) return undefined
+  const names: string[] = []
+  for (const part of clause.replace(/\/\*.*?\*\//g, " ").replace(/[{}]/g, "").split(",")) {
+    const binding = /^(?:type\s+)?([a-zA-Z_$][\w$]{0,127}|\*)(?:\s+as\s+([a-zA-Z_$][\w$]{0,127}))?$/.exec(part.trim())
+    if (!binding) continue
+    if (binding[1] !== "*") names.push(binding[1])
+    if (binding[2]) names.push(binding[2])
   }
-  return aliases.length ? aliases : undefined
+  return names.length ? names : undefined
 }

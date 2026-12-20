@@ -39,6 +39,57 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+test("reverse lookups find named imports through unrelated module names and warm caches", async () => {
+  await writeFile(join(root, ".carto.json"), JSON.stringify({ cache: { enabled: true, persistent: true } }))
+  await writeFile(join(root, "src/config.ts"), "export function loadCartoConfig() {}")
+  await writeFile(join(root, "src/consumer.ts"), [
+    'import {', '  loadCartoConfig,', '} from "./config"',
+    'const config = await loadCartoConfig()', '// loadCartoConfig()', 'const s = "loadCartoConfig()"',
+  ].join("\n"))
+  const options = { query: "loadCartoConfig", scope: "src/consumer.ts", match: "exact" } as const
+  await run(options)
+  sessionFileCache.clear()
+  const imports = await run({ ...options, intent: "dependents" })
+  expect(imports).toContain("R src/consumer.ts:1 imports src/config.ts")
+  expect(imports).not.toContain("calls?")
+  for (const intent of ["dependents", "impact"] as const) {
+    const result = await run({ ...options, intent, zoom: 2 })
+    expect(result).toContain("R src/consumer.ts:1 imports src/config.ts")
+    expect(result).toContain("H src/consumer.ts:4 calls? loadCartoConfig")
+    expect(result.match(/calls\?/g)).toHaveLength(1)
+  }
+})
+
+test("exact reverse searches recognize both names of renamed bindings", async () => {
+  await writeFile(join(root, "src/barrel.ts"), 'export { loadConfig as readConfig } from "./helper"')
+  await writeFile(join(root, "src/helper.ts"), "export function loadConfig() {}")
+  await writeFile(join(root, "src/client.py"), "from helper import loadConfig as readConfig")
+  for (const query of ["loadConfig", "readConfig"]) {
+    const result = await run({ scope: "src", query, match: "exact", intent: "dependents" })
+    expect(result).toContain("R src/barrel.ts:1 re-exports src/helper.ts")
+    expect(result).toContain("src/client.py:1 imports")
+  }
+})
+
+test("call scans cross the head window without mixing cache coverage or line numbers", async () => {
+  await writeFile(join(root, ".carto.json"), JSON.stringify({ cache: { enabled: true, persistent: true } }))
+  const scope = "src/large.ts"
+  await writeFile(join(root, scope), "// 界\n".repeat(6000) + "login()\n")
+  expect(await run({ scope })).toContain("truncated >32KB")
+  for (const intent of ["dependents", "impact", "understand"] as const) {
+    const result = await run({ scope, intent, zoom: 2, checkStale: true })
+    expect(result).toContain("src/large.ts:6001 calls? login")
+    expect(result).not.toMatch(/STALE|truncated/)
+  }
+  expect(await run({ scope, zoom: 2, sample: "head" })).toContain("truncated >32KB")
+  expect(await run({ scope })).toContain("truncated >32KB")
+  await writeFile(join(root, scope), "// padding\n".repeat(14000) + "login()\n")
+  const limited = await run({ scope, intent: "dependents", zoom: 2 })
+  expect(limited).toContain("truncated >128KB")
+  expect(limited).toContain("STOP partial")
+  expect(limited).not.toContain("calls?")
+})
+
 test("parallel shard briefs partition deterministically without duplicates and preserve filters", async () => {
   await writeFile(join(root, "src/alpha.ts"), "export function loginAlpha() {}\n")
   await writeFile(join(root, "src/beta.ts"), "export function loginBeta() {}\n")

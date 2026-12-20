@@ -12,6 +12,7 @@ export interface CachedFile {
 }
 
 export interface FileStamp {
+  readLimit?: number
   relPath: string
   absPath: string
   mtimeMs: number

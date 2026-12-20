@@ -17,6 +17,8 @@ export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: nu
 }
 
 export interface CursorMeta {
+  sample?: "head" | "tail"
+  offset?: number
   scope?: string
   intent?: string
   zoom?: 0 | 1 | 2

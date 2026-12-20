@@ -211,6 +211,9 @@ function emitFooterFit(lines: string[], extra: string, maxBytes: number): boolea
   return false
 }
 
+const SAMPLE_BYTES = 32 * 1024
+const RELATION_BYTES = 128 * 1024
+
 export async function map(root: string, input: Query, authorize: Authorize, signal: AbortSignal, options?: MapOptions) {
   const base = await realpath(root)
   const config = await loadCartoConfig(base, authorize, signal)
@@ -308,10 +311,15 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
   const score = (path: string) => matchScore(path) * 4 + (focus.test(path) ? 8 : 0) +
     (isEntryPath(path) ? 4 : 0) + (/^(src|lib|packages|app|cmd)$/.test(path) || preferredDirs.has(path) ? 10 : 0) - path.split("/").length
   const scopePath = parts.join("/")
-  const reqOffset = input.offset !== undefined && Number.isInteger(input.offset) && input.offset > 0 ? input.offset : 0
-  const sampleMode = input.sample === "tail" ? "tail" : "head"
+  const offset = input.offset ?? meta?.offset ?? 0
+  const reqOffset = Number.isInteger(offset) && offset > 0 ? offset : 0
+  const sample = input.sample ?? meta?.sample
+  const sampleMode = sample === "tail" ? "tail" : "head"
+  const readLimit = !sample && !reqOffset && (zoom === 2 || isRelIntent) ? RELATION_BYTES : SAMPLE_BYTES
 
   const cursorMeta: CursorMeta = {
+    sample,
+    offset: reqOffset,
     scope: scopePath || undefined,
     intent,
     zoom,
@@ -378,9 +386,9 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
       await authorize("read", stamp.absPath)
       if (await realpath(stamp.absPath) !== stamp.absPath) return true
       const handle = await open(stamp.absPath, "r")
-      const buffer = Buffer.alloc(32768)
+      const buffer = Buffer.alloc(Math.min(stamp.size, stamp.readLimit ?? SAMPLE_BYTES))
       try {
-        const res = await handle.read(buffer, 0, 32768, 0)
+        const res = await handle.read(buffer, 0, buffer.length, 0)
         const slice = buffer.subarray(0, res.bytesRead)
         if (slice.includes(0)) return false
         return hashContent(slice.toString("utf8")) !== stamp.hash
@@ -435,6 +443,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     [...excludeList].sort(),
     reqOffset,
     sampleMode,
+    readLimit,
   ])
 
   if (cacheEnabled && !resumed && requestedShards === 1 && !input.checkStale && !input.since && stalePaths.size === 0) {
@@ -765,7 +774,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
     }
   }
 
-  const canUsePersistedMeta = usePersistent && zoom <= 1 && !showSignatures && peekLines === 0 &&
+  const canUsePersistedMeta = usePersistent && !isRelIntent && zoom <= 1 && !showSignatures && peekLines === 0 &&
     intent !== "routes" && intent !== "architecture" && intent !== "error" && !input.checkStale
 
   while (queue.length) {
@@ -816,13 +825,15 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         continue
       }
       fileCount++
-      const canCache = reqOffset === 0 && sampleMode !== "tail"
-      const statInfo = (canCache && (useFileCache || usePersistent))
+      const fromStart = reqOffset === 0 && sampleMode !== "tail"
+      const statInfo = (fromStart && (useFileCache || usePersistent))
         ? await lstat(full).catch(() => undefined)
         : undefined
       if (statInfo && statInfo.isFile() && !statInfo.isSymbolicLink()) {
         negSnapshots.set(full, { mtimeMs: statInfo.mtimeMs, size: statInfo.size })
       }
+      // Only standard windows belong in the shared file and declaration caches.
+      const canCache = fromStart && (readLimit === SAMPLE_BYTES || (statInfo && statInfo.size <= SAMPLE_BYTES))
       const persistedHit = (canUsePersistedMeta && canCache && statInfo)
         ? persistentEntries.get(item.path)
         : undefined
@@ -872,39 +883,38 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
         contentHash = cached.hash
       } else {
         const handle = await open(full, "r")
-        const buffer = Buffer.alloc(32769)
         try {
           const fstat = await handle.stat()
           fileMtimeMs = fstat.mtimeMs
           fileSize = fstat.size
           const clampedOffset = Math.min(reqOffset, Math.max(0, fileSize))
-          const readPos = sampleMode === "tail" && fileSize > 32768
-            ? fileSize - 32768
+          const readPos = sampleMode === "tail" && fileSize > readLimit
+            ? fileSize - readLimit
             : clampedOffset
-          const res = await handle.read(buffer, 0, 32769, readPos)
-          const bytesRead = res.bytesRead
-          isTruncated = fileSize > readPos + 32768 || (readPos > 0 && sampleMode !== "tail")
-          isBinary = buffer.subarray(0, Math.min(bytesRead, 32768)).includes(0)
-          content = isBinary ? "" : buffer.toString("utf8", 0, Math.min(bytesRead, 32768))
+          const buffer = Buffer.alloc(Math.min(fileSize - readPos, readLimit))
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, readPos)
+          isTruncated = fileSize > readPos + bytesRead || (readPos > 0 && sampleMode !== "tail")
+          isBinary = buffer.subarray(0, bytesRead).includes(0)
+          content = isBinary ? "" : buffer.toString("utf8", 0, bytesRead)
           contentHash = isBinary ? "" : hashContent(content)
           if (useFileCache && canCache) {
             sessionFileCache.set(full, { mtimeMs: fileMtimeMs, size: fileSize, hash: contentHash, content, truncated: isTruncated, binary: isBinary })
           }
-          if (canCache) {
+          if (fromStart) {
             negSnapshots.set(full, { mtimeMs: fileMtimeMs, size: fileSize })
           }
         } finally {
           await handle.close()
         }
       }
-      if (cacheEnabled && canCache && !isBinary) {
-        const stamp: FileStamp = { relPath: item.path, absPath: full, mtimeMs: fileMtimeMs, size: fileSize, hash: contentHash }
+      if (cacheEnabled && fromStart && !isBinary) {
+        const stamp: FileStamp = { relPath: item.path, absPath: full, mtimeMs: fileMtimeMs, size: fileSize, hash: contentHash, readLimit }
         mappedFiles.set(item.path, stamp)
         sessionStampStore.recordFile(base, stamp)
       }
       if (isTruncated) {
         partial = true
-        hits.push({ file: item.path, text: `H ${item.path}:1 truncated >32KB`, score: item.score - 20, conf: "H", line: 1 })
+        hits.push({ file: item.path, text: `H ${item.path}:1 truncated >${readLimit / 1024}KB`, score: item.score - 20, conf: "H", line: 1 })
       }
       if (isBinary) {
         if (usePersistent && canCache) {
@@ -1101,7 +1111,7 @@ export async function map(root: string, input: Query, authorize: Authorize, sign
               })
             }
           }
-          if ((zoom === 2 && !isRelIntent && !kinds.size && !exportedOnly) || intent === "impact" || intent === "error") {
+          if ((zoom === 2 && (!isRelIntent || intent === "dependents") && !kinds.size && !exportedOnly) || intent === "impact" || intent === "error") {
             for (let i = 0; i < strippedLines.length; i++) {
               if (importLines.has(i)) continue
               const decl = declLines.get(i)

@@ -32,7 +32,7 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 | `signatures` | `boolean` | `false` | Append compact symbol signatures. |
 | `cursor` | `string` | none | Resume token from `NEXT cursor=...` without duplicate rows. |
 | `offset` | `integer` (>= 0) | `0` | Byte offset for large-file navigation. |
-| `sample` | `"head" \| "tail"` | `"head"` | Read the start or end window of files > 32 KiB. |
+| `sample` | `"head" \| "tail"` | automatic | Explicit samples and positive byte offsets use 32 KiB. Otherwise zoom 2 and relationship queries read up to 128 KiB from the start; other searches read up to 32 KiB. |
 | `compact` | `boolean` | `false` | Factor out shared directory prefix (`@ dir/`). |
 | `stats` | `boolean` | `false` | Append `STATS dirs=.. files=.. hits=..`. |
 | `shards` | `integer` (1–8) | `1` | Partition candidate scope into disjoint `NEXT cursor=...` shard briefs. |
@@ -52,7 +52,7 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 | `debug` | Guards, validation, checks, and git-modified files. |
 | `test` | Test suites, specs, mocks, and fixtures. |
 | `dependencies` | Local modules and packages imported by a file/scope. |
-| `dependents` | Reverse lookup of modules importing a target file/symbol. |
+| `dependents` | Find imports and re-exports of a file or symbol. Zoom 2 also reports heuristic calls by name, which can include unrelated functions with the same name. |
 | `related` | Companion files (tests, specs, types, stories) and direct imports. |
 | `exports` | Public declarations and barrel re-exports. |
 | `impact` | Potentially affected consumers, call sites, and tests. |
@@ -66,7 +66,7 @@ Register `opencode-carto` in your OpenCode plugin configuration.
 
 - `D` — Directly observed directory, file, manifest, workspace, config, or changed file.
 - `R` — Resolved local import, re-export, or companion-file relationship (supports relative paths and `tsconfig.json` `paths` aliases).
-- `H` — Heuristic match (declaration, signature, call hint, unresolved import, framework hit, stack frame, error origin, or `truncated >32KB`).
+- `H` — Heuristic match (declaration, signature, call hint, unresolved import, framework hit, stack frame, error origin, or a truncation notice such as `truncated >128KB`).
 
 Every response ends with:
 
