@@ -25,6 +25,119 @@ const run = (input: Partial<Query>, session = "one") =>
 const data = async (input: Partial<Query>) => JSON.parse(await run({ ...input, format: "json" }))
 const cursorOf = (s: string) => /NEXT cursor=(\w+)/.exec(s)?.[1]
 
+test("specialized searches never fall through to generic index declarations, paths or calls", async () => {
+  await put(
+    "test/index.test.ts",
+    `type Editor = string\nfunction fixture() {}\nfixture()\nconst source = "app.post('/fake', fixture)"`,
+  )
+  for (const intent of [
+    "routes",
+    "config",
+    "error",
+    "dependencies",
+    "dependents",
+    "exports",
+    "related",
+    "impact",
+    "callers",
+  ] as const) {
+    for (const zoom of [0, 1, 2] as const) {
+      const page = await data({ intent, zoom, scope: "test", query: "Editor", cochange: false })
+      expect(page.hits).toEqual([])
+      expect(page.stop).toBe("no_matches")
+    }
+  }
+  for (const intent of ["routes", "architecture", "config", "error"] as const) {
+    expect(await run({ intent, scope: "test", query: "*" })).toContain("STOP no_matches")
+  }
+})
+
+test("routes match real multiline registrations and hooks across pages, excluding strings and false Next paths", async () => {
+  await put("app/homepage.tsx", "export function Home() {}")
+  await put("app/blog/page.tsx", "export default function Page() {}")
+  await put(
+    "index.ts",
+    [
+      `import { helper } from './other'`,
+      `const fixture = "app.get('/ignored')"; app.post(`,
+      `  '/real', helper); router.get('/other', helper)`,
+      `const useItems=()=>helper()`,
+      `const unrelated=1`,
+    ].join("\n"),
+  )
+  await put("server.py", `@app.get('/py')\ndef handler(): pass`)
+  for (const zoom of [0, 1, 2] as const) {
+    const labels: string[] = []
+    let cursor: string | undefined
+    for (let n = 0; n < 12; n++) {
+      const page = await data({ intent: "routes", query: "*", zoom, bytes: 320, steps: 2, cursor })
+      labels.push(...page.hits.map((h: { detail: string }) => h.detail))
+      cursor = page.cursor
+      if (!cursor) break
+    }
+    expect(labels.sort()).toEqual([
+      "endpoint /py",
+      "next route",
+      "react hook useItems",
+      "route GET /other",
+      "route POST /real",
+    ])
+  }
+  expect((await data({ intent: "routes", query: "/real", match: "exact" })).hits).toHaveLength(1)
+})
+
+test("config is metadata-only, handles explicit files and filters by query without poisoning subsequent searches", async () => {
+  await put("index.ts", "export const config=1")
+  await put("package.json", "{}")
+  await put("tsconfig.json", "{}")
+  const reads: string[] = []
+  const result = await map(
+    root,
+    { query: "package", intent: "config", zoom: 2 },
+    async (action, path) => {
+      if (action === "read") reads.push(path)
+    },
+    AbortSignal.timeout(2000),
+  )
+  expect(reads).toEqual([])
+  expect(result).toContain("package.json:1 config")
+  expect(result).not.toContain("tsconfig")
+  expect(await run({ query: "missing", intent: "config" })).toContain("no_matches")
+  expect((await data({ intent: "config", query: "*" })).hits).toHaveLength(2)
+  expect(await run({ intent: "config", query: "*", scope: "package.json" })).toContain("package.json:1 config")
+})
+
+test("error intent excludes strings, comments and imports but keeps inline throw and reject origins", async () => {
+  await put(
+    "index.ts",
+    `import './error'\nconst message='throw new Error()'\n// throw new Error()\nfunction fail(){throw new Error('test')}\nPromise.reject('failure')`,
+  )
+  const page = await data({ query: "*", intent: "error", zoom: 2 })
+  expect(page.hits.map((h: { line: number }) => h.line)).toEqual([4, 5])
+  expect(page.hits.every((h: { detail: string }) => h.detail === "error origin")).toBe(true)
+})
+
+test("all exports survive same-line declarations and default exports never bind as named functions", async () => {
+  await put("api.ts", "export function first() {} export function second() {}\nexport default function target() {}")
+  await put("client.ts", "import {target} from './api'\ntarget()")
+  const page = await data({ query: "*", intent: "exports", scope: "api.ts" })
+  expect(page.hits.map((h: { symbol: string }) => h.symbol)).toEqual(["first", "second", "target"])
+  expect(await run({ intent: "callers" })).not.toContain("R client.ts")
+})
+
+test("reverse wildcard returns actual consumers and targetFile isolates relationships", async () => {
+  await put("api.ts", "export function target() {}")
+  await put("index.ts", "import {target} from './api'\nimport './other'\nfunction main(){target()}")
+  await put("other.ts", "export function other(){}")
+  for (const intent of ["dependents", "impact"] as const) {
+    const result = await data({ intent, query: "*", targetFile: "api.ts", zoom: 2, cochange: false })
+    expect(result.hits.map((h: { kind: string }) => h.kind).sort()).toEqual(["call", "import"])
+    expect(await run({ intent, query: "missing", targetFile: "api.ts", zoom: 2, cochange: false })).toContain(
+      "no_matches",
+    )
+  }
+})
+
 test("TS binds typed arrows, generics, optional calls, templates and destructuring; skips shadowed parameters", async () => {
   await put(
     "a.ts",

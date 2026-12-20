@@ -3,6 +3,7 @@ import { execFile } from "node:child_process"
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { PERSISTENT_CACHE_VERSION, sessionFileCache, sessionNegativeLedger, sessionStampStore } from "../src/cache"
 import { map, type Query } from "../src/map"
@@ -249,12 +250,27 @@ test("LSP bridge promotes verified H hits to R and fails open on errors, timeout
   const hostContext = {
     lsp: {
       documentSymbol: async () => [{ name: "login", range: { start: { line: 0, character: 0 } } }],
-      definition: async () => [{ uri: "file:///src/login.ts", range: { start: { line: 0, character: 0 } } }],
+      definition: async () => [
+        { uri: pathToFileURL(join(root, "src/login.ts")).href, range: { start: { line: 0, character: 0 } } },
+      ],
     },
   }
   const promoted = await run({ scope: "src/index.ts", query: "login", zoom: 2 }, { hostContext })
   expect(promoted).toContain("R src/index.ts:3 calls login")
   expect(promoted).not.toContain("calls? login")
+  const unrelated = await run(
+    { scope: "src/index.ts", query: "login", zoom: 2 },
+    {
+      hostContext: {
+        lsp: {
+          definition: async () => [
+            { uri: pathToFileURL(join(root, "lib/helper.ts")).href, range: { start: { line: 0, character: 0 } } },
+          ],
+        },
+      },
+    },
+  )
+  expect(unrelated).toContain("H src/index.ts:3 calls? login")
 
   const throwing = await run(
     { scope: "src/index.ts", query: "login", zoom: 2 },

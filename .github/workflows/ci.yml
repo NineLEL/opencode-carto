@@ -20,6 +20,9 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run release:check
       - run: bun run bench
+      - run: bun run bench:accuracy
+      - if: runner.os == 'Linux'
+        run: bun run bench:scale
   package:
     runs-on: ubuntu-latest
     strategy:

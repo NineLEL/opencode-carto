@@ -9,17 +9,21 @@ import {
 } from "./scan"
 import { parseTypeScript } from "./syntax"
 import { TEST_FILE } from "./git"
+import { moduleReport, shortest } from "./modules"
 
-type SymbolInfo = {
+export type SymbolInfo = {
+  end?: number
   name: string
   line: number
   exported: boolean
   default: boolean
+  namedExport?: boolean
   referenced: boolean
   kind?: string
   aliases?: string[]
 }
 type Call = {
+  className?: string
   name: string
   line: number
   col: number
@@ -29,12 +33,13 @@ type Call = {
   reference?: boolean
 }
 export type GraphFile = {
+  defaultClass?: string
   file: string
   symbols: SymbolInfo[]
   calls: Call[]
   imports: (ImportInfo & { target?: string })[]
 }
-type Parsed = { decls: Map<number, DeclInfo>; graph: GraphFile }
+export type Parsed = { decls: [number, DeclInfo][]; graph: GraphFile }
 const index = new Map<string, Parsed>()
 const callable = /^(function|method|func|fn|def)$/
 const skip =
@@ -53,7 +58,7 @@ export function parseFile(key: string, file: string, lines: string[], content: s
     if (
       cache &&
       !parsed.incomplete &&
-      parsed.decls.size + parsed.graph.calls.length + parsed.graph.imports.length <= 2048
+      parsed.decls.length + parsed.graph.calls.length + parsed.graph.imports.length <= 2048
     ) {
       index.set(key, parsed)
       while (index.size > Math.min(256, limit)) index.delete(index.keys().next().value!)
@@ -61,7 +66,7 @@ export function parseFile(key: string, file: string, lines: string[], content: s
     return { ...parsed, reused: false }
   }
   const stripped = stripCommentsAndStrings(content, file)
-  const decls = new Map<number, DeclInfo>()
+  const decls: [number, DeclInfo][] = []
   const imports = extractImports(lines, file)
   const importLines = new Set(imports.map((imp) => imp.line - 1))
   const symbols: SymbolInfo[] = []
@@ -69,11 +74,12 @@ export function parseFile(key: string, file: string, lines: string[], content: s
   const stack: { name: string; level: number }[] = []
   const mentions = new Map<string, number>()
   const python = file.endsWith(".py")
+  const indentScope = python || /\.(?:lua|rb|exs?)$/.test(file)
   let level = 0
   let pending = ""
   let incomplete = false
   for (let i = 0; i < lines.length; i++) {
-    if (decls.size + calls.length >= 16384) {
+    if (decls.length + calls.length >= 16384) {
       incomplete = true
       break
     }
@@ -86,10 +92,10 @@ export function parseFile(key: string, file: string, lines: string[], content: s
     }
     if (!text || importLines.has(i)) continue
     const indent = masked.length - masked.trimStart().length
-    if (python || file.endsWith(".rb")) while (stack.length && indent <= stack.at(-1)!.level) stack.pop()
+    if (indentScope) while (stack.length && indent <= stack.at(-1)!.level) stack.pop()
     const next = lines.slice(i + 1, i + 4).map((s) => s.trim().slice(0, 200))
-    const decl = matchDecl(raw, raw.trim().slice(0, 512), next[0], file, next)
-    if (decl) decls.set(i, decl)
+    const decl = matchDecl(raw, raw.trim().slice(0, 4096), next[0], file, next)
+    if (decl) decls.push([i, decl])
     for (const word of text.match(/[\w$]+/g) ?? []) mentions.set(word, (mentions.get(word) ?? 0) + 1)
     const fn =
       decl &&
@@ -98,12 +104,13 @@ export function parseFile(key: string, file: string, lines: string[], content: s
     if (decl && fn) {
       symbols.push({
         name: decl.name,
+        kind: decl.kind,
         line: i + 1,
         exported: decl.exported,
         default: /^export\s+default\b/.test(text),
         referenced: decl.kind === "method",
       })
-      if (python || file.endsWith(".rb")) stack.push({ name: decl.name, level: indent })
+      if (indentScope) stack.push({ name: decl.name, level: indent })
       else pending = decl.name
     }
     const start = decl ? declarationCallStart(text, decl) : 0
@@ -116,7 +123,7 @@ export function parseFile(key: string, file: string, lines: string[], content: s
         level++
       } else if (token[0] === "}") {
         level = Math.max(0, level - 1)
-        if (!python) while (stack.length && stack.at(-1)!.level >= level) stack.pop()
+        if (!indentScope) while (stack.length && stack.at(-1)!.level >= level) stack.pop()
       } else if (token.index >= start && !skip.test(token[1])) {
         const before = text.slice(0, token.index)
         if (/\bfunction\s*\*?\s*$/.test(before)) continue
@@ -134,15 +141,37 @@ export function parseFile(key: string, file: string, lines: string[], content: s
   }
   for (const s of symbols) if ((mentions.get(s.name) ?? 0) > 1) s.referenced = true
   const result = { decls, graph: { file, symbols, calls, imports } }
-  if (cache && !incomplete && decls.size + calls.length + imports.length <= 2048) {
+  if (cache && !incomplete && decls.length + calls.length + imports.length <= 2048) {
     index.set(key, result)
     while (index.size > Math.min(256, limit)) index.delete(index.keys().next().value!)
   }
   return { ...result, reused: false, incomplete }
 }
 
-export type GraphIntent =
-  "references" | "callers" | "callees" | "trace" | "tests" | "changed-impact" | "cycles" | "unused"
+export const graphIntents = [
+  "references",
+  "callers",
+  "callees",
+  "trace",
+  "tests",
+  "changed-impact",
+  "cycles",
+  "unused",
+  "path",
+  "call-tree",
+  "module-path",
+  "modules",
+  "diagram",
+  "boundaries",
+  "health",
+  "unused-exports",
+  "definitions",
+  "usages",
+  "hierarchy",
+  "implementations",
+  "flow",
+] as const
+export type GraphIntent = (typeof graphIntents)[number]
 export type GraphHit = {
   file: string
   line: number
@@ -150,7 +179,7 @@ export type GraphHit = {
   symbol: string
   text: string
   score: number
-  conf: "H" | "R"
+  conf: "H" | "R" | "D"
   kind: string
   target?: string
   hop?: number
@@ -168,6 +197,7 @@ export function analyze(
   targetFile?: string,
   kinds = new Set<string>(),
   exportedOnly = false,
+  options: { to?: string; toFile?: string; ranges?: Map<string, [number, number][]>; signal?: AbortSignal } = {},
 ) {
   const byFile = new Map(files.map((f) => [f.file, f]))
   const nodes = new Map<string, SymbolInfo & { file: string }>()
@@ -175,6 +205,15 @@ export function analyze(
   const outgoing = new Map<string, Edge[]>()
   const incoming = new Map<string, Edge[]>()
   const hits: GraphHit[] = []
+  if (
+    intent === "modules" ||
+    intent === "diagram" ||
+    intent === "module-path" ||
+    intent === "boundaries" ||
+    intent === "health" ||
+    intent === "unused-exports"
+  )
+    return moduleReport(files, intent, matches, wildcard, depth, targetFile, options.toFile ?? options.to)
   const add = <T>(map: Map<string, T[]>, key: string, value: T) => {
     const list = map.get(key) ?? []
     list.push(value)
@@ -188,7 +227,8 @@ export function analyze(
     }
   function follow(file: string, name: string, seen = new Set<string>()): string | undefined {
     const key = id(file, name)
-    if (nodes.get(key)?.exported) return key
+    const node = nodes.get(key)
+    if (node?.namedExport ?? node?.exported) return key
     if (seen.has(key) || seen.size >= 24) return
     seen.add(key)
     const f = byFile.get(file)
@@ -199,25 +239,57 @@ export function analyze(
       const def = f.symbols.find((s) => s.default)
       if (def) return id(file, def.name)
     }
+    const resolved = new Set<string>()
     for (const imp of f.imports) {
       if (!imp.reexport || !imp.target || imp.typeOnly) continue
-      const b = imp.bindings?.find((b) => b.local === name || b.local === "*")
+      const b = imp.bindings?.find((b) => !b.typeOnly && (b.local === name || (b.local === "*" && name !== "default")))
       if (!b) continue
       const found = follow(imp.target, b.original === "*" ? name : b.original, seen)
-      if (found) return found
+      if (found && b.local !== "*") return found
+      if (found) resolved.add(found)
     }
+    return resolved.size === 1 ? [...resolved][0] : undefined
   }
   const used = new Set<string>()
   for (const f of files) {
+    options.signal?.throwIfAborted()
     const bindings = new Map<string, { target?: string; original: string }>()
     for (const imp of f.imports)
       for (const b of imp.bindings ?? []) {
-        if (!imp.reexport && !imp.typeOnly) bindings.set(b.local, { target: imp.target, original: b.original })
+        if (!imp.reexport && !imp.typeOnly && !b.typeOnly)
+          bindings.set(b.local, { target: imp.target, original: b.original })
       }
     for (const c of f.calls) {
-      const binding = bindings.get(c.receiver ?? c.name)
-      if (c.reference && intent !== "references") continue
-      if (c.receiver && !c.local && binding?.original !== "*") continue
+      const binding = bindings.get(c.className ?? c.receiver ?? c.name)
+      if (c.reference && intent !== "references" && intent !== "unused") continue
+      if (c.receiver && !c.local && !c.className && binding?.original !== "*") continue
+      if (c.className && !c.local && binding?.target) {
+        const owner = binding.original === "default" ? byFile.get(binding.target)?.defaultClass : binding.original
+        const member = owner && id(binding.target, `${owner}.${c.name}`)
+        if (!member || !nodes.has(member)) continue
+        const edge = { from: id(f.file, c.owner), to: member, file: f.file, call: c, resolved: false }
+        add(incoming, member, edge)
+        add(outgoing, edge.from, edge)
+        used.add(member)
+        if (
+          (intent === "dependents" || intent === "impact") &&
+          (!targetFile || targetFile === binding.target) &&
+          (wildcard || matches(c.name) || matches(`${owner}.${c.name}`))
+        )
+          hits.push({
+            file: f.file,
+            line: c.line,
+            col: c.col,
+            symbol: c.name,
+            kind: "call",
+            target: member,
+            conf: "H",
+            score: 42,
+            text: `H ${f.file}:${c.line} calls? ${member}`,
+          })
+        continue
+      }
+      if (c.className && !c.local) continue
       const name = binding && !c.receiver ? binding.original : c.name
       const local = id(f.file, name)
       const known = c.local
@@ -235,14 +307,20 @@ export function analyze(
           : !binding && candidates?.length === 1
             ? candidates[0]
             : id("?", name))
-      const edge = { from: id(f.file, c.owner), to, file: f.file, call: c, resolved: !!known }
+      const edge = {
+        from: id(f.file, c.owner),
+        to,
+        file: f.file,
+        call: c,
+        resolved: !!known && (isTypeScriptLike(f.file) || !!binding?.target),
+      }
       add(incoming, to, edge)
       add(outgoing, edge.from, edge)
       used.add(to)
       if (
         (intent === "dependents" || intent === "impact") &&
         (!targetFile || to.startsWith(targetFile + ":")) &&
-        (matches(nodes.get(to)?.name ?? name) || matches(c.name))
+        (wildcard || matches(nodes.get(to)?.name ?? name) || matches(c.name))
       ) {
         const test = intent === "impact" && TEST_FILE.test(f.file)
         const alias = c.name !== name ? ` as ${c.name}` : ""
@@ -263,7 +341,14 @@ export function analyze(
   if (intent === "dependents" || intent === "impact") return hits
   if (intent === "unused") {
     for (const [key, n] of nodes)
-      if (!n.exported && !n.referenced && !used.has(key) && (wildcard || matches(n.name)) && !TEST_FILE.test(n.file)) {
+      if (
+        (!targetFile || n.file === targetFile) &&
+        !n.exported &&
+        !n.referenced &&
+        !used.has(key) &&
+        (wildcard || matches(n.name)) &&
+        !TEST_FILE.test(n.file)
+      ) {
         hits.push({
           ...n,
           symbol: n.name,
@@ -279,18 +364,32 @@ export function analyze(
     const active = new Set<string>(),
       done = new Set<string>(),
       path: string[] = []
-    function visit(file: string) {
-      if (done.has(file)) return
-      active.add(file)
-      path.push(file)
-      for (const imp of byFile.get(file)?.imports ?? []) {
-        if (!imp.target || imp.typeOnly) continue
-        if (!active.has(imp.target)) visit(imp.target)
+    for (const root of byFile.keys()) {
+      if (done.has(root)) continue
+      const stack = [{ file: root, index: 0 }]
+      while (stack.length) {
+        options.signal?.throwIfAborted()
+        const frame = stack.at(-1)!
+        const file = frame.file
+        if (frame.index === 0) {
+          active.add(file)
+          path.push(file)
+        }
+        const imp = byFile.get(file)?.imports[frame.index++]
+        if (!imp) {
+          stack.pop()
+          path.pop()
+          active.delete(file)
+          done.add(file)
+          continue
+        }
+        if (!imp.target || imp.typeOnly || done.has(imp.target)) continue
+        if (!active.has(imp.target)) stack.push({ file: imp.target, index: 0 })
         else {
           const cycle = [...path.slice(path.indexOf(imp.target)), imp.target]
           const label =
             cycle.length > 8 ? [...cycle.slice(0, 3), `...(${cycle.length - 6})`, ...cycle.slice(-3)] : cycle
-          if (wildcard || cycle.some(matches))
+          if ((!targetFile || cycle.includes(targetFile)) && (wildcard || cycle.some(matches)))
             hits.push({
               file,
               line: imp.line,
@@ -303,28 +402,51 @@ export function analyze(
             })
         }
       }
-      path.pop()
-      active.delete(file)
-      done.add(file)
     }
-    for (const file of byFile.keys()) visit(file)
     return hits
   }
-  const forward = intent === "callees"
+  const forward = intent === "callees" || intent === "call-tree" || intent === "path"
   const links = forward ? outgoing : incoming
   const seen = new Set<string>()
   let frontier = [...links.keys()].filter((k) => {
     const node = nodes.get(k)
     if (targetFile && !k.startsWith(targetFile + ":")) return false
     if ((exportedOnly && !node?.exported) || (kinds.size && !kinds.has(node?.kind ?? "function"))) return false
-    if (intent === "changed-impact")
-      return !!node && changed.has(node.file) && (wildcard || matches(node.file) || matches(node.name))
+    if (intent === "changed-impact") {
+      if (!node || !changed.has(node.file)) return false
+      const ranges = options.ranges?.get(node.file)
+      if (ranges && node.end && !ranges.some(([a, b]) => a <= node.end! && b >= node.line)) return false
+      return wildcard || matches(node.file) || matches(node.name)
+    }
     const name = k.slice(k.lastIndexOf(":") + 1)
     return wildcard || matches(name) || matches(name.split(".").at(-1)!)
   })
+  if (intent === "path") {
+    const route = shortest(
+      frontier,
+      (key) => (outgoing.get(key) ?? []).filter((e) => e.resolved),
+      (e) => e.to,
+      (key) =>
+        (!options.toFile || key.startsWith(options.toFile + ":")) &&
+        (nodes.get(key)?.name === options.to || nodes.get(key)?.name.split(".").at(-1) === options.to),
+      depth,
+    )
+    return route.map((edge, i): GraphHit => ({
+      file: edge.file,
+      line: edge.call.line,
+      col: edge.call.col,
+      symbol: edge.call.owner,
+      target: edge.to,
+      hop: i + 1,
+      conf: "R",
+      kind: "calls",
+      score: 100 - i,
+      text: `R ${edge.file}:${edge.call.line} hop=${i + 1} ${edge.call.owner} calls ${edge.to}`,
+    }))
+  }
   if (intent === "changed-impact")
     for (const f of files) {
-      if (changed.has(f.file) && (wildcard || matches(f.file)))
+      if ((!targetFile || targetFile === f.file) && changed.has(f.file) && (wildcard || matches(f.file)))
         hits.push({
           file: f.file,
           line: 1,
@@ -335,7 +457,12 @@ export function analyze(
           text: `R ${f.file}:1 changed`,
         })
       for (const imp of f.imports)
-        if (imp.target && changed.has(imp.target) && (wildcard || matches(imp.target))) {
+        if (
+          imp.target &&
+          (!targetFile || targetFile === imp.target) &&
+          changed.has(imp.target) &&
+          (wildcard || matches(imp.target))
+        ) {
           hits.push({
             file: f.file,
             line: imp.line,

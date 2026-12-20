@@ -13,7 +13,7 @@ export interface DeclInfo {
 
 export interface ImportInfo {
   typeOnly?: boolean
-  bindings?: { original: string; local: string }[]
+  bindings?: { original: string; local: string; typeOnly?: boolean }[]
   specifier: string
   line: number
   reexport?: boolean
@@ -22,7 +22,7 @@ export interface ImportInfo {
 
 const CONTROL =
   /^(?:if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield)$/
-const HASH_COMMENT_LANGS = /\.(?:py|rb|sh|toml|yml|yaml|r)$/i
+const HASH_COMMENT_LANGS = /\.(?:py|rb|exs?|sh|toml|yml|yaml|r)$/i
 const SLASH_COMMENT_LANGS = /\.(?:[cm]?[jt]sx?|go|rs|java|kt|php|c|cpp|h|hpp|cs|swift)$/i
 
 export function tokenize(text: string): string[] {
@@ -72,6 +72,37 @@ export function scoreTerm(term: string, text: string, mode: MatchMode): number {
   return 0
 }
 
+const concepts = [
+  "auth authentication authenticate login signin session",
+  "throttle limit limiter ratelimit quota",
+  "cache memoize memoization reuse",
+  "database storage repository persist db",
+  "error fail failure exception throw",
+  "config settings configuration options",
+  "request fetch http client",
+  "emit event publish notify",
+  "validate validation verify guard check",
+  "parse parser scan extract",
+  "resolve resolution lookup find search",
+].map((s) => s.split(" "))
+
+export function conceptScore(terms: string[], name: string, lines: string[], line: number) {
+  const tokens = new Set(tokenize(name))
+  const docs: string[] = []
+  for (let i = line - 1; i >= Math.max(0, line - 6); i--) {
+    const comment = lines[i].trim().slice(0, 256)
+    if (!/^(?:\/\/|\/\*|\*|#|--)/.test(comment)) break
+    docs.push(comment)
+  }
+  const words = new Set(tokenize(docs.join(" ")))
+  let score = 0
+  for (const term of terms) {
+    if (words.has(term)) score++
+    if (concepts.some((group) => group.includes(term) && group.some((token) => tokens.has(token)))) score += 2
+  }
+  return score
+}
+
 export function stripCommentsAndStrings(source: string, filePath: string): string[] {
   const useHash = HASH_COMMENT_LANGS.test(filePath)
   const useSlash = SLASH_COMMENT_LANGS.test(filePath) || !useHash
@@ -118,7 +149,7 @@ export function stripCommentsAndStrings(source: string, filePath: string): strin
       continue
     }
     if (quote) {
-      if (ch === "\\" && i + 1 < source.length) {
+      if (ch === "\\" && i + 1 < source.length && next !== "\n") {
         cur += "  "
         i += 2
         continue
@@ -128,7 +159,7 @@ export function stripCommentsAndStrings(source: string, filePath: string): strin
       i++
       continue
     }
-    if (useSlash && ch === "/" && next === "/") {
+    if ((useSlash && ch === "/" && next === "/") || (filePath.endsWith(".lua") && ch === "-" && next === "-")) {
       while (i < source.length && source[i] !== "\n") {
         cur += " "
         i++
@@ -187,6 +218,22 @@ export function matchDecl(
   const isPy = filePath.endsWith(".py")
   const isRs = filePath.endsWith(".rs")
   const exportedPrefix = /^\s*(?:export\b|pub(?:\([^)]*\))?\s+|public\s+)/.test(raw)
+  const extra = filePath.endsWith(".lua")
+    ? /^(local\s+)?function\s+([\w.:]+)/.exec(line)
+    : filePath.endsWith(".ex") || filePath.endsWith(".exs")
+      ? /^def(p?)\s+([\w!?]+)/.exec(line)
+      : filePath.endsWith(".scala")
+        ? /^(private\s+)?def\s+(\w+)/.exec(line)
+        : filePath.endsWith(".dart")
+          ? /^(?:[\w<>?]+\s+)?(_?)([a-zA-Z]\w*)\s*\([^;]*\)\s*(?:async\s*)?(?:\{|=>)/.exec(line)
+          : undefined
+  if (extra && !CONTROL.test(extra[2]))
+    return {
+      kind: "function",
+      name: filePath.endsWith(".dart") ? extra[1] + extra[2] : extra[2],
+      exported: !extra[1],
+      signature: compactSignature(line, nextLine, nextLines),
+    }
   if (/\.(?:java|cs|c|cc|cpp|cxx|h|hpp|kts?)$/i.test(filePath)) {
     const fn =
       /^(?:(?:public|private|internal|protected|static|async|final|override|abstract|inline|virtual|suspend|extern)\s+)*(?:fun|[\w.:<>?[\]*&]+)\s+([\p{L}_][\p{L}\p{N}_]*)\s*\([^;]*\)\s*(?:const\s*)?(?::[^={}]+)?(?:\{|=>|=|$)/u.exec(

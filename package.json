@@ -1,6 +1,6 @@
 {
   "name": "opencode-carto",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/NineLEL/opencode-carto.git"
@@ -22,10 +22,12 @@
   },
   "scripts": {
     "bench": "bun bench/map.bench.ts",
+    "bench:scale": "bun bench/scale.ts",
+    "bench:accuracy": "bun bench/accuracy.ts",
     "build": "bun -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build ./src/index.ts --target=node --minify-whitespace --external @opencode/plugin --external typescript --outdir ./dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings src test bench",
-    "format:check": "prettier --check src test bench/*.ts",
+    "format:check": "prettier --check src test bench/*.ts bench/*.mjs",
     "release:check": "bun run lint && bun run format:check && bun run typecheck && bun run build && bun test"
   },
   "dependencies": {

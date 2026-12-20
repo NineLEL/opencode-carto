@@ -1,5 +1,69 @@
 import { execFile } from "node:child_process"
 import { normalizePosix } from "./glob"
+import { promisify } from "node:util"
+
+const git = promisify(execFile)
+export async function symbolHistory(root: string, file: string, symbol: string, signal: AbortSignal) {
+  // Fixed-string Git pickaxe; output is confined to commit IDs and dates.
+  const { stdout } = await git(
+    "git",
+    [
+      "--literal-pathspecs",
+      "log",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-renames",
+      "--format=%h %cs",
+      "-n",
+      "32",
+      "-S",
+      symbol,
+      "--",
+      file,
+    ],
+    { cwd: root, signal, windowsHide: true, timeout: 5000, maxBuffer: 16384 },
+  )
+  return stdout.split(/\r?\n/).filter((line) => /^[0-9a-f]{4,64} \d{4}-\d{2}-\d{2}$/.test(line))
+}
+export async function changedRanges(root: string, files: string[], signal: AbortSignal, unavailable: () => void) {
+  const ranges = new Map<string, [number, number][]>()
+  if (files.length > 128) {
+    unavailable()
+    return ranges
+  }
+  for (const file of files) {
+    signal.throwIfAborted()
+    try {
+      const { stdout } = await git(
+        "git",
+        [
+          "--literal-pathspecs",
+          "diff",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-color",
+          "--unified=0",
+          "HEAD",
+          "--",
+          file,
+        ],
+        { cwd: root, signal, timeout: 3000, maxBuffer: 1048576, windowsHide: true },
+      )
+      const changes: [number, number][] = []
+      for (const match of stdout.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+        const start = Number(match[1]),
+          count = Number(match[2] ?? 1)
+        changes.push([start, start + Math.max(1, count) - 1])
+      }
+      if (changes.length) ranges.set(file, changes)
+    } catch {
+      signal.throwIfAborted()
+      unavailable()
+      break
+    }
+  }
+  return ranges
+}
 
 export interface StackFrame {
   file: string

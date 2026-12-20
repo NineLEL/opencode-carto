@@ -22,12 +22,20 @@ The [benchmark](bench/map.bench.ts) calls `map()` directly with the `full` prese
 
 Run `bun run bench` to print the measurements or `bun run bench --plot` to regenerate the SVG.
 
+`bun run bench:accuracy` checks ten labeled examples of direct TypeScript calls, aliases and lookalikes. `bun run bench:scale` creates and removes 10,000 small Python files, traverses them through cursors, and separately checks a path in a synthetic 100,000-module graph. The script reports process RSS at each measurement, not peak memory.
+
 ## Tool: `carto`
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `query` | `string` (1–200 chars) | *required* | Concise keywords, identifiers, or stack trace fragment. |
 | `targetFile` | `string` | none | Graph definition file used to disambiguate same-named symbols while callers remain in the traversal scope. |
+| `to` | `string` | none | Exact destination symbol for `path`, or file for `module-path`. |
+| `toFile` | `string` | none | Limit the destination of `path` to one file or specify a `module-path` destination. |
+| `expression` | `string` | none | For `flow`, choose a local identifier or parameter inside the function named by `query`. |
+| `changedOnly` | `boolean` | `false` | Restrict `changed-impact` function roots by Git diff hunks. File and importer context remains visible. |
+| `strict` | `boolean` | `false` | Require all effective query terms in a matched field. |
+| `explain` | `boolean` | `false` | Include ranking scores, coverage counts, and, for JSON, timing and permission checks when space allows. |
 | `scope` | `string` | repo root | Relative directory or single file (`/` or `\` normalized; traversal blocked). |
 | `intent` | see below | `"understand"` | Biases ranking and extraction toward the task goal. |
 | `depth` | `integer` (1–8) | `3` | Maximum call hops. `callers` and `callees` default to one hop. |
@@ -60,9 +68,20 @@ Run `bun run bench` to print the measurements or `bun run bench --plot` to regen
 | Intent | Purpose |
 | --- | --- |
 | `understand` | Entry points, structure, and key symbols. |
+| `concept` | Rank declarations using identifiers, nearby documentation and a small built-in synonym list. No embeddings or network calls. |
+| `definitions` / `usages` | JS/TS compiler declarations and references, including imports, types, reads, writes, constructors and calls. |
+| `hierarchy` / `implementations` | JS/TS explicit inheritance and interface relationships in both directions or toward descendants. |
+| `flow` | Heuristic JS/TS value propagation through direct assignment, return and argument-to-parameter relationships. |
+| `path` / `call-tree` | A shortest resolved call chain to `to`, or downstream edges grouped by hop. |
+| `module-path` | Shortest import chain between exact repository-relative filenames. |
+| `modules` / `diagram` | Resolved local import edges. `diagram` JSON details are Graphviz DOT statements; wrap them in `digraph { ... }`. |
+| `boundaries` | Imports between top-level directories or first-level children of `src`, `lib`, `packages`, and `apps`. |
+| `health` | Per-file import, consumer, unresolved specifier, callable, and call counts. |
+| `unused-exports` | Exported function candidates with no observed import in scope. Public APIs and dynamic references need review. |
+| `history` | Use a single file as `scope`. List up to 32 Git commits where the literal query's occurrence count changed. |
 | `extend` | Plugin, factory, interface, and adapter registration points. |
 | `debug` | Guards, validation, checks, and git-modified files. |
-| `test` | Test suites, specs, mocks, and fixtures. |
+| `test` | Prioritize test suites, specs, mocks and fixtures while retaining matching source context. Use `tests` for test callers. |
 | `dependencies` | Local modules and packages imported by a file/scope. |
 | `dependents` | Find imports and re-exports of a file or symbol. Zoom 2 also reports heuristic calls by name, which can include unrelated functions with the same name. |
 | `related` | Companion files (tests, specs, types, stories) and direct imports. |
@@ -70,9 +89,9 @@ Run `bun run bench` to print the measurements or `bun run bench --plot` to regen
 | `impact` | Potentially affected consumers, call sites, and tests. |
 | `error` | Error/exception origins and parsed stack trace frames. |
 | `changes` | Currently modified/staged working-tree files (graceful git fallback). |
-| `architecture` | Workspaces, manifests, entry points, OpenCode/NestJS hooks. |
-| `routes` | Express/Fastify/Hono, Next.js, FastAPI/Flask, Django routes and React hooks. |
-| `config` | Project config, env, build, and workspace files. |
+| `architecture` | Workspaces, manifests, entry points and OpenCode/NestJS hooks. Zoom 0 returns the broader file layout. |
+| `routes` | Static Express/Fastify/Hono-style registrations, Next.js App Router files, FastAPI/Flask and Django routes, and React hook candidates. |
+| `config` | Match recognized project config, env, build and workspace filenames without opening their contents. Ignore rules and Carto settings still apply. |
 | `callers` / `callees` | Incoming / outgoing calls with enclosing function names and call-site coordinates. |
 | `references` | Callback, value, and non-call symbol references. |
 | `trace` | Follow incoming calls breadth-first. Hop 1 calls the query symbol; hop 2 calls a hop-1 function. |
@@ -83,9 +102,21 @@ Run `bun run bench` to print the measurements or `bun run bench --plot` to regen
 
 ### Graph queries
 
+Use `query: "*"` to enumerate a specialized intent, for example `{"intent":"routes","query":"*","scope":"src"}`. `routes`, `config`, and `error` omit generic declarations, imports and entry-point suggestions at all zoom levels. `no_matches` means Carto found no supported matches in the scanned scope. Dynamic routes and custom framework wrappers can require source review.
+
 Use `{"query":"validate","targetFile":"src/auth.ts","intent":"callers","match":"exact"}` to keep callers across the project while selecting one definition file. `references` includes calls and selected JS/TS value uses such as callbacks. Use `*` with `exports` to list public declarations. Exact identifier matching is case sensitive.
 
-`complete` means the selected traversal and page finished. Static analysis can still miss indirect calls, runtime dispatch, unsupported files and generated code. Directory enumeration stops at 32,768 entries, the queue at 65,536, and a cursor can retain up to 100,000 counted facts. Narrow scope for capacity errors. Read `coverage` in JSON with `stats:true` when space permits. A clipped shard brief has a separate continuation cursor for more shard IDs. Restart the query on `stale_cursor`, `invalid_cursor` or `invalid_stamp`. Use `checkStale` for same-size, same-timestamp changes inside scanned windows.
+`complete` means the selected traversal and page finished. Static analysis can miss indirect calls, runtime dispatch, unsupported files and generated code. Directories resume in batches of 2,048 entries. Limits are 400,000 queued candidates, 500,000 counted cursor facts and 16 MiB of JS/TS windows per semantic query. Capacity errors return `partial` and a narrowing hint. Read `coverage` in JSON with `stats:true` when space permits. Unresolved imports include external packages. A clipped shard brief has a separate continuation cursor for more shard IDs. Restart on `stale_cursor`, `invalid_cursor` or `invalid_stamp`. Use `checkStale` for same-size, same-timestamp edits inside scanned windows.
+
+```json
+{"intent":"path","query":"execute","to":"loadCartoConfig","scope":"src","depth":5}
+```
+
+```json
+{"intent":"flow","query":"main","expression":"input","depth":5,"format":"json","explain":true,"preset":"full"}
+```
+
+Compiler queries build a program from the authorized JS/TS files in scope without loading ambient libraries or external packages. Flow results are path-insensitive and can combine independent calls. `changedOnly` compares tracked files against HEAD and uses file-level fallback for untracked files, unavailable diffs, and declarations without end positions. It checks up to 128 changed files. Component script blocks in Vue and Svelte use TypeScript syntax scanning for ordinary navigation. Dart, Scala, Elixir, and Lua support is limited to lightweight patterns.
 
 ```json
 {"query":"loadCartoConfig","scope":"src","intent":"trace","depth":3,"match":"exact","format":"json","bytes":1024}
@@ -106,7 +137,7 @@ The session index reuses declarations, calls and imports by canonical path and c
 Text responses include:
 
 ```text
-STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stale_cursor|invalid_stamp> [<used>/<steps>][ clipped]
+STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stale_cursor|invalid_stamp|missing_destination|file_required> [<used>/<steps>][ clipped]
 ```
 
 Optional footers (included only when within `bytes`):
@@ -143,13 +174,14 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 - The plugin requests `glob` for traversal and metadata and `read` for source contents. Git status/history run locally in the project; optional LSP probes depend on host capabilities.
 - Path traversal and symlink protection via `lstat` + `realpath` (including optional `.carto-cache.json`).
 - UTF-8 response budgets and traversal steps are bounded separately. Cancellation is cooperative; synchronous parsing can delay it.
-- OpenCode calls use in-memory caches. Repository configuration cannot enable disk writes in the hosted tool. The internal standalone benchmark/test API retains opt-in metadata persistence.
+- OpenCode calls use memory by default. To reuse graph facts between sessions, set `CARTO_PERSIST_INDEX=1` in the OpenCode server environment. This stores identifiers, file paths, import specifiers, call coordinates and hashes in plugin storage outside the repository. Treat this metadata as private. The index has at most 512 slots of 64 KiB each. Source reads still require permission, content is checked before reuse, and import targets are resolved anew. Disable reuse with `cache.enabled: false`; disabling does not erase previously stored slots. Repository configuration alone cannot enable hosted persistence. The internal standalone test API retains separate opt-in metadata persistence.
 - Graceful fail-open fallbacks when LSP capabilities or `git` history are unavailable.
 
 ## Compatibility
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
+| `3.2.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.1.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 | `2.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
@@ -173,6 +205,10 @@ See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
 ```bash
 bun run release:check   # typecheck + build + bun test
 bun run bench
+bun run bench:accuracy
+bun run bench:scale
+bun bench/host.ts       # after build, requires the OpenCode CLI
+node bench/smoke.mjs    # packs, installs and runs queries in a temporary directory
 ```
 
 ## License

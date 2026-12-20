@@ -7,7 +7,7 @@ export interface TsPaths {
   paths: { pattern: string; targets: string[] }[]
 }
 
-const PROBE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+const PROBE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"]
 const INDEX_FILES = ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mts", "/index.mjs"]
 
 type Authorize = (action: "glob" | "read", path: string) => Promise<void>
@@ -125,7 +125,7 @@ export async function resolveModule(
       if (hit) return hit
     }
     for (const idx of INDEX_FILES) {
-      const hit = await probeFile(base, abs + idx, allow)
+      const hit = await probeFile(base, join(abs, idx), allow)
       if (hit) return hit
     }
   }

@@ -36,16 +36,17 @@ const callable = (n: ts.Node) => ts.isArrowFunction(n) || ts.isFunctionExpressio
 
 export function parseTypeScript(file: string, text: string) {
   const { source, checker, incomplete } = bind(file, text)
-  const decls = new Map<number, DeclInfo>()
+  const decls: [number, DeclInfo][] = []
   const graph: GraphFile = { file, symbols: [], calls: [], imports: [] }
   const pos = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source))
   const definitions = new Map<ts.Node, GraphFile["symbols"][number]>()
   const names = new Set<string>()
   const aliases = new Map<string, string[]>()
+  const topLevel = new Set<DeclInfo>()
   const pending: { token: ts.Identifier; owner: string; receiver?: string; reference: boolean }[] = []
   let limited = false
   function visit(node: ts.Node, owner = "<module>") {
-    if (pending.length + decls.size + graph.imports.length >= 16384) {
+    if (pending.length + decls.length + graph.imports.length >= 16384) {
       limited = true
       return
     }
@@ -54,7 +55,9 @@ export function parseTypeScript(file: string, text: string) {
       const exported = has(statement, ts.SyntaxKind.ExportKeyword) || has(statement, ts.SyntaxKind.PublicKeyword)
       const start = statement.getStart(source)
       const signature = compactSignature(text.slice(start, Math.min(statement.end, start + 512)))
-      if (!decls.has(line)) decls.set(line, { name, kind, exported, signature })
+      const decl = { name, kind, exported, signature }
+      decls.push([line, decl])
+      if (ts.isSourceFile(statement.parent)) topLevel.add(decl)
       if (!fn) return
       const parent = node.parent
       const prefix = ts.isClassLike(parent)
@@ -69,8 +72,10 @@ export function parseTypeScript(file: string, text: string) {
         name: owner,
         kind,
         line: line + 1,
+        end: source.getLineAndCharacterOfPosition(node.end).line + 1,
         exported,
         default: has(statement, ts.SyntaxKind.DefaultKeyword),
+        namedExport: exported && !has(statement, ts.SyntaxKind.DefaultKeyword),
         referenced: false,
       }
       graph.symbols.push(symbol)
@@ -84,12 +89,12 @@ export function parseTypeScript(file: string, text: string) {
         bindings.push({ original: "default", local: node.importClause.name.text })
       if (clause && (ts.isNamedImports(clause) || ts.isNamedExports(clause))) {
         for (const e of clause.elements)
-          bindings.push({ original: (e.propertyName ?? e.name).text, local: e.name.text })
+          bindings.push({ original: (e.propertyName ?? e.name).text, local: e.name.text, typeOnly: e.isTypeOnly })
       } else if (clause || reexport) bindings.push({ original: "*", local: clause?.name.text ?? "*" })
       if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
         const typeOnly =
           (reexport ? node.isTypeOnly : node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword) ||
-          !!(clause && "elements" in clause && clause.elements.length && clause.elements.every((e) => e.isTypeOnly))
+          !!(bindings.length && bindings.every((b) => b.typeOnly))
         graph.imports.push({
           specifier: node.moduleSpecifier.text,
           line: pos(node).line + 1,
@@ -98,10 +103,14 @@ export function parseTypeScript(file: string, text: string) {
           typeOnly,
           aliases: bindings.flatMap((b) => [b.original, b.local]),
         })
-      } else for (const b of bindings) aliases.set(b.original, [...(aliases.get(b.original) ?? []), b.local])
+      } else
+        for (const b of bindings)
+          if (!b.typeOnly && !(reexport && node.isTypeOnly))
+            aliases.set(b.original, [...(aliases.get(b.original) ?? []), b.local])
       return
     }
-    if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) aliases.set(node.expression.text, ["default"])
+    if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression))
+      aliases.set(node.expression.text, [...(aliases.get(node.expression.text) ?? []), "default"])
     if (ts.isFunctionDeclaration(node) && node.body) declare(node.name?.text ?? "default", "function", true)
     else if (ts.isMethodDeclaration(node) && node.body) declare(node.name.getText(source), "method", true)
     else if (
@@ -113,8 +122,10 @@ export function parseTypeScript(file: string, text: string) {
         node.parent.flags & ts.NodeFlags.Const ? "const" : node.parent.flags & ts.NodeFlags.Let ? "let" : "var"
       const fn = !!node.initializer && callable(node.initializer)
       declare(node.name.text, fn ? "function" : kind, fn, node.parent.parent)
-    } else if (ts.isClassDeclaration(node) && node.name) declare(node.name.text, "class")
-    else if (ts.isInterfaceDeclaration(node)) declare(node.name.text, "interface")
+    } else if (ts.isClassDeclaration(node) && node.name) {
+      declare(node.name.text, "class")
+      if (has(node, ts.SyntaxKind.DefaultKeyword)) graph.defaultClass = node.name.text
+    } else if (ts.isInterfaceDeclaration(node)) declare(node.name.text, "interface")
     else if (ts.isTypeAliasDeclaration(node)) declare(node.name.text, "type")
     else if (ts.isEnumDeclaration(node)) declare(node.name.text, "enum")
     else if (ts.isModuleDeclaration(node)) declare(node.name.text, "namespace")
@@ -166,10 +177,9 @@ export function parseTypeScript(file: string, text: string) {
     if (s.aliases) {
       s.exported = true
       s.default ||= s.aliases.includes("default")
-      const decl = decls.get(s.line - 1)
-      if (decl) decl.exported = true
     }
   }
+  for (const decl of topLevel) if (aliases.has(decl.name)) decl.exported = true
   for (const { token, owner, receiver, reference } of pending) {
     const decl = checker.getSymbolAtLocation(token)?.valueDeclaration
     const local = decl && definitions.get(decl)
@@ -184,9 +194,22 @@ export function parseTypeScript(file: string, text: string) {
       !graph.imports.some((i) => i.bindings?.some((b) => b.local === token.text) && i.line === pos(decl).line + 1)
     )
       continue
+    let className: string | undefined
     if (receiver && !local && ts.isPropertyAccessExpression(token.parent)) {
-      const base = checker.getSymbolAtLocation(token.parent.expression)?.valueDeclaration
-      if (base && ts.isParameter(base)) continue
+      const obj = token.parent.expression
+      const base = checker.getSymbolAtLocation(obj)?.valueDeclaration
+      const initializer = base && ts.isVariableDeclaration(base) ? base.initializer : obj
+      if (initializer && ts.isNewExpression(initializer) && ts.isIdentifier(initializer.expression))
+        className = initializer.expression.text
+      else if (
+        base &&
+        (ts.isParameter(base) || ts.isVariableDeclaration(base)) &&
+        base.type &&
+        ts.isTypeReferenceNode(base.type) &&
+        ts.isIdentifier(base.type.typeName)
+      )
+        className = base.type.typeName.text
+      if (base && ts.isParameter(base) && !className) continue
     }
     const { line, character } = pos(token)
     graph.calls.push({
@@ -195,6 +218,7 @@ export function parseTypeScript(file: string, text: string) {
       col: character + 1,
       owner,
       receiver,
+      className,
       local: local?.name,
       reference,
     })

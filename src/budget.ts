@@ -20,6 +20,14 @@ export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: nu
 }
 
 export interface CursorMeta {
+  checkStale?: boolean
+  shard?: boolean
+  to?: string
+  toFile?: string
+  expression?: string
+  explain?: boolean
+  changedOnly?: boolean
+  strict?: boolean
   session?: string
   targetFile?: string
   preset?: BudgetPreset
@@ -51,6 +59,10 @@ export interface CursorMeta {
 }
 
 export interface CursorState {
+  diagnostics?: Record<string, number>
+  gitState?: string
+  unresolved?: number
+  windows?: Map<string, string>
   stamps?: Map<string, FileStamp>
   snapshots?: Map<string, PathSnapshot>
   briefs?: string[]
@@ -60,7 +72,7 @@ export interface CursorState {
   partial?: boolean
   graph?: GraphFile[]
   id: string
-  queue: { path: string; directory: boolean; score: number }[]
+  queue: { path: string; directory: boolean; score: number; offset?: number }[]
   deferred: {
     file: string
     text: string
@@ -72,6 +84,7 @@ export interface CursorState {
     dir?: boolean
     kind?: string
     target?: string
+    hop?: number
   }[]
   emitted: Set<string>
   visited: Set<string>
@@ -83,7 +96,8 @@ export interface CursorState {
 }
 
 const MAX_CURSORS = 64
-const MAX_FACTS = 100_000
+const MAX_FACTS = 500_000
+export class CapacityError extends Error {}
 const cursors = new Map<string, CursorState>()
 
 export function cursorSize(c: CursorState) {
@@ -95,6 +109,7 @@ export function cursorSize(c: CursorState) {
     (c.stamps?.size ?? 0) +
     (c.snapshots?.size ?? 0) +
     (c.ignoreRules?.length ?? 0) +
+    (c.windows ? [...c.windows.values()].reduce((sum, text) => sum + Math.ceil(text.length / 128), 0) : 0) +
     (c.graph?.reduce((n, f) => n + f.calls.length + f.imports.length + f.symbols.length, 0) ?? 0)
   )
 }
@@ -104,7 +119,8 @@ export function makeCursorId(): string {
 }
 
 export function saveCursor(state: CursorState): string {
-  if (cursorSize(state) > MAX_FACTS) throw new RangeError("Carto cursor capacity exceeded; narrow scope or use shards")
+  if (cursorSize(state) > MAX_FACTS)
+    throw new CapacityError("Carto cursor capacity exceeded; narrow scope or use shards")
   if (cursors.has(state.id)) cursors.delete(state.id)
   cursors.set(state.id, state)
   let facts = 0

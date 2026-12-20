@@ -1,6 +1,8 @@
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 export interface LspQuery {
+  expectedPath?: string
   file: string
   absPath: string
   line: number
@@ -76,18 +78,21 @@ function hasSymbolMatch(result: unknown, symbol: string | undefined, line: numbe
   return false
 }
 
-function hasLocationResult(result: unknown): boolean {
+function hasLocationResult(result: unknown, expectedPath: string): boolean {
   if (!result) return false
-  if (Array.isArray(result)) return result.length === 1 && hasLocationResult(result[0])
+  if (Array.isArray(result)) return result.length === 1 && hasLocationResult(result[0], expectedPath)
   if (typeof result === "object") {
     const rec = result as Record<string, unknown>
     const start = (rec.range as { start?: { line: number; character: number } })?.start
     return (
       typeof rec.uri === "string" &&
       rec.uri.startsWith("file:") &&
+      fileURLToPath(rec.uri) === expectedPath &&
       !!start &&
       Number.isInteger(start.line) &&
-      Number.isInteger(start.character)
+      start.line >= 0 &&
+      Number.isInteger(start.character) &&
+      start.character >= 0
     )
   }
   return false
@@ -145,9 +150,10 @@ export function probeLspBridge(hostContext: unknown, authorize?: Authorize): Lsp
           return false
         }
         const defFn = provider.definition ?? provider.goToDefinition
-        if (typeof defFn === "function") {
+        if (typeof defFn === "function" && query.expectedPath && query.kind === "call" && query.character) {
+          if (authorize) await authorize("read", query.expectedPath)
           const out = await withTimeout(Promise.resolve(defFn.call(provider, position)), 150, signal)
-          if (hasLocationResult(out)) return true
+          if (hasLocationResult(out, query.expectedPath)) return true
         }
         return false
       } catch {
@@ -159,6 +165,7 @@ export function probeLspBridge(hostContext: unknown, authorize?: Authorize): Lsp
 
 export async function promoteHitsWithLsp<
   T extends {
+    expectedFile?: string
     file: string
     text: string
     score: number
@@ -195,6 +202,7 @@ export async function promoteHitsWithLsp<
           {
             file: hit.file,
             absPath: join(base, hit.file),
+            expectedPath: hit.expectedFile ? join(base, hit.expectedFile) : undefined,
             line: hit.line!,
             character: hit.col,
             symbol: hit.symbol,

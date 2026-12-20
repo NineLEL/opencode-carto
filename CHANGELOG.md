@@ -4,6 +4,20 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-20
+
+### Added
+
+- JS/TS definitions, classified usages, hierarchy, implementations and heuristic value flow over authorized source windows.
+- Shortest call and module paths, downstream call trees, module diagrams, boundary and health reports, unused-export candidates, concept search and file history.
+- Git hunk filtering, strict term matching, ranking scores, coverage diagnostics and opt-in incremental graph facts in OpenCode plugin storage.
+- Labeled accuracy checks, filesystem and synthetic graph scale checks, isolated host validation and installed-package query tests.
+
+### Fixed
+
+- Removed unrelated declarations from specialized results. Added syntax-aware route and error detection, metadata-only configuration discovery and same-line exports.
+- Fixed Windows directory imports, ambiguous star exports, target filtering, LSP destination checks, cursor invalidation and wide-directory pagination. Oversized responses signal partial coverage.
+
 ## [3.1.0] - 2026-12-20
 
 ### Fixed

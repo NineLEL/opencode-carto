@@ -3,6 +3,7 @@ import { lstat, open, realpath, rename, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
 export interface CachedFile {
+  ctimeMs?: number
   mtimeMs: number
   size: number
   hash: string
@@ -21,6 +22,8 @@ export interface FileStamp {
 }
 
 export interface StampSnapshot {
+  scope?: string
+  complete?: boolean
   id: string
   base: string
   files: Map<string, FileStamp>
@@ -28,6 +31,7 @@ export interface StampSnapshot {
 }
 
 export interface PathSnapshot {
+  ctimeMs?: number
   mtimeMs: number
   size: number
 }
@@ -78,10 +82,10 @@ export class LruFileCache {
     this.trim()
   }
 
-  get(key: string, mtimeMs: number, size: number): CachedFile | undefined {
+  get(key: string, mtimeMs: number, size: number, ctimeMs?: number): CachedFile | undefined {
     const hit = this.map.get(key)
     if (!hit) return undefined
-    if (hit.mtimeMs !== mtimeMs || hit.size !== size) {
+    if (hit.mtimeMs !== mtimeMs || hit.size !== size || (ctimeMs !== undefined && hit.ctimeMs !== ctimeMs)) {
       this.map.delete(key)
       return undefined
     }
@@ -147,14 +151,17 @@ export class StampStore {
     this.files.delete(absPath)
   }
 
-  saveSnapshot(base: string, files: Map<string, FileStamp>): string {
+  saveSnapshot(base: string, files: Map<string, FileStamp>, scope?: string, complete = false): string {
     const ordered = [...files.values()].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
     const digest = createHash("sha256")
+    digest.update(`${base}\0${scope ?? ""}\0${complete}\0`)
     for (const f of ordered) {
       digest.update(`${f.relPath}\0${f.mtimeMs}\0${f.size}\0${f.hash}\n`)
     }
     const id = `s_${digest.digest("hex").slice(0, 8)}`
     const snapshot: StampSnapshot = {
+      scope,
+      complete,
       id,
       base,
       files: new Map(ordered.map((f) => [f.relPath, f])),
@@ -162,9 +169,14 @@ export class StampStore {
     }
     if (this.snapshots.has(id)) this.snapshots.delete(id)
     this.snapshots.set(id, snapshot)
-    while (this.snapshots.size > this.maxSnapshots) {
+    let retained = 0
+    for (const snap of this.snapshots.values()) retained += snap.files.size
+    while (this.snapshots.size > this.maxSnapshots || (retained > 50000 && this.snapshots.size > 1)) {
       const oldest = this.snapshots.keys().next().value
-      if (oldest !== undefined) this.snapshots.delete(oldest)
+      if (oldest !== undefined) {
+        retained -= this.snapshots.get(oldest)!.files.size
+        this.snapshots.delete(oldest)
+      }
     }
     return id
   }
@@ -256,7 +268,13 @@ export class NegativeSpaceLedger {
           store.delete(key)
           return false
         }
-      } else if (!stat || stat.isSymbolicLink() || stat.mtimeMs !== snap.mtimeMs || stat.size !== snap.size) {
+      } else if (
+        !stat ||
+        stat.isSymbolicLink() ||
+        stat.mtimeMs !== snap.mtimeMs ||
+        stat.size !== snap.size ||
+        (snap.ctimeMs !== undefined && stat.ctimeMs !== snap.ctimeMs)
+      ) {
         store.delete(key)
         return false
       }
