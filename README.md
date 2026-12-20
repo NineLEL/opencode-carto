@@ -41,6 +41,10 @@ This finds the call inside `map` in `src/map.ts`. **`scope` controls where to se
 
 Use the exact spelling from your repository. For example, to find callers of `target` in `🌱資料`, use `{"query":"target","intent":"callers","scope":"🌱資料","targetFile":"🌱資料/例🌱.ts"}`. Carto accepts combining marks after the first character, so names such as `नमस्ते.ts` work too. Some emoji sequences contain invisible joiners and are still excluded.
 
+### Running searches in parallel
+
+You can run independent searches together. For one paginated search, request one page at a time. If two requests use the same cursor, only one can advance. Continue with the cursor from the successful response. If you cancel a search and lose the next cursor, restart with the original query and leave out `cursor`.
+
 ### How to read the answer
 
 - `D` means Carto observed a declaration or other fact directly. `R` means it resolved a relationship. `H` marks a possible match that needs checking.

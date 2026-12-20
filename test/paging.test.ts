@@ -19,6 +19,48 @@ async function fixture(run: (root: string, names: string[]) => Promise<void>) {
   }
 }
 
+test("a delayed duplicate resume preserves JSON and leaves the winning continuation usable", () =>
+  fixture(async (root) => {
+    const { cursor } = await readPage(root, 512)
+    expect(cursor).toBeTruthy()
+    const gate = Promise.withResolvers<void>()
+    const delayed = map(root, { query: query.query, cursor }, () => gate.promise, AbortSignal.timeout(10000))
+    const winner = await readPage(root, 512, cursor).finally(() => gate.resolve())
+    expect(JSON.parse(await delayed)).toEqual({ stop: "invalid_cursor", hits: [] })
+    expect(winner.cursor).toBeTruthy()
+    expect((await readPage(root, 512, winner.cursor)).stop).toBe("steps")
+  }))
+
+test("cancelling during resume authorization leaves the cursor available", () =>
+  fixture(async (root) => {
+    const { cursor } = await readPage(root, 512)
+    expect(cursor).toBeTruthy()
+    const controller = new AbortController()
+    const reason = new Error("cancelled during authorization")
+    const pending = map(root, { ...query, cursor }, async () => controller.abort(reason), controller.signal)
+    await expect(pending).rejects.toThrow(reason.message)
+    expect((await readPage(root, 512, cursor)).stop).toBe("steps")
+  }))
+
+test("parallel independent searches refresh caller results after edits, deletion and recreation", () =>
+  fixture(async (root) => {
+    const file = join(root, "caller0.ts")
+    async function search() {
+      const input = { ...query, steps: 64, bytes: 2048, preset: "full" as const, checkStale: true }
+      const page = JSON.parse(await map(root, input, async () => {}, AbortSignal.timeout(10000)))
+      expect(page.stop).toBe("complete")
+      return page.hits.some((hit: { file: string }) => hit.file === "caller0.ts")
+    }
+    const pair = () => Promise.all([search(), search()])
+    expect(await pair()).toEqual([true, true])
+    await writeFile(file, "import {target} from './api'\nvoid 0  ")
+    expect(await pair()).toEqual([false, false])
+    await rm(file)
+    expect(await pair()).toEqual([false, false])
+    await writeFile(file, "import {target} from './api'\ntarget()")
+    expect(await pair()).toEqual([true, true])
+  }))
+
 async function readPage(root: string, bytes: number, cursor?: string) {
   const raw = await map(root, { ...query, bytes, cursor }, async () => {}, AbortSignal.timeout(10000))
   expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(bytes)

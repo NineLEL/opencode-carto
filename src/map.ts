@@ -222,7 +222,9 @@ const RELATION_BYTES = 128 * 1024
 const WIDE_BYTES = 1024 * 1024
 
 export async function map(root: string, input: Query, check: Authorize, signal: AbortSignal, options?: MapOptions) {
-  const requestedFormat = input.format ?? peekCursor(input.cursor)?.meta?.format
+  // Keep the same snapshot across asynchronous setup, even if another request consumes it.
+  const resumed = peekCursor(input.cursor)
+  const requestedFormat = input.format ?? resumed?.meta?.format
   try {
     const started = performance.now()
     let permissions = 0
@@ -237,6 +239,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         denied = e
         throw e
       }
+      signal.throwIfAborted()
     }
     const snapshotPath = async (path: string) => {
       await authorize("glob", path)
@@ -247,7 +250,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const { sessionFileCache, sessionStampStore, sessionNegativeLedger } = cachesFor(base, options?.session)
     const config = await loadCartoConfig(base, authorize, signal)
     const cacheEnabled = config.cache?.enabled !== false
-    const deepCheck = input.checkStale || peekCursor(input.cursor)?.meta?.checkStale || false
+    const deepCheck = input.checkStale || resumed?.meta?.checkStale || false
     const useFileCache = cacheEnabled && !deepCheck
     const maxCacheEntries = config.cache?.maxEntries ?? 256
     const maxAgeMs = config.cache?.maxAgeMs ?? 86_400_000
@@ -260,10 +263,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     sessionFileCache.configure(maxCacheEntries)
     sessionNegativeLedger.configure(maxCacheEntries)
 
-    const resumed = peekCursor(input.cursor)
     const meta = resumed?.meta
     const format = input.format ?? meta?.format ?? "default"
     const stopEarly = (stop: string) => (format === "json" ? JSON.stringify({ stop, hits: [] }) : `STOP ${stop}`)
+    if (resumed && peekCursor(input.cursor) !== resumed) return stopEarly("invalid_cursor")
     if (
       input.cursor &&
       (!meta ||
@@ -350,7 +353,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
     if (input.scope !== undefined && !validateScope(input.scope)) return stopEarly("invalid_scope")
 
-    if (input.cursor && takeCursor(input.cursor) !== resumed) return stopEarly("invalid_cursor")
+    signal.throwIfAborted()
+    if (input.cursor) {
+      if (peekCursor(input.cursor) !== resumed) return stopEarly("invalid_cursor")
+      takeCursor(input.cursor)
+    }
 
     const effectiveScopeInput = input.scope ?? meta?.scope
     const parts = validateScope(effectiveScopeInput)
