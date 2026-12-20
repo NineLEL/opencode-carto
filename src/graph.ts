@@ -225,30 +225,57 @@ export function analyze(
       nodes.set(key, { ...s, file: f.file })
       add(byName, s.name, key)
     }
-  function follow(file: string, name: string, seen = new Set<string>()): string | undefined {
-    const key = id(file, name)
-    const node = nodes.get(key)
-    if (node?.namedExport ?? node?.exported) return key
-    if (seen.has(key) || seen.size >= 24) return
-    seen.add(key)
-    const f = byFile.get(file)
-    if (!f) return
-    const alias = f.symbols.find((s) => s.aliases?.includes(name))
-    if (alias) return id(file, alias.name)
-    if (name === "default") {
-      const def = f.symbols.find((s) => s.default)
-      if (def) return id(file, def.name)
+  const exportCache = new Map<string, string | undefined>()
+  function follow(file: string, name: string): string | undefined {
+    const root = id(file, name)
+    if (exportCache.has(root)) return exportCache.get(root)
+    const result = resolveExport(file, name)
+    exportCache.set(root, result)
+    return result
+  }
+
+  // Collect leaves across the entire search. A conflict in a nested barrel
+  // must remain a conflict even when a sibling points to just one of its leaves.
+  function resolveExport(file: string, name: string): string | undefined {
+    const pending = [{ file, name }]
+    const seen = new Set<string>()
+    let found: string | undefined
+    while (pending.length) {
+      const current = pending.pop()!
+      const key = id(current.file, current.name)
+      if (seen.has(key)) continue
+      seen.add(key)
+      options.signal?.throwIfAborted()
+      const f = byFile.get(current.file)
+      if (!f) continue
+      const node = nodes.get(key)
+      const local =
+        (node?.namedExport ?? node?.exported)
+          ? node
+          : f.symbols.find((s) => s.aliases?.includes(current.name) || (current.name === "default" && s.default))
+      if (local) {
+        const leaf = id(f.file, local.name)
+        if (found && found !== leaf) return
+        found = leaf
+        continue
+      }
+
+      // Explicit bindings take precedence over stars regardless of source order.
+      const start = pending.length
+      for (const imp of f.imports) {
+        if (!imp.reexport || imp.typeOnly) continue
+        const binding = imp.bindings?.find((b) => !b.typeOnly && b.local === current.name)
+        if (binding) {
+          pending.length = start
+          if (!imp.target || binding.original === "*") return
+          pending.push({ file: imp.target, name: binding.original })
+          break
+        }
+        if (current.name !== "default" && imp.target && imp.bindings?.some((b) => !b.typeOnly && b.local === "*"))
+          pending.push({ file: imp.target, name: current.name })
+      }
     }
-    const resolved = new Set<string>()
-    for (const imp of f.imports) {
-      if (!imp.reexport || !imp.target || imp.typeOnly) continue
-      const b = imp.bindings?.find((b) => !b.typeOnly && (b.local === name || (b.local === "*" && name !== "default")))
-      if (!b) continue
-      const found = follow(imp.target, b.original === "*" ? name : b.original, seen)
-      if (found && b.local !== "*") return found
-      if (found) resolved.add(found)
-    }
-    return resolved.size === 1 ? [...resolved][0] : undefined
+    return found
   }
   const used = new Set<string>()
   for (const f of files) {

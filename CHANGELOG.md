@@ -4,6 +4,13 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.4] - 2026-12-21
+
+### Fixed
+
+- Caller searches follow long and cyclic JavaScript and TypeScript re-export chains without the previous 24-module cutoff. Distinct definitions behind nested wildcard exports stay ambiguous, and explicit re-exports take precedence.
+- Namespace re-exports no longer resolve as direct calls to same-named functions.
+
 ## [3.2.3] - 2026-12-21
 
 ### Fixed
