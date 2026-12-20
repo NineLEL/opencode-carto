@@ -4,7 +4,7 @@ import { resolvePreset } from "../src/budget"
 
 test("the README intent table matches the runtime intent list", async () => {
   const readme = await Bun.file(new URL("../README.md", import.meta.url)).text()
-  const table = readme.split("### Intents")[1].split("\n\n")[1]
+  const table = readme.split("### Intents")[1].split(/\r?\n\r?\n/)[1]
   const documented = table
     .split("\n")
     .flatMap((line) => [...(line.split("|")[1] ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]))
