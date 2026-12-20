@@ -10,7 +10,41 @@ bun add opencode-carto
 npm install opencode-carto
 ```
 
-Register `opencode-carto` in your OpenCode plugin configuration.
+For OpenCode V2, add `opencode-carto` to the `plugins` list in your project's `opencode.json`. Keep any other plugins you already use. A minimal file looks like this:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-carto"]
+}
+```
+
+## Try it in OpenCode
+
+Ask **“Use carto to find who calls `loadCartoConfig` in `src`.”** Replace the name and folder with ones from your project. If you are exploring an unfamiliar project, start with **“Use carto to show me this project's entry points.”**
+
+For example, in Carto's own repository the first request can use these tool arguments:
+
+```json
+{
+  "query": "loadCartoConfig",
+  "intent": "callers",
+  "scope": "src",
+  "targetFile": "src/config.ts",
+  "match": "exact"
+}
+```
+
+This finds the call inside `map` in `src/map.ts`. **`scope` controls where to search**; keep the callers in that folder. **`targetFile` picks the definition** when several files use the same name. Both paths start at the repository root.
+
+### How to read the answer
+
+- `D` means Carto observed a declaration or other fact directly. `R` means it resolved a relationship. `H` marks a possible match that needs checking.
+- `NEXT cursor=…` means there is more to check. Ask the agent to continue with the same query and the latest cursor. For JSON, use the `cursor` field. If a row is too large, increase `bytes` up to 2048.
+- `STOP stale_cursor` means the saved view changed. Start the search again without the cursor. Do the same for `invalid_cursor` if the query changed or the cursor expired.
+- `STOP complete` means Carto finished the selected search. Dynamic calls and files outside the scope can still be missing. If an expected caller is absent, widen `scope` and try `usages` for JS/TS references such as callbacks.
+
+For shorter answers use `format: "pointer"`. To see the route through several callers, use `intent: "trace"`. See the [tool options](#tool-carto) and [intent guide](#intents) for more examples.
 
 ## Benchmark
 
@@ -22,7 +56,7 @@ The [benchmark](bench/map.bench.ts) calls `map()` directly with the `full` prese
 
 Run `bun run bench` to print the measurements or `bun run bench --plot` to regenerate the SVG.
 
-`bun run bench:accuracy` checks ten labeled examples of direct TypeScript calls, aliases and lookalikes. `bun run bench:scale` creates and removes 10,000 small Python files, traverses them through cursors, and separately checks a path in a synthetic 100,000-module graph. The script reports process RSS at each measurement, not peak memory.
+`bun run bench:accuracy` checks 210 labeled TypeScript examples: ten hand-written cases and 200 combinations of import styles, call syntax and lexical contexts. The comparison charts below use the original ten cases. `bun run bench` also prints warm p99 latency and peak RSS for the whole process. `bun run bench:scale` creates and removes 10,000 small Python files, traverses them through cursors, and separately checks a path in a synthetic 100,000-module graph. The scale script reports process RSS at each measurement.
 
 ### Competitive comparison
 

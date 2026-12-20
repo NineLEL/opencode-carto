@@ -4,6 +4,19 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.1] - 2026-12-21
+
+### Fixed
+
+- Caller searches now recognize direct JS/TS calls inside parentheses and TypeScript assertions, including wrapped namespace receivers.
+- Compact text keeps the original paths when a shared header would take as many bytes or more.
+
+### Changed
+
+- Saving a cursor reuses the recorded sizes of retained pages.
+- Release checks now include 210 labeled caller examples. The local benchmark reports warm p99 latency and process peak RSS.
+- Added a quick start and regression checks for pagination, Unicode output sizes and file renames.
+
 ## [3.2.0] - 2026-12-20
 
 ### Added

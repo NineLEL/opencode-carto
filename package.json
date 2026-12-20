@@ -1,6 +1,6 @@
 {
   "name": "opencode-carto",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/NineLEL/opencode-carto.git"
@@ -36,7 +36,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings src test bench",
     "format:check": "prettier --check src test bench/*.ts bench/*.mjs",
-    "release:check": "bun run lint && bun run format:check && bun run typecheck && bun run build && bun test"
+    "release:check": "bun run lint && bun run format:check && bun run typecheck && bun run build && bun test && bun run bench:accuracy"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.2",
