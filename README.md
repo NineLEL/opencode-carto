@@ -41,6 +41,10 @@ This finds the call inside `map` in `src/map.ts`. **`scope` controls where to se
 
 Use the exact spelling from your repository. For example, to find callers of `target` in `🌱資料`, use `{"query":"target","intent":"callers","scope":"🌱資料","targetFile":"🌱資料/例🌱.ts"}`. Carto accepts combining marks after the first character, so names such as `नमस्ते.ts` work too. Some emoji sequences contain invisible joiners and are still excluded.
 
+### Finding inherited methods
+
+Ask “Use Carto to show what `Child.go` calls.” Keep the subclass and its base class in scope. If `Child` overrides `run`, `this.run()` can point to `Child.run` while `super.run()` points to the parent implementation. For simple JS/TS classes, Carto follows direct imports and named `extends` chains. Check `H` results against the source: runtime subclasses and mixins can change which method runs.
+
 ### Following calls through index files
 
 If `main.ts` imports `target` through several `index.ts` files, search for `target` and keep all those files in `scope`. Use `targetFile` to select the file that defines the function. Carto follows re-exports through cycles and counts a call once when several routes lead to the same definition.

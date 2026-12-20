@@ -82,6 +82,7 @@ export function parseTypeScript(file: string, text: string) {
       if (names.has(owner)) owner += `@${start}`
       names.add(owner)
       const symbol = {
+        staticMember: ts.isMethodDeclaration(node) ? has(node, ts.SyntaxKind.StaticKeyword) : undefined,
         name: owner,
         kind,
         line: line + 1,
@@ -137,6 +138,18 @@ export function parseTypeScript(file: string, text: string) {
       declare(node.name.text, fn ? "function" : kind, fn, node.parent.parent)
     } else if (ts.isClassDeclaration(node) && node.name) {
       declare(node.name.text, "class")
+      if (ts.isSourceFile(node.parent)) {
+        const parent = node.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression
+        const exports = has(node, ts.SyntaxKind.ExportKeyword)
+          ? [has(node, ts.SyntaxKind.DefaultKeyword) ? "default" : node.name.text]
+          : []
+        graph.classes ??= []
+        graph.classes.push({
+          name: node.name.text,
+          parent: parent && ts.isIdentifier(parent) ? parent.text : undefined,
+          exports,
+        })
+      }
       if (has(node, ts.SyntaxKind.DefaultKeyword)) graph.defaultClass = node.name.text
     } else if (ts.isInterfaceDeclaration(node)) declare(node.name.text, "interface")
     else if (ts.isTypeAliasDeclaration(node)) declare(node.name.text, "type")
@@ -187,6 +200,7 @@ export function parseTypeScript(file: string, text: string) {
     ts.forEachChild(node, (child) => visit(child, owner))
   }
   visit(source)
+  for (const cls of graph.classes ?? []) cls.exports.push(...(aliases.get(cls.name) ?? []))
   for (const s of graph.symbols) {
     s.aliases = aliases.get(s.name)
     if (s.aliases) {
@@ -210,8 +224,18 @@ export function parseTypeScript(file: string, text: string) {
     )
       continue
     let className: string | undefined
+    let staticAccess: boolean | undefined
     if (receiver && !local && ts.isPropertyAccessExpression(token.parent)) {
       const obj = unwrapCallee(token.parent.expression)
+      if (obj.kind === ts.SyntaxKind.ThisKeyword || obj.kind === ts.SyntaxKind.SuperKeyword) {
+        const method = ts.findAncestor(obj, (n) => ts.isFunctionLike(n) && !ts.isArrowFunction(n))
+        if (method && ts.isMethodDeclaration(method) && ts.isClassDeclaration(method.parent)) {
+          const enclosing = method.parent.name?.text
+          const cls = graph.classes?.find((item) => item.name === enclosing)
+          className = obj.kind === ts.SyntaxKind.SuperKeyword ? cls?.parent : cls?.name
+          staticAccess = has(method, ts.SyntaxKind.StaticKeyword)
+        }
+      }
       const base = checker.getSymbolAtLocation(obj)?.valueDeclaration
       const initializer = base && ts.isVariableDeclaration(base) ? base.initializer : obj
       if (initializer && ts.isNewExpression(initializer) && ts.isIdentifier(initializer.expression))
@@ -234,6 +258,7 @@ export function parseTypeScript(file: string, text: string) {
       owner,
       receiver,
       className,
+      staticAccess,
       local: local?.name,
       reference,
     })

@@ -4,6 +4,12 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.5] - 2026-12-21
+
+### Fixed
+
+- JS/TS call graphs now follow simple inherited methods across direct class imports, distinguish static calls from instance calls and handle `this` and `super` in class methods.
+
 ## [3.2.4] - 2026-12-21
 
 ### Fixed

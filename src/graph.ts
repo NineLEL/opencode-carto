@@ -12,6 +12,7 @@ import { TEST_FILE } from "./git"
 import { moduleReport, shortest } from "./modules"
 
 export type SymbolInfo = {
+  staticMember?: boolean
   end?: number
   name: string
   line: number
@@ -23,6 +24,7 @@ export type SymbolInfo = {
   aliases?: string[]
 }
 type Call = {
+  staticAccess?: boolean
   className?: string
   name: string
   line: number
@@ -33,6 +35,7 @@ type Call = {
   reference?: boolean
 }
 export type GraphFile = {
+  classes?: { name: string; parent?: string; exports: string[] }[]
   defaultClass?: string
   file: string
   symbols: SymbolInfo[]
@@ -277,6 +280,34 @@ export function analyze(
     }
     return found
   }
+  // Follow only simple class bindings. A subclass declaration hides the
+  // corresponding base method; a malformed extends cycle has no fallback.
+  function methodOwner(source: GraphFile, name: string, method: string, isStatic: boolean) {
+    const seen = new Set<string>()
+    let file = source
+    while (true) {
+      const key = id(file.file, name)
+      if (seen.has(key)) return
+      seen.add(key)
+      let cls = file.classes?.find((item) => item.name === name)
+      if (!cls) {
+        const imp = file.imports.find(
+          (i) => !i.reexport && !i.typeOnly && i.bindings?.some((b) => b.local === name && !b.typeOnly),
+        )
+        const original = imp?.bindings?.find((b) => b.local === name)?.original
+        const target = imp?.target && byFile.get(imp.target)
+        if (!target || !original || original === "*") return
+        file = target
+        cls = file.classes?.find((item) => item.exports.includes(original))
+        if (!cls) return
+      }
+      const member = id(file.file, `${cls.name}.${method}`)
+      const symbol = nodes.get(member)
+      if (symbol?.staticMember === isStatic) return { member, owner: cls.name, file: file.file }
+      if (!cls.parent) return
+      name = cls.parent
+    }
+  }
   const used = new Set<string>()
   for (const f of files) {
     options.signal?.throwIfAborted()
@@ -289,18 +320,17 @@ export function analyze(
     for (const c of f.calls) {
       const binding = bindings.get(c.className ?? c.receiver ?? c.name)
       if (c.reference && intent !== "references" && intent !== "unused") continue
-      if (c.receiver && !c.local && !c.className && binding?.original !== "*") continue
-      if (c.className && !c.local && binding?.target) {
-        const owner = binding.original === "default" ? byFile.get(binding.target)?.defaultClass : binding.original
-        const member = owner && id(binding.target, `${owner}.${c.name}`)
-        if (!member || !nodes.has(member)) continue
+      if (c.receiver && !c.local && (c.className || binding?.original !== "*")) {
+        const result = methodOwner(f, c.className ?? c.receiver, c.name, c.staticAccess ?? !c.className)
+        if (!result) continue
+        const { member, owner } = result
         const edge = { from: id(f.file, c.owner), to: member, file: f.file, call: c, resolved: false }
         add(incoming, member, edge)
         add(outgoing, edge.from, edge)
         used.add(member)
         if (
           (intent === "dependents" || intent === "impact") &&
-          (!targetFile || targetFile === binding.target) &&
+          (!targetFile || targetFile === result.file) &&
           (wildcard || matches(c.name) || matches(`${owner}.${c.name}`))
         )
           hits.push({
