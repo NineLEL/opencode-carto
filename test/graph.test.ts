@@ -152,7 +152,7 @@ test("large-file continuation widens only clipped files and retains absolute coo
   const cursor = /NEXT cursor=(\w+)/.exec(first)?.[1]
   expect(cursor).toBeTruthy()
   expect(await run({ cursor })).toContain("big.ts:16001 function fetchItem")
-  expect(await run({ cursor })).toBe("STOP invalid_cursor")
+  expect(await run({ cursor })).toBe("STOP invalid_cursor\nHINT Restart without cursor")
 })
 
 test("Python aliases and test file conventions link across files", async () => {

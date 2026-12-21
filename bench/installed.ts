@@ -22,6 +22,7 @@ try {
   )
   const entry = Bun.resolveSync("opencode-carto", dir)
   run(["test", "test/index.test.ts"], root, { ...process.env, CARTO_TEST_INSTALLED: pathToFileURL(entry).href })
+  if (process.argv.includes("--host")) run(["bench/host.ts", join(dir, "node_modules", "opencode-carto")], root)
 } finally {
   await rm(dir, { recursive: true, force: true })
 }

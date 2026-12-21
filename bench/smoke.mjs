@@ -27,8 +27,8 @@ try {
        const cleanup=await plugin.setup({tool:{transform},agent:{transform},location:{directory:process.cwd()},session:{hook:async()=>registration},permission:{assert:async()=>{}}});
        writeFileSync('api.ts','export function send(){}');
        writeFileSync('client.ts',"import {send} from './api'\\nsend()");
-       for(const intent of ['callers','usages']){
-         const {content}=await tool.execute({query:'send',intent,format:'json',preset:'full'},{sessionID:'smoke',signal:AbortSignal.timeout(10000)});
+        for(const request of [{query:'send',intent:'callers'},{query:'send',intent:'usages'},{query:'Who calls send?'}]){
+          const {content}=await tool.execute({...request,format:'json',preset:'full'},{sessionID:'smoke',signal:AbortSignal.timeout(10000)});
          if(!JSON.parse(content).hits.some(h=>h.file==='client.ts' && h.line===2 && h.conf==='R'))throw Error(content);
        }
        await cleanup()`,

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { peekCursor, takeCursor } from "../src/budget"
 import { map, type Query } from "../src/map"
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -26,7 +27,7 @@ test("a delayed duplicate resume preserves JSON and leaves the winning continuat
     const gate = Promise.withResolvers<void>()
     const delayed = map(root, { query: query.query, cursor }, () => gate.promise, AbortSignal.timeout(10000))
     const winner = await readPage(root, 512, cursor).finally(() => gate.resolve())
-    expect(JSON.parse(await delayed)).toEqual({ stop: "invalid_cursor", hits: [] })
+    expect(JSON.parse(await delayed)).toEqual({ stop: "invalid_cursor", hits: [], hint: "Restart without cursor" })
     expect(winner.cursor).toBeTruthy()
     expect((await readPage(root, 512, winner.cursor)).stop).toBe("steps")
   }))
@@ -172,3 +173,43 @@ test("a rename invalidates the previous directory snapshot", () =>
     await rename(join(root, names[0]), join(root, "renamed.ts"))
     expect((await readPage(root, 384, cursor)).stop).toBe("stale_cursor")
   }))
+
+test("checkStale detects a new caller even when the directory timestamps compare equal", () =>
+  fixture(async (root) => {
+    const input = { ...query, steps: 64, bytes: 384, checkStale: true }
+    const run = async (cursor?: string) =>
+      JSON.parse(await map(root, { ...input, cursor }, async () => {}, AbortSignal.timeout(10000)))
+    const first = await run()
+    expect(first.stop).toBe("output")
+    const { realpath, stat } = await import("node:fs/promises")
+    const base = await realpath(root)
+    const saved = peekCursor(first.cursor)?.snapshots?.get(base)
+    if (!saved) throw Error("Missing directory snapshot")
+    await writeFile(join(root, "new.ts"), "import {target} from './api'\ntarget()")
+    // Simulate a coarse filesystem clock independently of OS and test speed.
+    const { mtimeMs, ctimeMs, size } = await stat(base)
+    Object.assign(saved, { mtimeMs, ctimeMs, size })
+    const second = await run(first.cursor)
+    expect(second).toEqual({ stop: "stale_cursor", hits: [], hint: "Restart without cursor" })
+    takeCursor(first.cursor)
+  }))
+
+for (const match of ["prefix", "fuzzy", "auto"] as const) {
+  test(`a question preserves ${match} across query-only resumes and rejects filter changes`, () =>
+    fixture(async (root, names) => {
+      const query = "Who calls target?"
+      const page = async (input: Query) =>
+        JSON.parse(await map(root, input, async () => {}, AbortSignal.timeout(10000)))
+      const first = await page({ query, format: "json", steps: 3, bytes: 512, match })
+      expect(first.cursor).toBeTruthy()
+      expect((await page({ query, cursor: first.cursor, match: "exact" })).stop).toBe("invalid_cursor")
+      const files = []
+      let current = first
+      for (let i = 0; current.cursor && i < 32; i++) {
+        current = await page({ query, cursor: current.cursor })
+        files.push(...current.hits.map((h: { file: string }) => h.file))
+      }
+      expect(current.stop).toBe("complete")
+      expect(files.sort()).toEqual(names.sort())
+    }))
+}

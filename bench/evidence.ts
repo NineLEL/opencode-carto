@@ -25,7 +25,11 @@ function requireEvidence(ok: unknown, message: string): asserts ok {
   if (!ok) throw Error(message)
 }
 
-const link = (value: unknown) => typeof value === "string" && /^https:\/\/[^\s/]+\/\S+$/.test(value)
+function link(value: unknown) {
+  if (typeof value !== "string" || !/^https:\/\/[^\s/]+\/\S+$/.test(value) || !URL.canParse(value)) return false
+  const url = new URL(value)
+  return !!url.hostname && !url.username && !url.password
+}
 
 export function score(trials: Trial[]) {
   requireEvidence(Array.isArray(trials) && trials.length, "Missing trials")
@@ -55,13 +59,21 @@ export function score(trials: Trial[]) {
     first.length && controls.length && new Set(trials.map((t) => t.task)).size === trials.length,
     "Missing controls, first choices or duplicate tasks",
   )
+  const calls = nav.reduce((n, t) => n + t.calls, 0)
+  const tokens = nav.reduce((n, t) => n + t.tokens, 0)
+  requireEvidence(Number.isSafeInteger(calls * 10) && Number.isSafeInteger(tokens * 10), "Invalid total counts")
   return {
+    navigationTasks: nav.length,
+    firstTasks: first.length,
+    controlTasks: controls.length,
+    usedTasks: used.length,
+    totalTasks: trials.length,
     adoption: used.length / nav.length,
     first: first.filter((t) => t.first).length / first.length,
-    useful: used.filter((t) => t.useful).length / used.length,
+    useful: used.length ? used.filter((t) => t.useful).length / used.length : null,
     unnecessary: controls.filter((t) => t.used).length / controls.length,
-    calls: nav.reduce((n, t) => n + t.calls, 0),
-    tokens: nav.reduce((n, t) => n + t.tokens, 0),
+    calls,
+    tokens,
     correct: trials.filter((t) => t.correct).length,
   }
 }
@@ -69,20 +81,25 @@ export function score(trials: Trial[]) {
 export function verifyAdoption(
   models: Record<string, Record<"baseline" | "balanced" | "passive" | "preferred", Trial[]>>,
 ) {
-  requireEvidence(Object.keys(models).length >= 2, "Need paired runs on multiple models")
+  requireEvidence(
+    models && !Array.isArray(models) && Object.keys(models).length >= 2,
+    "Need paired runs on multiple models",
+  )
   const tasks = (rows: Trial[]) => JSON.stringify(rows.map((t) => [t.task, t.category]).sort())
-  const expected = tasks(Object.values(models)[0].baseline)
+  let expected: string | undefined
   for (const [model, runs] of Object.entries(models)) {
-    requireEvidence(model.trim(), "Missing model version")
+    requireEvidence(model.trim() && model === model.trim(), "Missing model version")
     for (const mode of ["baseline", "balanced", "passive", "preferred"] as const) {
-      requireEvidence(tasks(runs[mode]) === expected, "Unpaired tasks")
       score(runs[mode])
+      expected ??= tasks(runs[mode])
+      requireEvidence(tasks(runs[mode]) === expected, "Unpaired tasks")
     }
     const base = score(runs.baseline)
     const candidate = score(runs.balanced)
     requireEvidence(
       candidate.adoption >= 0.9 &&
         candidate.first >= 0.8 &&
+        candidate.useful !== null &&
         candidate.useful >= 0.95 &&
         candidate.unnecessary <= 0.05 &&
         base.calls > 0 &&
@@ -122,6 +139,8 @@ if (import.meta.main) {
   const [path, version, commit] = process.argv.slice(2)
   const report = await Bun.file(path).json()
   verifyReport(report, version, commit)
-  for (const [name, runs] of Object.entries(report.models as Parameters<typeof verifyAdoption>[0]))
-    console.log(name, score(runs.balanced))
+  for (const [name, runs] of Object.entries(report.models as Parameters<typeof verifyAdoption>[0])) {
+    for (const mode of ["baseline", "balanced", "passive", "preferred"] as const)
+      console.log(JSON.stringify({ model: name, mode, ...score(runs[mode]) }))
+  }
 }

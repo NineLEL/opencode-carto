@@ -18,9 +18,10 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
-      - run: bun run release:check
+      - run: bun run release:verify
+      - run: bun run bench:reliability 1
       - run: bun run bench
-      - run: bun run bench:accuracy
+      - run: bun run bench:workload
       - if: runner.os == 'Linux'
         run: bun run bench:scale
   package:

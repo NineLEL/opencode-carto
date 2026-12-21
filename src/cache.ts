@@ -31,6 +31,7 @@ export interface StampSnapshot {
 }
 
 export interface PathSnapshot {
+  entries?: string
   ctimeMs?: number
   mtimeMs: number
   size: number

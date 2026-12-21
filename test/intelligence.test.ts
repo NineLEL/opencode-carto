@@ -235,7 +235,7 @@ test("an edit during traversal cannot produce a mixed-version call graph", async
     AbortSignal.timeout(10000),
   )
   expect(edited).toBe(true)
-  expect(out).toBe("STOP stale_cursor")
+  expect(out).toBe("STOP stale_cursor\nHINT Restart without cursor")
 })
 
 test("concept lookup uses documentation and synonyms without revealing source comments", async () => {

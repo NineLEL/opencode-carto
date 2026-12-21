@@ -60,6 +60,7 @@ export interface CursorMeta {
 }
 
 export interface CursorState {
+  ambiguity?: string
   diagnostics?: Record<string, number>
   gitState?: string
   unresolved?: number

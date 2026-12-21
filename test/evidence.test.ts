@@ -30,6 +30,16 @@ test("publishing requires all eight reviews and paired adoption evidence for thi
   }
   const check = () => verifyReport(report, report.version, commit)
   expect(check).not.toThrow()
+  expect(() => verifyReport({ ...report, models: { one: runs, "one ": runs } }, report.version, commit)).toThrow(
+    "model version",
+  )
+  const trace = row.trace
+  row.trace = "https://bad:port/trace"
+  expect(check).toThrow("Invalid task or trace")
+  row.trace = trace
+  row.calls = Number.MAX_SAFE_INTEGER
+  expect(check).toThrow("Invalid total counts")
+  row.calls = 1
   expect(() => verifyReport(report, report.version, "b".repeat(40))).toThrow()
   for (const g of gates) {
     report.gates[g].status = "pending"

@@ -1,4 +1,4 @@
-import { lstat, open, opendir, realpath } from "node:fs/promises"
+import { lstat, open, opendir, readdir, realpath } from "node:fs/promises"
 import { join, relative } from "node:path"
 import {
   compactRows,
@@ -202,10 +202,23 @@ function validateScope(raw: string | undefined): string[] | undefined {
   return parts
 }
 
-async function snapshot(absPath: string): Promise<PathSnapshot> {
+async function snapshot(absPath: string, checkEntries = false): Promise<PathSnapshot> {
   const stat = await lstat(absPath).catch(() => undefined)
   if (!stat || stat.isSymbolicLink()) return { mtimeMs: -1, size: -1 }
-  return { mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs }
+  const stamp: PathSnapshot = { mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs }
+  if (checkEntries && stat.isDirectory()) {
+    // Multiple changes can share a directory timestamp. A recreated file was
+    // absent during discovery, so there is no file stamp to recheck for it.
+    const entries = await readdir(absPath, { withFileTypes: true })
+    stamp.entries = hashContent(
+      JSON.stringify(
+        entries
+          .map((e) => [e.name, e.isDirectory(), e.isFile(), e.isSymbolicLink()])
+          .sort(([a], [b]) => compare(String(a), String(b))),
+      ),
+    )
+  }
+  return stamp
 }
 
 function emitFooterFit(lines: string[], extra: string, maxBytes: number): boolean {
@@ -221,14 +234,14 @@ const SAMPLE_BYTES = 32 * 1024
 const RELATION_BYTES = 128 * 1024
 const WIDE_BYTES = 1024 * 1024
 
-import { interpret } from "./questions"
+import { ambiguity, needsSymbol, nextStep, prepareQuery } from "./questions"
 
 export async function map(root: string, input: Query, check: Authorize, signal: AbortSignal, options?: MapOptions) {
   const originalQuery = input.query
   // Keep the same snapshot across asynchronous setup, even if another request consumes it.
   const resumed = peekCursor(input.cursor)
-  // A literal first page may have opted out of inference with strict, exact or an explicit intent.
-  if (!resumed || resumed.meta?.originalQuestion !== undefined) input = interpret(input)
+  // Resume the saved interpretation without resetting omitted options.
+  input = prepareQuery(input, resumed?.meta)
   const requestedFormat = input.format ?? resumed?.meta?.format
   try {
     const started = performance.now()
@@ -246,9 +259,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       }
       signal.throwIfAborted()
     }
-    const snapshotPath = async (path: string) => {
+    const snapshotPath = async (path: string, checkEntries = false) => {
       await authorize("glob", path)
-      return snapshot(path)
+      return snapshot(path, checkEntries)
     }
     await authorize("glob", root)
     const base = await realpath(root)
@@ -270,7 +283,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 
     const meta = resumed?.meta
     const format = input.format ?? meta?.format ?? "default"
-    const stopEarly = (stop: string) => (format === "json" ? JSON.stringify({ stop, hits: [] }) : `STOP ${stop}`)
+    const stopEarly = (stop: string, hint = nextStep(stop, input.intent ?? meta?.intent)) =>
+      format === "json" ? JSON.stringify({ stop, hits: [], hint }) : `STOP ${stop}${hint ? `\nHINT ${hint}` : ""}`
     if (resumed && peekCursor(input.cursor) !== resumed) return stopEarly("invalid_cursor")
     if (
       input.cursor &&
@@ -328,8 +342,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           resumed.stamps?.get(normalizePosix(relative(base, path)))?.absPath === path
         )
           continue
-        const current = await snapshotPath(path)
+        const current = await snapshotPath(path, saved.entries !== undefined)
         if (
+          current.entries !== saved.entries ||
           current.mtimeMs !== saved.mtimeMs ||
           current.size !== saved.size ||
           (saved.ctimeMs !== undefined && current.ctimeMs !== saved.ctimeMs)
@@ -358,6 +373,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
     }
     if (input.scope !== undefined && !validateScope(input.scope)) return stopEarly("invalid_scope")
+    if (!resumed && needsSymbol(input)) return stopEarly("no_matches", "Name the symbol, e.g. Who calls save?")
 
     signal.throwIfAborted()
     if (input.cursor) {
@@ -700,6 +716,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       if (!explain && (await sessionNegativeLedger.checkNoMatch(negKey, signal, authorize))) {
         if (singleFile) await authorize("read", scope)
         const cachedLines = [`STOP no_matches 0/${steps} cached`]
+        emitFooterFit(cachedLines, `HINT ${nextStep("no_matches", intent)}`, bytes)
         if (showStats) emitFooterFit(cachedLines, "STATS dirs=0 files=0 hits=0", bytes)
         return format === "json" ? stopEarly("no_matches") : cachedLines.join("\n")
       }
@@ -968,7 +985,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
       }
       if (!item.offset) dirCount++
-      negSnapshots.set(full, await snapshot(full))
+      negSnapshots.set(full, await snapshot(full, deepCheck))
       if (!item.offset) {
         await loadIgnore(full, item.path)
         await loadIgnore(full, item.path, ".cartoignore")
@@ -1455,7 +1472,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
         if (prior && prior.scope === scopePath && prior.complete && !prior.files.has(item.path))
           stalePaths.add(item.path)
-        if (cacheEnabled && fromStart && !isBinary) {
+        if ((cacheEnabled || deepCheck) && fromStart && !isBinary) {
           const stamp: FileStamp = {
             relPath: item.path,
             absPath: full,
@@ -1465,7 +1482,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             readLimit,
           }
           mappedFiles.set(item.path, stamp)
-          sessionStampStore.recordFile(base, stamp)
+          if (cacheEnabled) sessionStampStore.recordFile(base, stamp)
         }
         if (isTruncated) {
           note("clipped_windows")
@@ -1809,8 +1826,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       // Recheck the contributing inputs after the last read. A changed input
       // invalidates the combined result even when a query fits on one page.
       for (const [path, saved] of negSnapshots) {
-        const current = await snapshotPath(path)
+        const current = await snapshotPath(path, saved.entries !== undefined)
         if (
+          current.entries !== saved.entries ||
           current.mtimeMs !== saved.mtimeMs ||
           current.size !== saved.size ||
           (saved.ctimeMs !== undefined && current.ctimeMs !== saved.ctimeMs)
@@ -1818,6 +1836,20 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           return stopEarly("stale_cursor")
       }
     }
+    const clarification =
+      resumed?.ambiguity ??
+      (!queue.length && graph.length
+        ? ambiguity(graph, {
+            query: input.query,
+            intent,
+            match: matchMode,
+            targetFile: cursorMeta.targetFile,
+            to: cursorMeta.to,
+            toFile: cursorMeta.toFile,
+            exported: exportedOnly,
+            kind: rawKind,
+          })
+        : undefined)
     if (semantic && !queue.length && windows.size) {
       for (const hit of semanticReport(
         windows,
@@ -1934,10 +1966,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     if (persistentDirty && usePersistent) {
       await savePersistentCache(base, persistentEntries, maxAgeMs, maxCacheEntries, signal, options?.cacheDir)
       // The atomic cache rename changes the root's directory timestamp.
-      if (!options?.cacheDir && negSnapshots.has(base)) negSnapshots.set(base, await snapshotPath(base))
+      if (!options?.cacheDir && negSnapshots.has(base)) negSnapshots.set(base, await snapshotPath(base, deepCheck))
     }
     const continuation = (id: string, deferred: Hit[]) =>
       saveCursor({
+        ambiguity: clarification,
         gitState,
         diagnostics,
         unresolved,
@@ -2020,6 +2053,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         if (Buffer.byteLength(JSON.stringify({ ...result, [key]: value })) <= bytes) result[key] = value
       }
       if (pending.length && !rows.length) append("hint", bytes < 2048 ? "increase bytes" : "use pointer")
+      else {
+        const hint = clarification ?? nextStep(stop, intent)
+        if (hint) append("hint", hint)
+      }
       if (stalePaths.size) append("stale", [...stalePaths])
       if (showStats)
         append("stats", {
@@ -2189,6 +2226,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
 
     const lines = [...bodyLines, ...fittedStale, stopLine, ...footerExtras]
+    const hint = clarification ?? nextStep(stop, intent)
+    if (hint && !footerExtras.some((line) => line.startsWith("HINT "))) emitFooterFit(lines, `HINT ${hint}`, bytes)
     if (Buffer.byteLength(lines.join("\n"), "utf8") > bytes) {
       while (lines.length > 1 && Buffer.byteLength(lines.join("\n"), "utf8") > bytes) {
         const snipIdx = lines.findIndex((l) => l.startsWith("  "))

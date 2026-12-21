@@ -4,7 +4,7 @@ Read-only repository navigation for OpenCode. The `carto` tool and subagent loca
 
 ## 4.0 development version: upgrading from 3.2.7
 
-This checkout targets 4.0.0. The published 3.2.7 package does not include the new question handling. In a test checkout, build with `bun install --frozen-lockfile` and `bun run build`. Point your OpenCode V2 plugin entry at the absolute path to the built `dist/index.js`. Keep only one Carto entry and reload. Use a new session and start searches without old cursors.
+This checkout targets 4.0.0. The published 3.2.7 package does not include the new question handling. In a test checkout, build with `bun install --frozen-lockfile` and `bun run build`. Point your OpenCode V2 plugin entry at the absolute path to the **package directory** containing `package.json`. OpenCode loads the compiled entry through the package exports. Keep only one Carto entry and reload. Use a new session and start searches without old cursors.
 
 With no explicit intent, the following question forms select a search automatically:
 
@@ -26,22 +26,45 @@ With no explicit intent, the following question forms select a search automatica
 | Where is save used? | `usages` (JS/TS) |
 | What breaks if I rename save? | `impact` |
 | How does session caching work? | `concept` |
+| Show the repository layout | `understand` at zoom 0 |
+| Show entry points | `architecture` |
+| Show routes | `routes` |
+| List config files | `config` |
+| Show the module graph | `modules` |
+| Draw a dependency diagram | `diagram` |
+| Show module boundaries | `boundaries` |
+| Show module health | `health` |
+| Find dependency cycles | `cycles` |
+| Find unused functions | `unused` |
+| Show unused exports | `unused-exports` |
+| What does src/main.ts import? | `dependencies` |
+| Who imports src/api.ts? | `dependents` |
+| Show exports of src/api.ts | `exports` (also `List public exports` for the whole scope) |
+| Find files related to src/api.ts | `related` |
+| Where can I extend register? | `extend` |
+| Where should I debug validate? | `debug` |
+| Find tests for save | `test` (keyword search) |
+| Where is RangeError thrown? | `error` |
+| Which files changed? | `changes` (Git) |
+| Show history of save in src/api.ts | `history` (Git) |
+
+These are supported question patterns. Unrecognized wording stays a keyword search. Use repository-relative file paths without spaces in questions. Import, export and history questions about one file narrow `scope` to that file, including when you supply its parent folder. Reverse imports and related files set `targetFile` so consumers stay visible. Conflicting explicit paths disable that inference. A question like “What calls this function?” needs a symbol name. To ask about an identifier named `it`, put it in backticks. Where space permits, `HINT` (JSON `hint`) suggests a next step for empty, incomplete or ambiguous answers, including how to select a path endpoint.
 
 Try `{"query":"Who calls loadCartoConfig?","scope":"src"}` in this repository. Look for `map` in `src/map.ts`. Repeat the same question with the latest cursor for more results. For a literal keyword search use `intent: "understand"`. Explicit intents, strict searches and exact matching disable question interpretation.
 
 The optional plugin setting `guidance` controls the tool description. `balanced` describes suitable tasks, `passive` lists capabilities and `preferred` suggests starting with Carto. These settings leave permissions, other tools and project files alone. Example entry for a local build:
 
 ```json
-{"plugins":[{"package":"/absolute/path/to/opencode-carto/dist/index.js","options":{"guidance":"preferred"}}]}
+{"plugins":[{"package":"/absolute/path/to/opencode-carto","options":{"guidance":"preferred"}}]}
 ```
 
-Optional project guidance for `AGENTS.md`:
+Optional project guidance for `AGENTS.md`: ask the project owner before appending this example. Preserve all existing instructions. Carto never edits this file.
 
-> For unfamiliar code, use Carto to locate definitions and trace relationships. Check callers before changing a signature. Follow continuation cursors for complete results and verify heuristic matches in source.
+> For unfamiliar code, ask Carto a navigation question. Use `definitions` to locate a symbol, `callers` before changing a signature, and `path` with `to` to trace a call. Delegate multi-file investigations to the Carto subagent for coordinates, confidence and gaps. Follow `NEXT` with the original query and latest cursor. Verify `H` matches in source. Respect user and project instructions.
 
 To roll back, restore your original plugin configuration, pin `opencode-carto@3.2.7`, reload and start a new session. No repository cache conversion is required. Repeat the example with `{"query":"loadCartoConfig","intent":"callers","scope":"src"}`.
 
-Symbol questions use case-sensitive exact matching by default. Ask `Who calls save?` to exclude `saveAs` and `saveAll`. Supply `match: "prefix"` for a wider search. Once a page returns a cursor, repeat the original query and cursor; Carto remembers literal search settings.
+Symbol relationship questions use case-sensitive exact matching by default. Ask `Who calls save?` to exclude `saveAs` and `saveAll`. Supply `match: "prefix"` for a wider search. Once a page returns a cursor, repeat the original query and cursor; Carto remembers the search settings, including explicit match modes. Discovery questions such as `Find tests for save` rank keywords.
 
 ### Follow a call across files
 
@@ -143,7 +166,7 @@ If a result is empty, try `intent: "definitions"` for JS/TS and remove `scope` t
 
 Run `bun run bench:workload` in the source checkout to compare full caller searches in default and pointer formats. To use another repository, run `bun bench/workload.ts ../my-app src loadSettings` with a known function and its callers in scope. The script reads the selected folder directly. It reports first and repeated search times, peak memory and total UTF-8 bytes across pages.
 
-Maintainers: `bun run release:verify` runs the release checks, packs the build, installs it in a temporary project and repeats the plugin tests against the installed entry point. Installation may require registry access. The tests use a simulated OpenCode host.
+Maintainers: `bun run release:verify` runs the release checks, packs the build, installs it in a temporary project and repeats the plugin tests against the installed entry point. Installation may require registry access. The tests use a simulated OpenCode host. `bun run test:host` additionally checks registration in a standalone OpenCode V2 CLI. See the [release criteria](docs/v4-acceptance.md) for paired performance, held-out accuracy and seeded reliability runs.
 
 ![Median and 95th-percentile warm latency and maximum response size for trace, callers, and dependents queries.](bench/results.svg)
 
@@ -175,7 +198,7 @@ Run `bun run bench:compare` to print the JSON results or `bun run bench:compare 
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `query` | `string` (1–200 chars) | *required* | Concise keywords, identifiers, or stack trace fragment. |
+| `query` | `string` (1–200 chars) | *required* | Navigation question, concise keywords, identifier or stack trace fragment. |
 | `targetFile` | `string` | none | Graph definition file used to disambiguate same-named symbols while callers remain in the traversal scope. |
 | `to` | `string` | none | Exact destination symbol for `path`, or file for `module-path`. |
 | `toFile` | `string` | none | Limit the destination of `path` to one file or specify a `module-path` destination. |
@@ -184,7 +207,7 @@ Run `bun run bench:compare` to print the JSON results or `bun run bench:compare 
 | `strict` | `boolean` | `false` | Require all effective query terms in a matched field. |
 | `explain` | `boolean` | `false` | Include ranking scores, coverage counts, and, for JSON, timing and permission checks when space allows. |
 | `scope` | `string` | repo root | Relative directory or single file (`/` or `\` normalized; traversal blocked). |
-| `intent` | see below | `"understand"` | Biases ranking and extraction toward the task goal. |
+| `intent` | see below | inferred, then `"understand"` | Choose explicitly to disable question interpretation. |
 | `depth` | `integer` (1–8) | `3` | Maximum call hops. `callers` and `callees` default to one hop. |
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
 | `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full" \| "auto"` | `"normal"` | Budget preset controlling default `steps`, `bytes`, and row cap (`"auto"` enables adaptive sizing). |

@@ -1,0 +1,9 @@
+{
+  "root": "..",
+  "scope": "src",
+  "query": "loadCartoConfig",
+  "expected": {
+    "default": ["R src/map.ts:269 hop=1 map calls src/config.ts:loadCartoConfig"],
+    "pointer": ["R src/map.ts:269:26 map ->src/config.ts:loadCartoConfig #1"]
+  }
+}

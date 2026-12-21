@@ -1,0 +1,187 @@
+import { expect, test } from "bun:test"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { map, validIntents, type Query, type Intent } from "../src/map"
+import { interpret } from "../src/questions"
+
+const examples: Record<Intent, string> = {
+  understand: "Show the repository layout",
+  architecture: "Show entry points",
+  concept: "How does caching work?",
+  definitions: "Where is save defined?",
+  usages: "Where is save used?",
+  implementations: "What implements Store?",
+  hierarchy: "Show the hierarchy of Base",
+  flow: "How does x flow through run?",
+  references: "Find references to save",
+  callers: "Who calls save?",
+  callees: "What does run call?",
+  trace: "Trace callers of save",
+  tests: "Which tests call save?",
+  path: "How does run reach save?",
+  "call-tree": "Show the call tree for run",
+  "module-path": "Import path from main.ts to api.ts",
+  modules: "Show the module graph",
+  diagram: "Draw a dependency diagram",
+  boundaries: "Show module boundaries",
+  health: "Show module health",
+  cycles: "Find dependency cycles",
+  unused: "Find unused functions",
+  "unused-exports": "Show unused exports",
+  dependencies: "What does main.ts import?",
+  dependents: "Who imports api.ts?",
+  related: "Find files related to api.ts",
+  exports: "Show exports of api.ts",
+  extend: "Where can I extend save?",
+  debug: "Where should I debug save?",
+  test: "Find tests for save",
+  impact: "What changes if I rename save?",
+  error: "Where is RangeError thrown?",
+  routes: "Show routes",
+  config: "List config files",
+  history: "Show history of save in api.ts",
+  changes: "Which files changed?",
+  "changed-impact": "What is affected by my changes?",
+}
+
+test("all public intents have a question form and a literal escape hatch", () => {
+  expect(Object.keys(examples).sort()).toEqual([...validIntents].sort())
+  for (const [intent, query] of Object.entries(examples)) {
+    expect(interpret({ query }).intent).toBe(intent as Intent)
+    for (const options of [{ intent: "understand" as const }, { strict: true }, { match: "exact" as const }]) {
+      const input = { query, ...options }
+      expect(interpret(input)).toBe(input)
+    }
+  }
+})
+
+test("invalid paths, conflicts and incomplete questions stay literal", () => {
+  for (const input of [
+    { query: "Who imports ../api.ts?" },
+    { query: "Show history of save in /api.ts" },
+    { query: examples.history, scope: "main.ts" },
+    { query: examples.dependencies, scope: "lib" },
+    { query: examples.dependents, targetFile: "other.ts" },
+    { query: "Find unused" },
+    { query: "Show exports of several files" },
+  ])
+    expect(interpret(input)).toBe(input)
+  expect(interpret({ query: "Who imports src\\例🌱.ts?" })).toMatchObject({ targetFile: "src/例🌱.ts" })
+})
+
+test("file questions narrow a parent scope on the first page and on resume", () =>
+  fixture(async (root) => {
+    const src = join(root, "src")
+    await mkdir(src)
+    await writeFile(
+      join(src, "api.ts"),
+      Array.from({ length: 12 }, (_, i) => `export function save${i}(){}`).join("\n"),
+    )
+    await writeFile(join(src, "client.ts"), "import {save0} from './api'\nsave0()")
+    const page = async (input: Query) => JSON.parse(await search(root, { format: "json", ...input }))
+    const query = "Show exports of src/api.ts"
+    const first = await page({ query, scope: "src/", bytes: 384 })
+    expect(first.stop).toBe("output")
+    expect(first.hits[0].file).toBe("src/api.ts")
+    expect((await page({ query, scope: "other", cursor: first.cursor })).stop).toBe("invalid_cursor")
+    const second = await page({ query, scope: "src", cursor: first.cursor })
+    expect(second.hits[0].file).toBe("src/api.ts")
+    expect(second.hits[0].symbol).not.toBe(first.hits[0].symbol)
+    const deps = await page({ query: "What does src/client.ts import?", scope: "src" })
+    expect(deps.hits).toMatchObject([{ file: "src/client.ts", target: "src/api.ts" }])
+    const callers = await page({ query: "Who calls save0?", targetFile: "src\\api.ts" })
+    expect(callers.hits).toMatchObject([{ file: "src/client.ts", target: "src/api.ts:save0" }])
+    expect(interpret({ query: "Show history of save0 in src/api.ts", scope: "src" }).scope).toBe("src/api.ts")
+    for (const scope of ["/", "../src", "sr", "src-old"]) {
+      const input = { query, scope }
+      expect(interpret(input)).toBe(input)
+    }
+  }))
+
+async function fixture(check: (root: string) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), "carto-discovery-"))
+  try {
+    const files = {
+      "api.ts": "export function save(){}\nfunction secret(){}",
+      "other.ts": "export function save(){}\nexport function run(){save()}",
+      "main.ts":
+        "import {save} from './api'\nexport function run(){save()}\napp.get('/status', run)\nthrow new RangeError()",
+      "api.test.ts": "import {save} from './api'\nsave()",
+      "tsconfig.json": "{}",
+    }
+    await Promise.all(Object.entries(files).map(([path, content]) => writeFile(join(root, path), content)))
+    await check(root)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+const search = (root: string, input: Query) =>
+  map(root, input, async () => {}, AbortSignal.timeout(10000), { readOnly: true })
+
+test("file and project questions return focused evidence without extra arguments", () =>
+  fixture(async (root) => {
+    for (const [intent, result] of [
+      ["dependencies", "main.ts:1 imports api.ts"],
+      ["dependents", "main.ts:1 imports api.ts"],
+      ["related", "api.test.ts:1 companion api.ts"],
+      ["exports", "function save"],
+      ["architecture", "entry candidate"],
+      ["modules", "imports api.ts"],
+      ["diagram", '"main.ts" -> "api.ts"'],
+      ["health", "consumers="],
+      ["unused", "secret"],
+      ["unused-exports", "run"],
+      ["config", "tsconfig.json"],
+      ["routes", "/status"],
+      ["error", "main.ts:4 error origin"],
+    ] as const) {
+      const answer = await search(root, { query: examples[intent] })
+      expect(answer).toContain(result)
+      if (["dependencies", "dependents", "exports"].includes(intent)) expect(answer).not.toContain("other.ts")
+    }
+  }))
+
+test("ambiguous endpoints, missing names and empty searches have actionable, bounded hints", () =>
+  fixture(async (root) => {
+    const page = async (input: Query) => JSON.parse(await search(root, { format: "json", ...input }))
+    expect((await page({ query: examples.path })).hint).toContain("targetFile and toFile")
+    expect((await page({ query: examples.path, targetFile: "main.ts" })).hint).toContain("toFile")
+    expect((await page({ query: examples.path, targetFile: "main.ts", toFile: "api.ts" })).hint).toBeUndefined()
+    expect((await page({ query: "Who calls nope?" })).hint).toContain("references")
+    expect((await page({ query: "Who calls `it`?" })).hint).toContain("references")
+    for (const format of ["default", "pointer", "json"] as const) {
+      for (const query of ["What calls this function?", "What changes if I rename it?"]) {
+        const result = await search(root, { query, format, bytes: 128 })
+        expect(Buffer.byteLength(result)).toBeLessThanOrEqual(128)
+        expect(result).toContain("Name the symbol")
+      }
+      expect(await search(root, { query: examples.callers, format })).toContain("targetFile")
+    }
+    let current = await page({ query: examples.callers, steps: 2, bytes: 300 })
+    for (let i = 0; current.cursor && i < 20; i++)
+      current = await page({ query: examples.callers, cursor: current.cursor })
+    expect(current.stop).toBe("complete")
+    expect(current.hint).toContain("targetFile")
+  }))
+
+test("every intent handles empty and invalid scopes in all formats at both budget limits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-empty-"))
+  try {
+    for (const [intent, query] of Object.entries(examples))
+      for (const format of ["json", "default", "pointer"] as const)
+        for (const bytes of [128, 2048]) {
+          const bad = await search(root, { query: "absent", intent: intent as Intent, format, bytes, scope: "../bad" })
+          expect(Buffer.byteLength(bad)).toBeLessThanOrEqual(bytes)
+          expect(format === "json" ? JSON.parse(bad).stop : bad).toContain("invalid_scope")
+          const raw = await search(root, { query, format, bytes, include: ["**/*.ts"], cochange: false })
+          expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(bytes)
+          const stop = format === "json" ? JSON.parse(raw).stop : /^STOP (\w+)/m.exec(raw)?.[1]
+          expect(["no_matches", "invalid_scope", "partial"]).toContain(stop)
+          if (format === "json") expect(JSON.parse(raw).hits).toEqual([])
+        }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30000)

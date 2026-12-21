@@ -27,6 +27,22 @@ For each candidate, copy the table into its release report. Record the full comm
 
 ## 2. Accuracy
 
+Run `bun run bench:heldout ../labels.json > ../accuracy.jsonl` on reviewed, trusted Git checkouts. Paths are relative to the labels file. The input shape below illustrates one case; repeat across the required projects and languages. Supply every expected resolved hit for each query. Negative labels identify inspected non-calls at their potential target. Coordinates are one-based. Keep labels and logs outside the measured trees. Reviewers must check repository identity, coverage, label quality and independence. The runner verifies clean commits and scores observed returns, with a separate heuristic count.
+
+```json
+{
+  "reviewer": "reviewer name",
+  "projects": [{
+    "repository": "owner/project", "root": "./project", "commit": "full Git commit", "monorepo": true,
+    "cases": [{
+      "query": "save", "targetFile": "src/api.ts", "scope": "src",
+      "positive": [{"file":"src/client.ts","line":3,"col":1,"target":"src/api.ts:save"}],
+      "negative": [{"file":"src/client.ts","line":5,"col":9,"target":"src/api.ts:save"}]
+    }]
+  }]
+}
+```
+
 Retain the 210 TypeScript examples as a regression suite. Build a separate held-out set from at least three pinned external repositories, including a monorepo. For each language advertised with resolved caller support, label at least 100 real call sites and 100 negative examples across at least two projects. Include aliases, shadowing, same-name symbols, callbacks and indirect calls. For scanner-only languages, test each advertised capability on positive and negative examples and publish its limits.
 
 Have a reviewer independent of the implementation confirm labels before scoring. Compare complete result sets using query, caller path, line, column and target identity. Count incorrect targets as a false positive and a missed expected hit. Count duplicate returns as errors. Report heuristic results separately. For resolved callers require **precision ≥99% and recall ≥98% per supported language**. Publish TP, FP and FN counts: precision = TP/(TP+FP), recall = TP/(TP+FN). Missing denominators block scoring. Never use a pooled score to hide a failing language.
@@ -35,17 +51,21 @@ Have a reviewer independent of the implementation confirm labels before scoring.
 
 Use the [workload guide](workload.md) and run `bun run bench`, `bun run bench:workload` and `bun run bench:scale`. Include Carto and the external repositories. Pin the same queries, budgets, source revisions, machine and runtime for both versions. Alternate execution order. Verify answers and page completion before comparing speed.
 
-- Per workload and version, collect at least five fresh-process searches and five batches of 100 warm searches. Report first-search median, warm p50/p95/p99, peak process RSS, page count and total UTF-8 bytes across all pages. Record OS cache conditions. Use a measurement harness that collects the full sample count; the current 20-round workload script alone is insufficient.
+- Per workload and version, collect at least five fresh-process searches and five batches of 100 warm searches. Report first-search median, warm p50/p95/p99, peak process RSS, page count and total UTF-8 bytes across all pages. Record OS cache conditions. Use `bun run bench:paired` as described in the [workload guide](workload.md#paired-40-measurements) for the full caller sample count. The 20-round workload script alone is insufficient.
 - Compare medians of batch metrics. Require cold median, warm p50 and p95, peak RSS and total bytes within 10% of baseline for equivalent results. Investigate and record every p99 regression over 10%. Report workloads with changed answers separately and agree on an absolute budget before measuring them.
 - Require complete traversal of 10,000 synthetic files and correct path lookup in the 100,000-module graph. Report token counts only with the tokenizer and version named.
 
 ## 4. Compatibility
+
+`bun run test:host` builds, packs and installs the plugin, repeats the simulated host tests, then uses `opencode debug agents --standalone` in a temporary project to verify one Carto agent from the installed package directory. Record the CLI version. This registration check covers only part of the live host matrix.
 
 Run the full checks on Windows, macOS and Linux. Retain package smoke tests on Node 20, 22 and 24 unless a reviewed breaking change revises the supported matrix. Pin the oldest and newest supported OpenCode V2 versions at candidate freeze. Run the packed plugin on each supported host and OS combination in a clean project.
 
 Verify installation, single tool and agent registration, an actual caller query with known output, a denied read, cancellation, reload without duplicate registration, and cleanup. Save host versions, transcripts and pass/fail counts. The simulated host in `bun run test:installed` provides separate regression evidence.
 
 ## 5. Reliability
+
+Run `bun run bench:reliability > ../reliability.jsonl` for seeds 1–100 in each of four modes: disabled, memory, host fact storage and standalone persistence. Every seed checks parallel and foreign sessions, conflicting resumes, cancellation before and after consumption, restart, same-size and same-mtime edits, renames, deletion, recreation, eviction and fresh-scan parity. The CLI stops on failure and logs a replay command, for example `bun run bench:reliability 1 1 persistent`. CI runs one seed per mode as a smoke test.
 
 Run at least 100 seeded repetitions per scenario. Exercise parallel sessions, duplicate resumes, cancellation before and after cursor consumption, recovery, cache eviction, edits preserving size and timestamp, renames, deletion and recreation. Test caches disabled, memory reuse and supported persistent modes. Use `checkStale` for the content verification guarantee.
 
