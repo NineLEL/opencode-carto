@@ -745,8 +745,15 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 
     const loadIgnore = async (dir: string, prefix: string, fileName = ".gitignore") => {
       const file = join(dir, fileName)
-      negSnapshots.set(file, await snapshotPath(file))
+      // Use the same authorized observation for the snapshot and the read decision.
+      await authorize("glob", file)
       const stat = await lstat(file).catch(() => undefined)
+      negSnapshots.set(
+        file,
+        !stat || stat.isSymbolicLink()
+          ? { mtimeMs: -1, size: -1 }
+          : { mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs },
+      )
       if (!stat?.isFile() || stat.isSymbolicLink()) return
       await authorize("read", file)
       try {
@@ -1597,20 +1604,22 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           note("parse_incomplete")
         }
         if (parsed.reused) reused++
-        const declLines = parsed.decls
+        // Graph searches already have their symbols. Only declaration output
+        // and the opt-in persistent cache need to walk the source lines again.
+        const declLines = discovery || intent === "exports" || (usePersistent && canCache) ? parsed.decls : []
         const fileGraph: GraphFile = { ...parsed.graph, file: item.path, imports: [] }
         if (useGraph) graph.push(fileGraph)
         const collectedDecls: PersistedDecl[] = []
 
         for (const [i, decl] of declLines) {
-          const raw = rawLines[i]
-          const line = raw.trim().slice(0, 512)
           if (usePersistent && canCache) {
             collectedDecls.push({ line: i + 1, kind: decl.kind, name: decl.name, exported: decl.exported })
           }
           if (!discovery && intent !== "exports") continue
           if (exportedOnly && !decl.exported) continue
           if (kinds.size && !kinds.has(decl.kind.toLowerCase())) continue
+          const raw = rawLines[i]
+          const line = raw.trim().slice(0, 512)
           const weight = item.score + (focus.test(line) ? 6 : 0)
           const topLevel = raw === raw.trimStart() && (!/^(const|let|var)$/.test(decl.kind) || decl.exported)
           const nameScore =
@@ -1656,12 +1665,12 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             for (const imp of imports) {
               const resolved = await resolveImport(item.path, imp.specifier)
               if (!resolved) unresolved++
+              if (useGraph) fileGraph.imports.push({ ...imp, target: resolved })
+              if (graphOnly) continue
               if (resolved && !imp.typeOnly && !imp.reexport)
                 for (const binding of imp.bindings ?? []) {
                   if (!binding.typeOnly && binding.original !== "*") destinations.set(binding.local, resolved)
                 }
-              if (useGraph) fileGraph.imports.push({ ...imp, target: resolved })
-              if (graphOnly) continue
               const relLabel = imp.reexport ? "re-exports" : "imports"
               if (intent === "dependencies") {
                 if (
@@ -1825,16 +1834,31 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     if (useGraph && !queue.length && graph.length) {
       // Recheck the contributing inputs after the last read. A changed input
       // invalidates the combined result even when a query fits on one page.
-      for (const [path, saved] of negSnapshots) {
-        const current = await snapshotPath(path, saved.entries !== undefined)
-        if (
-          current.entries !== saved.entries ||
-          current.mtimeMs !== saved.mtimeMs ||
-          current.size !== saved.size ||
-          (saved.ctimeMs !== undefined && current.ctimeMs !== saved.ctimeMs)
-        )
-          return stopEarly("stale_cursor")
+      // Keep permission requests sequential. Batch only the authorized metadata
+      // reads; directory listings for deep checks stay bounded to one at a time.
+      const batch: [string, PathSnapshot][] = []
+      const unchanged = async () => {
+        const current = await Promise.all(batch.map(([path, saved]) => snapshot(path, saved.entries !== undefined)))
+        signal.throwIfAborted()
+        return current.every((now, i) => {
+          const saved = batch[i][1]
+          return (
+            now.entries === saved.entries &&
+            now.mtimeMs === saved.mtimeMs &&
+            now.size === saved.size &&
+            (saved.ctimeMs === undefined || now.ctimeMs === saved.ctimeMs)
+          )
+        })
       }
+      for (const [path, saved] of negSnapshots) {
+        await authorize("glob", path)
+        batch.push([path, saved])
+        if (batch.length === 16 || saved.entries !== undefined) {
+          if (!(await unchanged())) return stopEarly("stale_cursor")
+          batch.length = 0
+        }
+      }
+      if (batch.length && !(await unchanged())) return stopEarly("stale_cursor")
     }
     const clarification =
       resumed?.ambiguity ??

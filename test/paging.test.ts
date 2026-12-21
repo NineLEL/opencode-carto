@@ -174,6 +174,53 @@ test("a rename invalidates the previous directory snapshot", () =>
     expect((await readPage(root, 384, cursor)).stop).toBe("stale_cursor")
   }))
 
+test("graph validation rechecks missing ignore files and preserves the last partial batch", () =>
+  fixture(async (root) => {
+    // Force more than one batch, then change the ignore rules during the scan.
+    for (let i = 0; i < 10; i++) await writeFile(join(root, `extra${i}.ts`), "export const item = 1")
+    const input = { ...query, steps: 64, bytes: 2048 }
+    let changed = false
+    const result = await map(
+      root,
+      input,
+      async (action, path) => {
+        if (!changed && action === "read" && path.endsWith("caller0.ts")) {
+          await writeFile(join(root, ".cartoignore"), "caller0.ts\n")
+          changed = true
+        }
+      },
+      AbortSignal.timeout(10000),
+    )
+    expect(changed).toBe(true)
+    expect(JSON.parse(result).stop).toBe("stale_cursor")
+    const fresh = await map(root, input, async () => {}, AbortSignal.timeout(10000))
+    expect(fresh).not.toContain("caller0.ts")
+    expect(fresh).toContain("caller1.ts")
+  }))
+
+test("late permission denial and cancellation interrupt final graph validation", () =>
+  fixture(async (root) => {
+    for (const mode of ["deny", "cancel"]) {
+      const controller = new AbortController()
+      let scanned = false
+      const request = map(
+        root,
+        { ...query, steps: 64 },
+        async (action, path) => {
+          if (!path.endsWith("caller5.ts")) return
+          if (action === "read") scanned = true
+          if (action === "glob" && scanned) {
+            if (mode === "deny") throw Error("denied during recheck")
+            controller.abort(Error("cancelled during recheck"))
+          }
+        },
+        controller.signal,
+      )
+      await expect(request).rejects.toThrow(mode === "deny" ? "denied during recheck" : "cancelled during recheck")
+      expect(scanned).toBe(true)
+    }
+  }))
+
 test("checkStale detects a new caller even when the directory timestamps compare equal", () =>
   fixture(async (root) => {
     const input = { ...query, steps: 64, bytes: 384, checkStale: true }
