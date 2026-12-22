@@ -6,10 +6,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [4.0.0] - Unreleased
 
-### Changed
-
-- Graph searches without an explicit preset or step limit can visit 64 candidates per page instead of 24. This lets more searches return relationships on the first page. The default response budget remains 768 bytes. Set `preset: "normal"` in the query or `.carto.json` to keep the earlier traversal limit.
-
 ### Added
 
 - The question guide now covers all 37 intents, including module reports, imports, exports, routes, config, entry points, Git history and test discovery. Contextual hints help select an endpoint or retry incomplete searches.
@@ -30,6 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `balanced` and `preferred` add a short navigation recommendation to outgoing model requests when the Carto tool is available. Use `passive` to disable the recommendation.
+- Graph searches without an explicit preset or step limit can visit 64 candidates per page instead of 24. This lets more searches return relationships on the first page. The default response budget remains 768 bytes. Set `preset: "normal"` in the query or `.carto.json` to keep the earlier traversal limit.
 - **Breaking:** With no intent, Carto interprets common navigation questions as structured searches. Set `intent: "understand"` to preserve literal keyword searches. Explicit intents, strict and exact queries retain their meaning.
 - Tool descriptions now explain when to use Carto and when to delegate multi-file navigation. Set the plugin's `guidance` option to `passive`, `balanced` (default) or `preferred`.
 

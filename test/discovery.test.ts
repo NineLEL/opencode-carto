@@ -120,6 +120,41 @@ async function fixture(check: (root: string) => Promise<void>) {
 const search = (root: string, input: Query) =>
   map(root, input, async () => {}, AbortSignal.timeout(10000), { readOnly: true })
 
+test("descriptive origins trace a named destination without inventing a path", () => {
+  const query = "How does the request handler reach save?"
+  expect(interpret({ query })).toMatchObject({ query: "save", intent: "trace", match: "exact" })
+  expect(interpret({ query, strict: true }).query).toBe(query)
+  expect(interpret({ query, to: "other" }).query).toBe(query)
+  expect(interpret({ query: "How does run reach save?" }).intent).toBe("path")
+})
+
+test("concept queries prioritize source over same-named benchmark helpers without excluding them", () =>
+  fixture(async (root) => {
+    for (const dir of ["bench", "src"]) {
+      await mkdir(join(root, dir))
+      await writeFile(join(root, dir, "helpers.ts"), "export function hydrate() {}")
+    }
+    const response = await search(root, { intent: "concept", query: "hydrate", format: "json" })
+    expect(JSON.parse(response).hits.map((hit: { file: string }) => hit.file)).toEqual([
+      "src/helpers.ts",
+      "bench/helpers.ts",
+    ])
+  }))
+
+test("caller and trace searches show application edges before benchmark edges at the same hop", () =>
+  fixture(async (root) => {
+    for (const dir of ["bench", "src"]) {
+      await mkdir(join(root, dir))
+      await writeFile(join(root, dir, "client.ts"), "import {save} from '../api'\nexport function run(){save()}")
+    }
+    for (const intent of ["trace", "callers"] as const) {
+      const response = await search(root, { intent, query: "save", targetFile: "api.ts", format: "json", bytes: 4096 })
+      const files = JSON.parse(response).hits.map((hit: { file: string }) => hit.file)
+      expect(files).toContain("src/client.ts")
+      expect(files.indexOf("src/client.ts")).toBeLessThan(files.indexOf("bench/client.ts"))
+    }
+  }))
+
 test("unconfigured graphs reach beyond 24 candidates while respecting smaller explicit budgets", () =>
   fixture(async (root) => {
     for (let i = 0; i < 28; i++) await writeFile(join(root, `file${i}.ts`), "export const value = 1")

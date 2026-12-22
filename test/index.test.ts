@@ -149,6 +149,30 @@ test("limits only Carto and preserves tighter token budgets", async () => {
   }
 })
 
+test("navigation guidance is optional, scoped to available tools and idempotent", async () => {
+  for (const mode of [undefined, "balanced", "preferred", "passive"]) {
+    const f = fixture(mode)
+    const cleanup = await plugin.setup(f.ctx)
+    const original = { type: "text", text: "Respect project instructions" }
+    const system = [original]
+    const request = { agent: "build", options: { maxTokens: 900 }, tools: { grep: {}, carto: {} }, system }
+    f.hook({ ...request, tools: { grep: {} } } as Request)
+    f.hook({ ...request, agent: "carto", options: {}, tools: { carto: {} } } as Request)
+    expect(system).toEqual([original])
+    f.hook(request)
+    f.hook(request)
+    expect(system[0]).toBe(original)
+    expect(system.length).toBe(mode === "passive" ? 1 : 2)
+    if (mode !== "passive") {
+      expect(system[1].text).toContain("user and project instructions")
+      expect(system[1].text.startsWith("Start repository exploration")).toBe(mode === "preferred")
+    }
+    expect(request.options.maxTokens).toBe(900)
+    expect(Object.keys(request.tools)).toEqual(["grep", "carto"])
+    await cleanup!()
+  }
+})
+
 test("rolls back earlier registrations if setup fails", async () => {
   const f = fixture()
   Object.assign(f.ctx.session, {

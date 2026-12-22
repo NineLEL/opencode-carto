@@ -544,6 +544,9 @@ export function analyze(
         const conf = e.resolved ? "R" : "H"
         const label = e.call.reference ? "references" : test ? "tests" : "calls"
         const external = !e.to.startsWith(e.file + ":")
+        // Keep application callers visible when a benchmark calls the same API many times.
+        const auxiliary =
+          (intent === "callers" || intent === "trace") && (test || /(^|\/)bench(?:marks?)?\//i.test(e.file))
         hits.push({
           file: e.file,
           line: e.call.line,
@@ -553,7 +556,7 @@ export function analyze(
           kind: label,
           conf,
           hop,
-          score: 100 - hop * 5 - (e.resolved ? 0 : 20) + (external ? 2 : 0),
+          score: 100 - hop * 5 - (e.resolved ? 0 : 20) + (external ? 2 : 0) - (auxiliary ? 1 : 0),
           text: `${conf} ${e.file}:${e.call.line} hop=${hop} ${e.call.owner} ${label}${e.resolved ? "" : "?"} ${e.to}`,
         })
       }

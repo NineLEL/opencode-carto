@@ -136,6 +136,13 @@ export function interpret(input: Query): Query {
     if (input.to !== undefined && input.to !== destination) return input
     return { ...input, query: source, targetFile: source, toFile: destination, intent: "module-path" }
   }
+  // A descriptive origin gives us no source identifier. Trace the known
+  // destination and let the caller inspect the resolved upstream edges.
+  const upstream = /^how does (?:the|a|an) [\p{L}\p{N}_ -]+ reach (\S+)$/iu.exec(question)
+  if (upstream && input.to === undefined && input.toFile === undefined && input.targetFile === undefined) {
+    const query = symbolName(upstream[1])
+    if (query) return { ...input, query, intent: "trace", match: input.match ?? "exact" }
+  }
   const path =
     /^how does (\S+) reach (\S+)$/i.exec(question) ?? /^(?:show )?(?:the )?path from (\S+) to (\S+)$/i.exec(question)
   if (path) {

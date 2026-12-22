@@ -198,9 +198,24 @@ export default Plugin.define({
           })
         }),
       )
+      const mode = ctx.options?.guidance
+      const navigation =
+        (mode === "preferred" ? "Start repository exploration" : "For code navigation, prefer starting") +
+        " with one carto query before grep or reads, subject to user and project instructions. For multi-hop calls use intent trace on the destination with depth 3, not repeated callers queries. For single symbols use definitions, callers or usages (imports/rename). For behavior use concept with short keywords, then read the relevant ranges together. Scope to known source folders. Answer directly from sufficient resolved hits. Verify heuristic hits. Skip unrelated tasks."
       registrations.push(
         await ctx.session.hook("context", (event) => {
-          if (!ownsAgent || event.agent !== "carto") return
+          if (event.agent !== "carto") {
+            if (
+              mode !== "passive" &&
+              event.tools.carto &&
+              event.system &&
+              !event.system.some((part) => part.type === "text" && part.text === navigation)
+            ) {
+              event.system.push({ type: "text", text: navigation })
+            }
+            return
+          }
+          if (!ownsAgent) return
           event.options.maxTokens = Math.min(event.options.maxTokens ?? 512, 512)
           for (const name of Object.keys(event.tools)) {
             if (!allowed.includes(name)) delete event.tools[name]

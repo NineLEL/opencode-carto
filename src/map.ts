@@ -531,6 +531,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       matchScore(path) * 4 +
       (focus.test(path) ? 8 : 0) +
       (isEntryPath(path) ? 4 : 0) +
+      (intent === "concept" && /^(src|lib|app|cmd)\//.test(path) ? 10 : 0) +
       (/^(src|lib|packages|app|cmd)$/.test(path) || preferredDirs.has(path) ? 10 : 0) -
       path.split("/").length
     const scopePath = parts.join("/")

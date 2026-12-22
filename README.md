@@ -52,7 +52,7 @@ These are supported question patterns. Unrecognized wording stays a keyword sear
 
 Try `{"query":"Who calls loadCartoConfig?","scope":"src"}` in this repository. Look for `map` in `src/map.ts`. Repeat the same question with the latest cursor for more results. For a literal keyword search use `intent: "understand"`. Explicit intents, strict searches and exact matching disable question interpretation.
 
-The optional plugin setting `guidance` controls the tool description. `balanced` describes suitable tasks, `passive` lists capabilities and `preferred` suggests starting with Carto. These settings leave permissions, other tools and project files alone. Example entry for a local build:
+The optional plugin setting `guidance` controls the tool description and a short navigation recommendation in outgoing model requests where `carto` is available. The default `balanced` recommends Carto for code navigation. `preferred` suggests starting repository exploration with Carto. `passive` keeps the tool and subagent available without adding a recommendation to the request. User and project instructions take precedence. These settings leave permissions, other tools, chat history and project files alone. Example entry for a local build:
 
 ```json
 {"plugins":[{"package":"/absolute/path/to/opencode-carto","options":{"guidance":"preferred"}}]}
