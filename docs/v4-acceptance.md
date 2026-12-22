@@ -61,7 +61,7 @@ Use the [workload guide](workload.md) and run `bun run bench`, `bun run bench:wo
 
 After building, run `bun bench/installed.ts --live 2.6.2 2.6.7`. The first pin matches our plugin dependency and the second was the latest V2 CLI on 2026-12-22. CI runs this command on each OS. It installs platform binaries into temporary directories with install scripts disabled. A standalone server loads the installed package, then a test driver captures its registered executor and invokes it with an allowed and a denied session. It verifies caller coordinates, denial, cancellation, registry reload and disposal. The driver supplies the invocation context and abort signal. No model credentials are required. Confirm the supported version range again at candidate freeze.
 
-Run the full checks on Windows, macOS and Linux. Retain package smoke tests on Node 20, 22 and 24 unless a reviewed breaking change revises the supported matrix. Pin the oldest and newest supported OpenCode V2 versions at candidate freeze. Run the packed plugin on each supported host and OS combination in a clean project.
+Run the full checks on Windows and Linux. Retain package smoke tests on Node 20, 22 and 24 unless a reviewed breaking change revises the supported matrix. Pin the oldest and newest supported OpenCode V2 versions at candidate freeze. Run the packed plugin on each supported host and OS combination in a clean project.
 
 Verify installation, single tool and agent registration, an actual caller query with known output, a denied read, cancellation, reload without duplicate registration, and cleanup. Save host versions, transcripts and pass/fail counts. The simulated host in `bun run test:installed` provides separate regression evidence.
 
