@@ -33,6 +33,7 @@ type Call = {
   receiver?: string
   local?: string
   reference?: boolean
+  construct?: boolean
 }
 export type GraphFile = {
   classes?: { name: string; parent?: string; exports: string[] }[]
@@ -319,6 +320,7 @@ export function analyze(
       }
     for (const c of f.calls) {
       const binding = bindings.get(c.className ?? c.receiver ?? c.name)
+      if (intent === "callers" && c.construct) continue
       if (c.reference && intent !== "references" && intent !== "unused") continue
       if (c.receiver && !c.local && (c.className || binding?.original !== "*")) {
         const result = methodOwner(f, c.className ?? c.receiver, c.name, c.staticAccess ?? !c.className)

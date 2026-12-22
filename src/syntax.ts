@@ -51,6 +51,7 @@ export function parseTypeScript(file: string, text: string) {
   const { source, checker, incomplete } = bind(file, text)
   const decls: [number, DeclInfo][] = []
   const graph: GraphFile = { file, symbols: [], calls: [], imports: [] }
+  const constructions = new Set<ts.Identifier>()
   const pos = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source))
   const definitions = new Map<ts.Node, GraphFile["symbols"][number]>()
   const names = new Set<string>()
@@ -157,6 +158,10 @@ export function parseTypeScript(file: string, text: string) {
     else if (ts.isModuleDeclaration(node)) declare(node.name.text, "namespace")
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const e = unwrapCallee(node.expression)
+      if (ts.isNewExpression(node)) {
+        if (ts.isIdentifier(e)) constructions.add(e)
+        else if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name)) constructions.add(e.name)
+      }
       const arg = node.arguments?.[0]
       if (
         (e.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(e) && e.text === "require")) &&
@@ -210,7 +215,8 @@ export function parseTypeScript(file: string, text: string) {
   }
   for (const decl of topLevel) if (aliases.has(decl.name)) decl.exported = true
   for (const { token, owner, receiver, reference } of pending) {
-    const decl = checker.getSymbolAtLocation(token)?.valueDeclaration
+    const symbol = checker.getSymbolAtLocation(token)
+    const decl = symbol?.valueDeclaration
     const local = decl && definitions.get(decl)
     if (local) local.referenced = true
     // A parameter or non-callable local shadows any same-named import/global.
@@ -260,6 +266,7 @@ export function parseTypeScript(file: string, text: string) {
       className,
       staticAccess,
       local: local?.name,
+      construct: constructions.has(token) || undefined,
       reference,
     })
   }

@@ -140,6 +140,20 @@ test("root navigation returns import and rename evidence on the first page", () 
     expect(await search(root, { query, scope: "../src", intent: "references" })).toContain("invalid_scope")
   }))
 
+test("ordinary callers distinguish construction from direct invocation", () =>
+  fixture(async (root) => {
+    await writeFile(join(root, "factory.js"), "export function Factory() {}")
+    await writeFile(
+      join(root, "client.js"),
+      "import { Factory as Make } from './factory.js'\nnew Make()\nnew (Make)()\nMake()",
+    )
+    const query = "Factory"
+    const calls = JSON.parse(await search(root, { query, intent: "callers", format: "json" }))
+    expect(calls.hits.map((h: { line: number }) => h.line)).toEqual([4])
+    const uses = JSON.parse(await search(root, { query, intent: "usages", format: "json", bytes: 4096 }))
+    expect(uses.hits.some((h: { kind: string }) => h.kind === "constructs")).toBe(true)
+  }))
+
 test("descriptive origins trace a named destination without inventing a path", () => {
   const query = "How does the request handler reach save?"
   expect(interpret({ query })).toMatchObject({ query: "save", intent: "trace", match: "exact" })
