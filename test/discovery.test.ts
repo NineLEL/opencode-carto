@@ -140,6 +140,35 @@ test("root navigation returns import and rename evidence on the first page", () 
     expect(await search(root, { query, scope: "../src", intent: "references" })).toContain("invalid_scope")
   }))
 
+test("old host facts expire on upgrade and current facts survive a fresh session", async () => {
+  const { createHash } = await import("node:crypto")
+  const { factStore } = await import("../src/facts")
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex")
+  const root = "/project"
+  const file = "client.js"
+  const content = "new Make()\nMake()"
+  const calls = [1, 2].map((line) => ({ name: "Make", line, col: line === 1 ? 5 : 1, owner: "run" }))
+  const graph = { file, calls, symbols: [], imports: [] }
+  let value = JSON.stringify({
+    id: digest(`syntax-v3\0${root}\0${file}`),
+    time: Date.now(),
+    hash: digest(content),
+    checksum: digest(JSON.stringify(graph)),
+    graph,
+  })
+  const storage = {
+    get: async () => value,
+    set: async (_key: string, data: string) => {
+      value = data
+    },
+  }
+  const store = () => factStore(storage, root, AbortSignal.timeout(5000), 60000, 1)
+  expect(await store().read(file, content)).toBeUndefined()
+  const fresh = { ...graph, calls: [{ ...calls[0], construct: true }, calls[1]] }
+  await store().write(file, content, fresh)
+  expect(await store().read(file, content)).toEqual(fresh)
+})
+
 test("ordinary callers distinguish construction from direct invocation", () =>
   fixture(async (root) => {
     await writeFile(join(root, "factory.js"), "export function Factory() {}")
@@ -151,7 +180,18 @@ test("ordinary callers distinguish construction from direct invocation", () =>
     const calls = JSON.parse(await search(root, { query, intent: "callers", format: "json" }))
     expect(calls.hits.map((h: { line: number }) => h.line)).toEqual([4])
     const uses = JSON.parse(await search(root, { query, intent: "usages", format: "json", bytes: 4096 }))
-    expect(uses.hits.some((h: { kind: string }) => h.kind === "constructs")).toBe(true)
+    expect(uses.hits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ line: 2, kind: "constructs" }),
+        expect.objectContaining({ line: 3, kind: "constructs" }),
+        expect.objectContaining({ line: 4, kind: "calls" }),
+      ]),
+    )
+    const refs = JSON.parse(await search(root, { query, intent: "references", format: "json", bytes: 4096 }))
+    expect(refs.hits.map((h: { line: number }) => h.line).sort()).toEqual([2, 3, 4])
+    await writeFile(join(root, "client.js"), "import * as api from './factory.js'\nnew api.Factory(api.Factory())")
+    const nested = JSON.parse(await search(root, { query, intent: "callers", format: "json" }))
+    expect(nested.hits).toMatchObject([{ line: 2, col: 21 }])
   }))
 
 test("descriptive origins trace a named destination without inventing a path", () => {

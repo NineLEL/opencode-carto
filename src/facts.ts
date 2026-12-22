@@ -8,7 +8,8 @@ const maxBytes = 64 * 1024
 // Host-owned direct-mapped cache. Collisions evict a slot, never match another
 // path. Store only syntax facts; imports must be resolved again for each query.
 export function factStore(storage: IndexStorage, root: string, signal: AbortSignal, maxAge: number, limit: number) {
-  const identity = (file: string) => digest(`syntax-v3\0${root}\0${file}`)
+  // v3 facts lack the constructor marker even when the source is unchanged.
+  const identity = (file: string) => digest(`syntax-v4\0${root}\0${file}`)
   const slot = (id: string) => `graph/v1/${parseInt(id.slice(0, 8), 16) % Math.min(512, limit)}`
   return {
     async read(file: string, content: string): Promise<GraphFile | undefined> {

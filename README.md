@@ -52,6 +52,8 @@ These are supported question patterns. Unrecognized wording stays a keyword sear
 
 Try `{"query":"Who calls loadCartoConfig?","scope":"src"}` in this repository. Look for `map` in `src/map.ts`. Repeat the same question with the latest cursor for more results. For a literal keyword search use `intent: "understand"`. Explicit intents, strict searches and exact matching disable question interpretation.
 
+For JavaScript and TypeScript, `callers` finds ordinary invocations such as `Factory()`. Use `usages` to distinguish `new Factory()` (`constructs`) from an ordinary call (`calls`). `references` and graph traversals retain construction edges and may display them as calls. When `CARTO_PERSIST_INDEX=1` is enabled, the first search after upgrading rebuilds older host syntax facts as needed, even for unchanged files. No manual cache deletion is required.
+
 The optional plugin setting `guidance` controls the tool description and a short navigation recommendation in outgoing model requests where `carto` is available. The default `balanced` recommends Carto for code navigation. `preferred` suggests starting repository exploration with Carto. `passive` keeps the tool and subagent available without adding a recommendation to the request. User and project instructions take precedence. These settings leave permissions, other tools, chat history and project files alone. Example entry for a local build:
 
 ```json

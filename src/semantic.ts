@@ -108,7 +108,8 @@ export function semanticReport(
           record(n, "definition", n.text)
         if (mode === "usages" && !definition && selected(s)) {
           const p = n.parent
-          const reference = ts.isPropertyAccessExpression(p) && p.name === n ? p : n
+          let reference: ts.Node = ts.isPropertyAccessExpression(p) && p.name === n ? p : n
+          while (ts.isParenthesizedExpression(reference.parent)) reference = reference.parent
           const parent = reference.parent
           const kind =
             ts.isCallExpression(parent) && parent.expression === reference
