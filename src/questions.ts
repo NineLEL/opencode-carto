@@ -106,6 +106,7 @@ export function interpret(input: Query): Query {
     const query = symbolName(history[1])
     const scope = moduleName(history[2])
     if (!query || !scope || !inScope(scope, input.scope)) return input
+    if (input.targetFile !== undefined && input.targetFile !== scope) return input
     return { ...input, intent: "history", query, scope }
   }
   for (const [pattern, intent] of files) {

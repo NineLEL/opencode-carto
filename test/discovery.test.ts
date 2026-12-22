@@ -61,6 +61,7 @@ test("invalid paths, conflicts and incomplete questions stay literal", () => {
     { query: "Who imports ../api.ts?" },
     { query: "Show history of save in /api.ts" },
     { query: examples.history, scope: "main.ts" },
+    { query: "Show history of save in src/api.ts", targetFile: "src/other.ts" },
     { query: examples.dependencies, scope: "lib" },
     { query: examples.dependents, targetFile: "other.ts" },
     { query: "Find unused" },
@@ -68,6 +69,11 @@ test("invalid paths, conflicts and incomplete questions stay literal", () => {
   ])
     expect(interpret(input)).toBe(input)
   expect(interpret({ query: "Who imports src\\例🌱.ts?" })).toMatchObject({ targetFile: "src/例🌱.ts" })
+  expect(interpret({ query: "Show history of save in src/api.ts", targetFile: "src/api.ts" })).toMatchObject({
+    intent: "history",
+    scope: "src/api.ts",
+    query: "save",
+  })
 })
 
 test("file questions narrow a parent scope on the first page and on resume", () =>
