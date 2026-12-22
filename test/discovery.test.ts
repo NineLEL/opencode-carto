@@ -120,6 +120,20 @@ async function fixture(check: (root: string) => Promise<void>) {
 const search = (root: string, input: Query) =>
   map(root, input, async () => {}, AbortSignal.timeout(10000), { readOnly: true })
 
+test("root navigation returns import and rename evidence on the first page", () =>
+  fixture(async (root) => {
+    const query = "save"
+    const scope = "."
+    const imports = await search(root, { query, scope, intent: "usages", peek: 1, targetFile: "api.ts" })
+    expect(imports).toContain("main.ts:1 save imports api.ts:save")
+    expect(imports).toContain("main.ts:2 save calls api.ts:save")
+    for (const depth of [2, 3]) {
+      const refs = await search(root, { query, scope, intent: "references", depth, peek: depth })
+      expect(refs).toContain("main.ts:2")
+    }
+    expect(await search(root, { query, scope: "../src", intent: "references" })).toContain("invalid_scope")
+  }))
+
 test("descriptive origins trace a named destination without inventing a path", () => {
   const query = "How does the request handler reach save?"
   expect(interpret({ query })).toMatchObject({ query: "save", intent: "trace", match: "exact" })

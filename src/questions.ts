@@ -75,6 +75,7 @@ function inScope(file: string, scope?: string) {
 }
 
 export function prepareQuery(input: Query, meta?: CursorMeta): Query {
+  if (input.scope === ".") input = { ...input, scope: "" }
   if (input.targetFile?.includes("\\")) input = { ...input, targetFile: input.targetFile.replace(/\\/g, "/") }
   if (input.toFile?.includes("\\")) input = { ...input, toFile: input.toFile.replace(/\\/g, "/") }
   if (!meta) return interpret(input)
