@@ -23,6 +23,11 @@ try {
   const entry = Bun.resolveSync("opencode-carto", dir)
   run(["test", "test/index.test.ts"], root, { ...process.env, CARTO_TEST_INSTALLED: pathToFileURL(entry).href })
   if (process.argv.includes("--host")) run(["bench/host.ts", join(dir, "node_modules", "opencode-carto")], root)
+  if (process.argv[2] === "--live") {
+    const versions = process.argv.slice(3)
+    if (!versions.length) throw Error("Specify at least one OpenCode V2 version")
+    for (const version of versions) run(["bench/live.mjs", join(dir, "node_modules", "opencode-carto"), version], root)
+  }
 } finally {
   await rm(dir, { recursive: true, force: true })
 }

@@ -19,6 +19,8 @@ jobs:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
       - run: bun run release:verify
+      - name: Test packed plugin with live OpenCode V2 hosts
+        run: bun bench/installed.ts --live 2.6.2 2.6.7
       - run: bun run bench:reliability 1
       - run: bun run bench
       - run: bun run bench:workload

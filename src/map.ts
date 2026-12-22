@@ -388,19 +388,23 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const rawPreset = input.preset ?? meta?.preset ?? config.preset
     const isAdaptive = Boolean(input.adaptive ?? meta?.adaptive) || rawPreset === "auto"
     const presetObj = resolvePreset(rawPreset)
-    const ceilingSteps = limit(input.steps ?? meta?.steps, 1, 64, presetObj.steps)
+    const effectiveIntentRaw = input.intent ?? (meta?.intent as Intent | undefined) ?? "understand"
+    const intent: Intent = validIntents.has(effectiveIntentRaw) ? effectiveIntentRaw : "understand"
+    const graphOnly = graphIntents.has(intent)
+    // Graph queries cannot emit edges until traversal finishes. Give an
+    // unconfigured search the full traversal allowance without increasing its
+    // response size. An explicit preset (including normal) still sets both.
+    const defaultSteps = rawPreset === undefined && graphOnly ? resolvePreset("full").steps : presetObj.steps
+    const ceilingSteps = limit(input.steps ?? meta?.steps, 1, 64, defaultSteps)
     const ceilingBytes = limit(input.bytes ?? meta?.bytes, 128, 2048, presetObj.bytes)
     const ceilingRows =
       input.bytes !== undefined || input.steps !== undefined
         ? Math.max(presetObj.rows, Math.min(32, Math.ceil(ceilingBytes / 64)))
         : presetObj.rows
 
-    const effectiveIntentRaw = input.intent ?? (meta?.intent as Intent | undefined) ?? "understand"
-    const intent: Intent = validIntents.has(effectiveIntentRaw) ? effectiveIntentRaw : "understand"
     const zoom: 0 | 1 | 2 = input.zoom ?? meta?.zoom ?? 1
     const matchMode: MatchMode = input.match ?? (meta?.match as MatchMode | undefined) ?? "auto"
     const showSignatures = input.signatures ?? meta?.signatures ?? false
-    const graphOnly = graphIntents.has(intent)
     const store =
       graphOnly && !semanticIntents.some((name) => name === intent) && cacheEnabled && options?.indexStorage
         ? factStore(options.indexStorage, base, signal, maxAgeMs, maxCacheEntries)

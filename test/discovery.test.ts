@@ -120,6 +120,33 @@ async function fixture(check: (root: string) => Promise<void>) {
 const search = (root: string, input: Query) =>
   map(root, input, async () => {}, AbortSignal.timeout(10000), { readOnly: true })
 
+test("unconfigured graphs reach beyond 24 candidates while respecting smaller explicit budgets", () =>
+  fixture(async (root) => {
+    for (let i = 0; i < 28; i++) await writeFile(join(root, `file${i}.ts`), "export const value = 1")
+    const query = "Who calls save?"
+    for (const input of [
+      { query },
+      { query: "save", intent: "callers" as const },
+      { query: "Where is save defined?" },
+      { query: "How does run reach save?", targetFile: "main.ts", toFile: "api.ts" },
+    ]) {
+      const raw = await search(root, { ...input, format: "json" })
+      expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(768)
+      const page = JSON.parse(raw)
+      expect(page.stop).toBe("complete")
+      expect(page.hits.length).toBeGreaterThan(0)
+    }
+    expect(await search(root, { query, preset: "normal" })).toContain("STOP steps 24/24")
+    expect(await search(root, { query, steps: 3 })).toContain("STOP steps 3/3")
+    expect(await search(root, { query: "absent" })).toContain("STOP steps 24/24")
+    await writeFile(join(root, ".carto.json"), JSON.stringify({ preset: "quick" }))
+    const page = JSON.parse(await search(root, { query, format: "json" }))
+    expect(page.stop).toBe("steps")
+    expect(page.cursor).toBeTruthy()
+    expect(await search(root, { query, cursor: page.cursor })).toContain("main.ts")
+    expect(await search(root, { query, steps: 64, bytes: 128, format: "json" })).toContain('"output"')
+  }))
+
 test("file and project questions return focused evidence without extra arguments", () =>
   fixture(async (root) => {
     for (const [intent, result] of [

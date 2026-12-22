@@ -211,7 +211,7 @@ Run `bun run bench:compare` to print the JSON results or `bun run bench:compare 
 | `depth` | `integer` (1–8) | `3` | Maximum call hops. `callers` and `callees` default to one hop. |
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
 | `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full" \| "auto"` | `"normal"` | Budget preset controlling default `steps`, `bytes`, and row cap (`"auto"` enables adaptive sizing). |
-| `steps` | `integer` (1–64) | preset | Traversal candidates processed per page. Directory enumeration, permissions, cache validation, Git, LSP and resolution are additional work. |
+| `steps` | `integer` (1–64) | 64 for graph searches, otherwise preset | Traversal candidates per page. An explicit preset in the query or `.carto.json` sets the default for all searches. Explicit `steps` wins. Directory enumeration, permissions, cache validation, Git, LSP and resolution are additional work. |
 | `bytes` | `integer` (128–2048) | preset | Max UTF-8 response size including footers (hard ceiling when `adaptive` / `"auto"`). |
 | `ext` | `string[]` (max 12) | all supported | File extensions to include (e.g. `["ts", "go"]`). |
 | `match` | `"auto" \| "exact" \| "prefix" \| "fuzzy"` | `"auto"` | Identifier matching strategy. |
@@ -232,6 +232,8 @@ Run `bun run bench:compare` to print the JSON results or `bun run bench:compare 
 | `checkStale` | `boolean` | `false` | Verify cached stamps and content hashes against disk before serving. |
 | `adaptive` | `boolean` | `false` | Start with conservative effective `steps`/`bytes` and expand within ceilings on ambiguity. |
 | `cochange` | `boolean` | `false` | Boost files co-changed in recent `git log` history (auto-used in `related`/`impact`). |
+
+Graph searches such as `callers`, `path`, `definitions` and `usages` need to visit the scope before returning relationships. With no budget settings they can visit up to 64 candidates while retaining the normal 768-byte response budget. Set `preset: "normal"` for the previous 24-step limit. When the source folder is known, use `scope` to keep the search focused and include all relevant callers.
 
 ### Intents
 
@@ -351,6 +353,7 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
+| `4.0.0` (candidate) | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.2.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.1.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
