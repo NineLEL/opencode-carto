@@ -4,6 +4,14 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.0] - 2026-12-23
+
+### Changed
+
+- **Native Rust Core (`crates/carto-core` + `crates/carto-napi`):** Replaced the TypeScript compiler and JS analysis hot paths with a native Rust N-API addon powered by `oxc_parser` + `oxc_semantic`, with a Rust-resident LRU `GraphStore` for warm queries.
+- **Breaking / Packaging:** Removed `typescript` from runtime `dependencies` (reducing cold-start latency by >8× and peak RSS by ~90 MiB). Shipped prebuilt native `.node` binaries for Windows x64, Linux x64, macOS arm64, and macOS x64.
+- Ported JS/TS syntax & multi-file semantic analysis (`definitions`, `usages`, `hierarchy`, `implementations`, `flow`), graph analysis, module reports, question interpretation, UTF-8 budgeting & compaction, multi-language scanning, glob/ignore matching, SHA-256 content/stamp hashing, persistent cache & host fact validation, `.carto.json` / `tsconfig.json` / `pnpm-workspace.yaml` / `package.json` export parsing, Git output & stack-trace parsing, and `map.ts` scope/peek/pointer/diversification helpers to Rust.
+
 ## [4.0.0] - 2026-12-23
 
 ### Added

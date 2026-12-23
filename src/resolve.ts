@@ -1,6 +1,7 @@
 import { lstat, open, realpath } from "node:fs/promises"
 import { dirname, join, relative, isAbsolute } from "node:path"
 import { normalizePosix } from "./glob"
+import { native } from "./native"
 
 export interface TsPaths {
   baseUrl: string
@@ -32,36 +33,14 @@ export async function loadTsPaths(
     const handle = await open(file, "r")
     const buf = Buffer.alloc(131072)
     const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
-    const text = buf
-      .toString("utf8", 0, bytesRead)
-      .replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (token) => (token.startsWith('"') ? token : ""))
-      .replace(/,\s*([}\]])/g, "$1")
-    const parsed = JSON.parse(text) as {
-      extends?: string
-      compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> }
-    }
-    const co = parsed?.compilerOptions
-    if (!co?.paths && typeof parsed?.extends === "string" && /^\.{1,2}[/\\]/.test(parsed.extends)) {
-      const parent = join(dirname(file), parsed.extends + (parsed.extends.endsWith(".json") ? "" : ".json"))
+    const parsed = native.parseTsConfig(buf.toString("utf8", 0, bytesRead))
+    if (!parsed) return undefined
+    if (parsed.extendsRel) {
+      const parent = join(dirname(file), parsed.extendsRel)
       return loadTsPaths(base, authorize, signal, root, parent, depth + 1)
     }
-    if (!co?.paths && !co?.baseUrl) return undefined
-    const baseUrl = normalizePosix(co.baseUrl ?? ".")
-      .replace(/^\.\//, "")
-      .replace(/\/+$/, "")
-    const paths = Object.entries(co.paths ?? {})
-      .slice(0, 64)
-      .map(([pattern, targets]) => ({
-        pattern,
-        targets: Array.isArray(targets) ? targets.filter((t) => typeof t === "string").slice(0, 8) : [],
-      }))
-    paths.sort(
-      (a, b) =>
-        Number(a.pattern.includes("*")) - Number(b.pattern.includes("*")) ||
-        b.pattern.split("*")[0].length - a.pattern.split("*")[0].length,
-    )
-    if (co.baseUrl) paths.push({ pattern: "*", targets: ["*"] })
-    return { baseUrl: join(relative(base, dirname(file)), baseUrl), paths }
+    if (parsed.baseUrl === undefined || !parsed.paths) return undefined
+    return { baseUrl: join(relative(base, dirname(file)), parsed.baseUrl), paths: parsed.paths }
   } catch {
     signal.throwIfAborted()
     return undefined
@@ -133,15 +112,9 @@ export async function resolveModule(
 }
 
 export function stemName(relPath: string): string {
-  const slash = relPath.lastIndexOf("/")
-  const base = slash >= 0 ? relPath.slice(slash + 1) : relPath
-  return base
-    .replace(/\.(?:test|spec|stories|types|d|min|generated)\.[^.]+$/i, "")
-    .replace(/\.[^.]+$/, "")
-    .toLowerCase()
+  return native.stemName(relPath)
 }
 
 export function isCompanionFile(targetFile: string, candidateFile: string): boolean {
-  if (targetFile === candidateFile) return false
-  return stemName(targetFile) === stemName(candidateFile) && stemName(targetFile).length > 0
+  return native.isCompanionFile(targetFile, candidateFile)
 }

@@ -1,6 +1,7 @@
 import type { IgnoreRule } from "./glob"
 import type { GraphFile } from "./graph"
 import type { FileStamp, PathSnapshot } from "./cache"
+import { native } from "./native"
 import { randomBytes } from "node:crypto"
 
 export type BudgetPreset = "tiny" | "quick" | "normal" | "deep" | "full" | "auto"
@@ -15,8 +16,7 @@ export const PRESETS: Record<FixedPreset, { steps: number; bytes: number; rows: 
 }
 
 export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: number; rows: number } {
-  if (!preset || preset === "auto") return PRESETS.normal
-  return PRESETS[preset] ?? PRESETS.normal
+  return native.resolvePreset(preset ?? null)
 }
 
 export interface CursorMeta {
@@ -150,39 +150,9 @@ export function peekCursor(id: string | undefined): CursorState | undefined {
 }
 
 export function sliceUtf8(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || !text) return ""
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text
-  let used = 0
-  let out = ""
-  for (const ch of text) {
-    const cost = Buffer.byteLength(ch, "utf8")
-    if (used + cost > maxBytes) break
-    out += ch
-    used += cost
-  }
-  return out
+  return native.sliceUtf8(text, maxBytes)
 }
 
 export function compactRows(rows: string[]): string[] {
-  if (rows.length < 2) return rows
-  const paths = rows
-    .map((r) => /^(?:D|H|R) ([^:]+?)(?::\d+|\/(?: directory)?$)/.exec(r)?.[1])
-    .filter((p): p is string => Boolean(p))
-  if (paths.length !== rows.length) return rows
-  const dirs = paths.map((p) => {
-    const slash = p.lastIndexOf("/")
-    return slash >= 0 ? p.slice(0, slash + 1) : ""
-  })
-  const common = dirs.reduce((acc, d) => {
-    let i = 0
-    while (i < acc.length && i < d.length && acc[i] === d[i]) i++
-    const cut = acc.slice(0, i)
-    const slash = cut.lastIndexOf("/")
-    return slash >= 0 ? cut.slice(0, slash + 1) : ""
-  })
-  if (!common || common.length < 4) return rows
-  const stripped = rows.map((r) => r.replace(` ${common}`, " ./"))
-  const header = `@ ${common}`
-  const saved = (Buffer.byteLength(common) - 2) * rows.length
-  return saved > Buffer.byteLength(header) + 1 ? [header, ...stripped] : rows
+  return native.compactRows(rows)
 }

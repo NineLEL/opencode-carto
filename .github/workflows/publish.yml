@@ -14,11 +14,47 @@ permissions:
   id-token: write
 
 jobs:
+  build-native:
+    if: github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            name: carto.linux-x64-gnu.node
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: carto.win32-x64-msvc.node
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            name: carto.darwin-arm64.node
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            name: carto.darwin-x64.node
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build native addon (${{ matrix.name }})
+        run: node scripts/build-native.mjs --target ${{ matrix.target }} --name ${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carto-native-${{ matrix.target }}
+          path: native/${{ matrix.name }}
+
   publish:
     if: github.ref_type == 'tag'
+    needs: build-native
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -28,11 +64,22 @@ jobs:
       - name: Verify tag matches package version
         if: github.ref_type == 'tag'
         run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: carto-native-*
+          merge-multiple: true
+          path: native
+      - name: Verify downloaded native binaries
+        run: ls -lh native/
       - run: bun install --frozen-lockfile
-      - run: bun run release:verify
-      - run: bun run bench:scale
-      - run: bun run bench:workload
-      - run: bun run bench
+      - name: Verify release package with prebuilt native binaries
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: |
+          bun run release:verify
+          bun run bench:scale
+          bun run bench:workload
+          bun run bench
       - name: Preview package tarball
         run: npm pack --dry-run
       - name: Publish to npm with provenance

@@ -1,6 +1,6 @@
 # opencode-carto
 
-Read-only repository navigation for OpenCode. The `carto` tool and subagent locate entry points, symbols, resolved imports, calls, error origins, routes, and configs. JavaScript and TypeScript use the TypeScript compiler for syntax and local bindings; other languages use lightweight scanners.
+Read-only repository navigation for OpenCode. The `carto` tool and subagent locate entry points, symbols, resolved imports, calls, error origins, routes, and configs. JavaScript and TypeScript use a native Rust (`oxc`) parser and semantic engine; other languages use lightweight Rust scanners.
 
 ## Upgrading to 4.0.0 from 3.2.7
 
@@ -344,7 +344,7 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 
 ## Safety guarantees
 
-- Read-only operation with `@opencode/plugin` and the compiler-backed TypeScript runtime dependency.
+- Read-only operation with `@opencode/plugin` and the native Rust (`oxc`) N-API engine (zero `typescript` runtime dependency).
 - The plugin requests `glob` for traversal and metadata and `read` for source contents. Git status/history run locally in the project; optional LSP probes depend on host capabilities.
 - Path traversal and symlink protection via `lstat` + `realpath` (including optional `.carto-cache.json`).
 - UTF-8 response budgets and traversal steps are bounded separately. Cancellation is cooperative; synchronous parsing can delay it.
@@ -355,6 +355,7 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
+| `5.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native binaries: Win x64, Linux x64, macOS arm64/x64) |
 | `4.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.2.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.1.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
