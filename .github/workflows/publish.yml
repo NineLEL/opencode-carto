@@ -21,32 +21,40 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            name: carto.linux-x64-gnu.node
+            key: linux-x64
+            targets: x86_64-unknown-linux-gnu
+            builds: x86_64-unknown-linux-gnu:carto.linux-x64-gnu.node
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            name: carto.win32-x64-msvc.node
+            key: win32-x64
+            targets: x86_64-pc-windows-msvc
+            builds: x86_64-pc-windows-msvc:carto.win32-x64-msvc.node
           - os: macos-latest
-            target: aarch64-apple-darwin
-            name: carto.darwin-arm64.node
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            name: carto.darwin-x64.node
+            key: darwin-universal
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            builds: aarch64-apple-darwin:carto.darwin-arm64.node,x86_64-apple-darwin:carto.darwin-x64.node
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Build native addon (${{ matrix.name }})
-        run: node scripts/build-native.mjs --target ${{ matrix.target }} --name ${{ matrix.name }}
+      - name: Build native addon(s) (${{ matrix.key }})
+        shell: bash
+        run: |
+          IFS=',' read -ra ITEMS <<< "${{ matrix.builds }}"
+          for item in "${ITEMS[@]}"; do
+            target="${item%%:*}"
+            name="${item##*:}"
+            echo "Building $name ($target)..."
+            node scripts/build-native.mjs --target "$target" --name "$name"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: carto-native-${{ matrix.target }}
-          path: native/${{ matrix.name }}
+          name: carto-native-${{ matrix.key }}
+          path: native/carto.*.node
 
   publish:
     if: github.ref_type == 'tag'
