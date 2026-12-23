@@ -4,7 +4,7 @@ import type { CursorMeta } from "./budget"
 
 export function guidance(mode: unknown) {
   const task =
-    "Find implementations, trace callers, explore unfamiliar code and assess change impact. Ask 'Who calls save?', 'Where is save defined?', 'How does run reach save?' or 'Who imports src/api.ts?' with query alone. Set scope to a known source folder if it includes all relevant files. Use targetFile to select a definition. Follow NEXT with the same query and cursor. Verify H results in source. The carto subagent can trace across files and return coordinates, relationships, confidence and gaps."
+    "Find implementations, trace callers, explore unfamiliar code and assess change impact. Ask 'Who calls save?', 'Where is save defined?', 'How does run reach save?' or 'Who imports src/api.ts?' with query alone. Set scope to a known source folder if it includes all relevant files. Use targetFile to select a definition. For behavior, concurrency or cache questions, start with a narrow Carto trace, callers, usages or definitions query using exact symbols; do not start with a broad concept search or immediately read large source files. Keep bytes near 1024, follow NEXT with the same query and cursor only when needed, and report the relevant coordinates. Verify H results in source. The carto subagent can trace across files and return coordinates, relationships, confidence and gaps."
   if (mode === "passive") return task
   if (mode === "preferred") return `Start repository navigation here when user and project instructions allow. ${task}`
   return `Use for symbol lookups, imports and call paths when user and project instructions allow. One query can replace several text searches and file reads with file:line evidence. ${task}`

@@ -68,3 +68,9 @@ test("guidance defaults to balanced and only changes the description", () => {
   expect(guidance("passive")).toStartWith("Find implementations")
   expect(guidance("preferred")).toStartWith("Start repository navigation")
 })
+
+test("guidance bounds behavior and concurrency investigations", () => {
+  expect(guidance("balanced")).toContain("behavior, concurrency or cache questions")
+  expect(guidance("balanced")).toContain("narrow Carto trace")
+  expect(guidance("balanced")).toContain("bytes near 1024")
+})
