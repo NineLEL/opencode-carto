@@ -3,8 +3,10 @@ import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { DeclInfo, ImportInfo } from "./scan"
-import type { GraphFile } from "./graph"
+import type { GraphFile, GraphHit } from "./graph"
 import type { FrameworkHit } from "./frameworks"
+import type { CursorMeta } from "./budget"
+import type { Query } from "./map"
 
 export interface NativeDeclEntry {
   line: number
@@ -53,6 +55,47 @@ export interface CartoNative {
   isIgnoredByRules(rules: NativeIgnoreRule[], relPath: string, directory: boolean): boolean
   matchesGlobs(globs: NativeCompiledGlob[], relPath: string, directory: boolean): boolean
   normalizePosix(path: string): string
+  resolvePreset(preset?: string | null): { steps: number; bytes: number; rows: number }
+  sliceUtf8(text: string, maxBytes: number): string
+  compactRows(rows: string[]): string[]
+  moduleReport(
+    files: GraphFile[],
+    intent: string,
+    matches: (s: string) => boolean,
+    all: boolean,
+    depth: number,
+    targetFile?: string | null,
+    to?: string | null,
+  ): GraphHit[]
+  analyzeGraph(
+    files: GraphFile[],
+    intent: string,
+    matches: (s: string) => boolean,
+    depth: number,
+    changed: string[],
+    wildcard: boolean,
+    targetFile: string | null,
+    kinds: string[],
+    exportedOnly: boolean,
+    to: string | null,
+    toFile: string | null,
+    ranges: Record<string, [number, number][]> | null,
+  ): GraphHit[]
+  semanticReport(
+    windows: [string, string][],
+    files: GraphFile[],
+    mode: string,
+    matches: (s: string) => boolean,
+    depth: number,
+    targetFile?: string | null,
+    expression?: string | null,
+  ): GraphHit[]
+  guidance(mode?: string | null): string
+  needsSymbol(input: Query): boolean
+  interpret(input: Query): Query | null
+  prepareQuery(input: Query, meta?: CursorMeta | null): Query | null
+  ambiguity(files: GraphFile[], input: Query): string | null
+  nextStep(stop: string, intent?: string | null): string | null
 }
 
 function loadNative(): CartoNative {

@@ -36,6 +36,8 @@ pub struct ImportInfo {
     pub reexport: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aliases: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -722,6 +724,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: line_no,
                     reexport: None,
                     aliases: None,
+                    target: None,
                 });
             }
             continue;
@@ -738,6 +741,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: line_no,
                     reexport: None,
                     aliases: None,
+                    target: None,
                 });
             }
             continue;
@@ -752,6 +756,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: line_no,
                     reexport: None,
                     aliases: None,
+                    target: None,
                 });
             }
             continue;
@@ -766,6 +771,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: line_no,
                     reexport: None,
                     aliases: None,
+                    target: None,
                 });
             }
             continue;
@@ -789,6 +795,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: line_no,
                     reexport: None,
                     aliases: None,
+                    target: None,
                 });
             }
             continue;
@@ -812,6 +819,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                         line: line_no,
                         reexport: None,
                         aliases: caps.get(1).map(|m| vec![m.as_str().to_string()]),
+                        target: None,
                     });
                 }
                 continue;
@@ -824,6 +832,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: line_no,
                     reexport: None,
                     aliases: caps.get(1).map(|m| vec![m.as_str().to_string()]),
+                    target: None,
                 });
             }
             continue;
@@ -854,6 +863,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                                 local,
                                 type_only: None,
                             }]),
+                            target: None,
                         });
                     }
                 }
@@ -893,6 +903,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                         Some(aliases)
                     },
                     bindings: Some(bindings),
+                    target: None,
                 });
             }
             continue;
@@ -907,6 +918,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: line_no,
                     reexport: Some(line.starts_with("pub ")),
                     aliases: None,
+                    target: None,
                 });
             }
             continue;
@@ -926,6 +938,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                     line: start_line,
                     reexport: Some(pending_reexport),
                     aliases,
+                    target: None,
                 });
                 pending_from_line = None;
                 pending_text.clear();
@@ -954,6 +967,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                 line: line_no,
                 reexport: Some(&caps[1] == "export"),
                 aliases,
+                target: None,
             });
             continue;
         }
@@ -966,6 +980,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                 line: line_no,
                 reexport: None,
                 aliases: None,
+                target: None,
             });
         }
     }

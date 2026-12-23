@@ -267,6 +267,7 @@ impl<'a> SyntaxCollector<'a> {
             bindings: Some(bindings),
             type_only: Some(type_only),
             aliases: Some(aliases),
+            target: None,
         });
     }
 
@@ -316,6 +317,7 @@ impl<'a> SyntaxCollector<'a> {
             bindings: Some(bindings),
             type_only: Some(type_only),
             aliases: Some(aliases),
+            target: None,
         });
     }
 
@@ -339,6 +341,7 @@ impl<'a> SyntaxCollector<'a> {
             bindings: Some(bindings),
             type_only: Some(node.export_kind.is_type()),
             aliases: Some(aliases),
+            target: None,
         });
     }
 
@@ -1015,6 +1018,7 @@ impl<'a> SyntaxCollector<'a> {
                 line: line + 1,
                 reexport: None,
                 type_only: None,
+                target: None,
             });
             return;
         }
@@ -1118,6 +1122,7 @@ impl<'a> SyntaxCollector<'a> {
                 line: line + 1,
                 reexport: None,
                 type_only: None,
+                target: None,
             });
         } else {
             self.visit_expr(&imp.source, owner, None);

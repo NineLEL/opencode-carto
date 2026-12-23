@@ -1,5 +1,10 @@
+pub mod budget;
 pub mod frameworks;
 pub mod glob;
+pub mod graph;
+pub mod modules;
+pub mod questions;
 pub mod scan;
+pub mod semantic;
 pub mod syntax;
 pub mod utf16;

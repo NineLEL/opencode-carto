@@ -42,19 +42,19 @@
     "bench:heldout": "bun bench/heldout.ts",
     "build:native": "node scripts/build-native.mjs",
     "test:rust": "cargo test --workspace",
-    "build": "bun run build:native && bun -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build ./src/index.ts --target=node --minify-whitespace --external @opencode/plugin --external typescript --outdir ./dist && tsc -p tsconfig.build.json",
+    "build": "bun run build:native && bun -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build ./src/index.ts --target=node --minify-whitespace --external @opencode/plugin --outdir ./dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings src test bench",
     "format:check": "prettier --check src test bench/*.ts bench/*.mjs scripts/*.mjs",
     "release:check": "bun run test:rust && bun run lint && bun run format:check && bun run typecheck && bun run build && bun test && bun run bench:accuracy"
   },
   "dependencies": {
-    "@opencode/plugin": "2.6.2",
-    "typescript": "6.0.3"
+    "@opencode/plugin": "2.6.2"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
     "oxlint": "^1.98.0",
-    "prettier": "^3.10.3"
+    "prettier": "^3.10.3",
+    "typescript": "6.0.3"
   }
 }
