@@ -1,0 +1,320 @@
+use crate::scan::{is_typescript_like, strip_comments_and_strings};
+use crate::utf16::{LineIndex, slice_utf16};
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    CallExpression, Decorator, Expression, Function, NewExpression, ThrowStatement,
+    VariableDeclarator,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_span::{GetSpan, SourceType};
+use oxc_syntax::scope::ScopeFlags;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameworkHit {
+    pub line: u32,
+    pub label: String,
+    pub score_boost: i32,
+}
+
+macro_rules! re {
+    ($pat:expr) => {{
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new($pat).expect("valid static regex"))
+    }};
+}
+
+fn is_http_receiver(s: &str) -> bool {
+    matches!(s, "app" | "router" | "fastify" | "server" | "api" | "hono")
+}
+
+fn is_http_method(s: &str) -> bool {
+    matches!(
+        s,
+        "get" | "post" | "put" | "delete" | "patch" | "use" | "options" | "head" | "all"
+    )
+}
+
+fn is_valid_route_path(s: &str) -> bool {
+    if !s.starts_with('/') {
+        return false;
+    }
+    let rest = &s[1..];
+    rest.chars().count() <= 255 && !rest.chars().any(|c| c.is_control())
+}
+
+fn is_error_ctor(name: &str) -> bool {
+    re!(r"^(?:[A-Z]\w*)?Error$").is_match(name)
+}
+
+fn is_opencode_hook(name: &str) -> bool {
+    matches!(
+        name,
+        "Plugin.define" | "ctx.tool.transform" | "ctx.agent.transform" | "ctx.session.hook"
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Routes,
+    Error,
+    Architecture,
+}
+
+struct FrameworkVisitor<'a> {
+    mode: Mode,
+    source: &'a str,
+    line_index: &'a LineIndex<'a>,
+    hits: Vec<FrameworkHit>,
+}
+
+impl<'a> FrameworkVisitor<'a> {
+    fn add(&mut self, byte_offset: u32, label: String, score_boost: i32) {
+        let (line, _) = self.line_index.line_col_utf16(byte_offset as usize);
+        self.hits.push(FrameworkHit {
+            line: line + 1,
+            label,
+            score_boost,
+        });
+    }
+
+    fn span_text(&self, span: oxc_span::Span) -> &'a str {
+        let start = (span.start as usize).min(self.source.len());
+        let end = (span.end as usize).min(self.source.len());
+        self.source.get(start..end).unwrap_or("")
+    }
+}
+
+impl<'a> Visit<'a> for FrameworkVisitor<'a> {
+    fn visit_call_expression(&mut self, node: &CallExpression<'a>) {
+        match self.mode {
+            Mode::Routes => {
+                if let Expression::StaticMemberExpression(member) = &node.callee {
+                    let method = member.property.name.as_str();
+                    if let Expression::Identifier(recv) = &member.object
+                        && is_http_receiver(recv.name.as_str())
+                        && is_http_method(method)
+                        && let Some(arg) = node.arguments.first()
+                    {
+                        let path = match arg.as_expression() {
+                            Some(Expression::StringLiteral(s)) => s.value.as_str(),
+                            Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => {
+                                t.quasis.first().and_then(|q| {
+                                    q.value
+                                        .cooked
+                                        .as_ref()
+                                        .and_then(|c| c.as_str())
+                                        .or(Some(q.value.raw.as_str()))
+                                })
+                            }
+                            _ => None,
+                        };
+                        if let Some(p) = path
+                            && is_valid_route_path(p)
+                        {
+                            self.add(
+                                node.span.start,
+                                format!("route {} {}", method.to_uppercase(), p),
+                                40,
+                            );
+                        }
+                    }
+                }
+            }
+            Mode::Architecture => {
+                if let Expression::StaticMemberExpression(member) = &node.callee {
+                    let text = self.span_text(member.span);
+                    if is_opencode_hook(text) {
+                        self.add(node.span.start, format!("opencode {text}"), 42);
+                    }
+                }
+            }
+            Mode::Error => {
+                if self.span_text(node.callee.span()) == "Promise.reject" {
+                    self.add(node.span.start, "error origin".to_string(), 36);
+                }
+            }
+        }
+        walk::walk_call_expression(self, node);
+    }
+
+    fn visit_function(&mut self, node: &Function<'a>, flags: ScopeFlags) {
+        if self.mode == Mode::Routes
+            && node.is_declaration()
+            && node.body.is_some()
+            && let Some(id) = &node.id
+            && re!(r"^use[A-Z]").is_match(id.name.as_str())
+        {
+            self.add(node.span.start, format!("react hook {}", id.name), 24);
+        }
+        walk::walk_function(self, node, flags);
+    }
+
+    fn visit_variable_declarator(&mut self, node: &VariableDeclarator<'a>) {
+        if self.mode == Mode::Routes
+            && let Some(init) = &node.init
+            && matches!(
+                init,
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            )
+            && let Some(id) = node.id.get_binding_identifier()
+            && re!(r"^use[A-Z]").is_match(id.name.as_str())
+        {
+            self.add(node.span.start, format!("react hook {}", id.name), 24);
+        }
+        walk::walk_variable_declarator(self, node);
+    }
+
+    fn visit_decorator(&mut self, node: &Decorator<'a>) {
+        if self.mode == Mode::Architecture
+            && matches!(node.expression, Expression::CallExpression(_))
+        {
+            let text = self.span_text(node.span);
+            if let Some(caps) = re!(r"^@(Controller|Module|Injectable)\(").captures(text) {
+                self.add(node.span.start, format!("nestjs @{}", &caps[1]), 36);
+            }
+        }
+        walk::walk_decorator(self, node);
+    }
+
+    fn visit_throw_statement(&mut self, node: &ThrowStatement<'a>) {
+        if self.mode == Mode::Error {
+            self.add(node.span.start, "error origin".to_string(), 36);
+        }
+        walk::walk_throw_statement(self, node);
+    }
+
+    fn visit_new_expression(&mut self, node: &NewExpression<'a>) {
+        if self.mode == Mode::Error && is_error_ctor(self.span_text(node.callee.span())) {
+            self.add(node.span.start, "error origin".to_string(), 36);
+        }
+        walk::walk_new_expression(self, node);
+    }
+}
+
+fn syntax_hits(file: &str, text: &str, mode: Mode, hits: &mut Vec<FrameworkHit>) {
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(file).unwrap_or_else(|_| SourceType::tsx());
+    let ret = Parser::new(&allocator, text, source_type).parse();
+    let line_index = LineIndex::new(text);
+    let mut visitor = FrameworkVisitor {
+        mode,
+        source: text,
+        line_index: &line_index,
+        hits: Vec::new(),
+    };
+    visitor.visit_program(&ret.program);
+    hits.extend(visitor.hits);
+}
+
+pub fn detect_framework_hits(file_path: &str, raw_lines: &[String], mode: &str) -> Vec<FrameworkHit> {
+    let mode = match mode {
+        "routes" => Mode::Routes,
+        "architecture" => Mode::Architecture,
+        "error" => Mode::Error,
+        _ => return Vec::new(),
+    };
+    let mut hits = Vec::new();
+    if mode == Mode::Routes
+        && re!(r"(?i)(?:^|/)app/(?:[^/]+/)*(?:page|layout|route)\.[jt]sx?$").is_match(file_path)
+    {
+        hits.push(FrameworkHit {
+            line: 1,
+            label: "next route".to_string(),
+            score_boost: 36,
+        });
+    }
+    let text = raw_lines.join("\n");
+    if is_typescript_like(file_path) {
+        syntax_hits(file_path, &text, mode, &mut hits);
+        return hits;
+    }
+    if mode == Mode::Architecture || (mode == Mode::Routes && !file_path.ends_with(".py")) {
+        return hits;
+    }
+    let code = strip_comments_and_strings(&text, file_path);
+    let py_route = re!(r#"^@(?:app|router|bp)\.(?:get|post|put|delete|patch|route)\(\s*["'](/[^"']{0,80})["']"#);
+    let django_url = re!(r#"\b(?:re_)?path\(\s*["']([^"']{0,80})["']"#);
+    let error_origin = re!(
+        r"\b(throw\s+new\s+\w*Error|throw\s+|raise\s+\w*(?:Error|Exception)|panic!\(|errors\.New\(|fmt\.Errorf\(|Promise\.reject\(|new\s+\w*Error\()"
+    );
+
+    for (i, raw) in raw_lines.iter().enumerate() {
+        let line = slice_utf16(raw, 4096);
+        let masked = code.get(i).map(|s| s.as_str()).unwrap_or("");
+        if line.is_empty() {
+            continue;
+        }
+        let line_no = (i + 1) as u32;
+        if mode == Mode::Routes {
+            if masked.trim_start().starts_with('@')
+                && let Some(caps) = py_route.captures(line.trim_start())
+            {
+                hits.push(FrameworkHit {
+                    line: line_no,
+                    label: format!("endpoint {}", &caps[1]),
+                    score_boost: 40,
+                });
+                continue;
+            }
+            if file_path.ends_with(".py")
+                && let Some(caps) = django_url.captures(line)
+                && let Some(m) = caps.get(0)
+            {
+                let idx = m.start();
+                if masked.as_bytes().get(idx) == line.as_bytes().get(idx) {
+                    hits.push(FrameworkHit {
+                        line: line_no,
+                        label: format!("django route {}", &caps[1]),
+                        score_boost: 36,
+                    });
+                    continue;
+                }
+            }
+        } else if error_origin.is_match(masked) {
+            hits.push(FrameworkHit {
+                line: line_no,
+                label: "error origin".to_string(),
+                score_boost: 36,
+            });
+        }
+    }
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_ts_routes_and_ignores_strings() {
+        let lines: Vec<String> = vec![
+            r#"const fake = "app.get('/fake', handler)";"#.into(),
+            "app.get(\n  '/users',\n  handler,\n)".into(),
+            "export function useAuth() { return true }".into(),
+        ];
+        let hits = detect_framework_hits("src/server.ts", &lines, "routes");
+        assert!(hits.iter().any(|h| h.label == "route GET /users"));
+        assert!(hits.iter().any(|h| h.label == "react hook useAuth"));
+        assert!(!hits.iter().any(|h| h.label.contains("/fake")));
+    }
+
+    #[test]
+    fn detects_ts_errors_and_architecture() {
+        let lines: Vec<String> = vec![
+            "export const p = Plugin.define({ id: 'x' })".into(),
+            "function fail() { throw new RangeError('bad'); }".into(),
+            "const r = () => Promise.reject(new Error('nope'));".into(),
+        ];
+        let arch = detect_framework_hits("src/index.ts", &lines, "architecture");
+        assert_eq!(arch.len(), 1);
+        assert_eq!(arch[0].label, "opencode Plugin.define");
+
+        let errs = detect_framework_hits("src/index.ts", &lines, "error");
+        assert_eq!(errs.len(), 4); // throw, new RangeError, Promise.reject, new Error
+    }
+}

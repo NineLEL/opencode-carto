@@ -1,0 +1,18 @@
+[package]
+name = "carto-napi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+carto-core = { path = "../carto-core" }
+napi = { version = "3.18.0", default-features = false, features = ["napi8", "serde-json"] }
+napi-derive = "3.9.0"
+serde_json = "1"
+
+[build-dependencies]
+napi-build = "2.8.0"

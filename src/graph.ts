@@ -1,12 +1,5 @@
-import {
-  declarationCallStart,
-  extractImports,
-  isTypeScriptLike,
-  matchDecl,
-  stripCommentsAndStrings,
-  type ImportInfo,
-  type DeclInfo,
-} from "./scan"
+import { isTypeScriptLike, type ImportInfo, type DeclInfo } from "./scan"
+import { native } from "./native"
 import { parseTypeScript } from "./syntax"
 import { TEST_FILE } from "./git"
 import { moduleReport, shortest } from "./modules"
@@ -45,9 +38,6 @@ export type GraphFile = {
 }
 export type Parsed = { decls: [number, DeclInfo][]; graph: GraphFile }
 const index = new Map<string, Parsed>()
-const callable = /^(function|method|func|fn|def)$/
-const skip =
-  /^(async|if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield|import|require)$/
 
 // Store only parsed facts, keyed by canonical file + content. Resolve imports again per request.
 export function parseFile(key: string, file: string, lines: string[], content: string, cache: boolean, limit: number) {
@@ -69,87 +59,20 @@ export function parseFile(key: string, file: string, lines: string[], content: s
     }
     return { ...parsed, reused: false }
   }
-  const stripped = stripCommentsAndStrings(content, file)
-  const decls: [number, DeclInfo][] = []
-  const imports = extractImports(lines, file)
-  const importLines = new Set(imports.map((imp) => imp.line - 1))
-  const symbols: SymbolInfo[] = []
-  const calls: Call[] = []
-  const stack: { name: string; level: number }[] = []
-  const mentions = new Map<string, number>()
-  const python = file.endsWith(".py")
-  const indentScope = python || /\.(?:lua|rb|exs?)$/.test(file)
-  let level = 0
-  let pending = ""
-  let incomplete = false
-  for (let i = 0; i < lines.length; i++) {
-    if (decls.length + calls.length >= 16384) {
-      incomplete = true
-      break
-    }
-    const raw = lines[i]
-    const masked = stripped[i] ?? ""
-    if (masked.trimStart().length > 4096) incomplete = true
-    const text = masked.trimStart().slice(0, 4096)
-    for (const expression of raw.matchAll(/\$\{([^}]{1,512})\}/g)) {
-      for (const word of expression[1].match(/[\w$]+/g) ?? []) mentions.set(word, (mentions.get(word) ?? 0) + 1)
-    }
-    if (!text || importLines.has(i)) continue
-    const indent = masked.length - masked.trimStart().length
-    if (indentScope) while (stack.length && indent <= stack.at(-1)!.level) stack.pop()
-    const next = lines.slice(i + 1, i + 4).map((s) => s.trim().slice(0, 200))
-    const decl = matchDecl(raw, raw.trim().slice(0, 4096), next[0], file, next)
-    if (decl) decls.push([i, decl])
-    for (const word of text.match(/[\w$]+/g) ?? []) mentions.set(word, (mentions.get(word) ?? 0) + 1)
-    const fn =
-      decl &&
-      (callable.test(decl.kind) ||
-        (/^(const|let|var)$/.test(decl.kind) && /=\s*(?:async\s*)?(?:function\b|(?:\([^)]*\)|[\w$]+)\s*=>)/.test(text)))
-    if (decl && fn) {
-      symbols.push({
-        name: decl.name,
-        kind: decl.kind,
-        line: i + 1,
-        exported: decl.exported,
-        default: /^export\s+default\b/.test(text),
-        referenced: decl.kind === "method",
-      })
-      if (indentScope) stack.push({ name: decl.name, level: indent })
-      else pending = decl.name
-    }
-    const start = decl ? declarationCallStart(text, decl) : 0
-    for (const token of text.matchAll(/[{}]|\b([a-zA-Z_$][\w$]{0,63})\s*\(/g)) {
-      if (token[0] === "{") {
-        if (pending && !python) {
-          stack.push({ name: pending, level })
-          pending = ""
-        }
-        level++
-      } else if (token[0] === "}") {
-        level = Math.max(0, level - 1)
-        if (!indentScope) while (stack.length && stack.at(-1)!.level >= level) stack.pop()
-      } else if (token.index >= start && !skip.test(token[1])) {
-        const before = text.slice(0, token.index)
-        if (/\bfunction\s*\*?\s*$/.test(before)) continue
-        const receiver = /([\w$]+)\??\.$/.exec(before)?.[1] ?? (before.endsWith(".") ? "?" : undefined)
-        calls.push({
-          name: token[1],
-          line: i + 1,
-          col: indent + token.index + 1,
-          owner: pending || stack.at(-1)?.name || "<module>",
-          receiver,
-        })
-      }
-    }
-    if (pending && (/=>/.test(text) || /;\s*$/.test(text))) pending = ""
+  const raw = native.parseNonTsFile(file, lines, content)
+  const result = {
+    decls: raw.decls.map((entry): [number, DeclInfo] => [entry.line, entry.decl]),
+    graph: raw.graph,
   }
-  for (const s of symbols) if ((mentions.get(s.name) ?? 0) > 1) s.referenced = true
-  const result = { decls, graph: { file, symbols, calls, imports } }
-  if (cache && !incomplete && decls.length + calls.length + imports.length <= 2048) {
+  if (
+    cache &&
+    !raw.incomplete &&
+    result.decls.length + result.graph.calls.length + result.graph.imports.length <= 2048
+  ) {
     index.set(key, result)
     while (index.size > Math.min(256, limit)) index.delete(index.keys().next().value!)
   }
-  return { ...result, reused: false, incomplete }
+  return { ...result, reused: false, incomplete: raw.incomplete }
 }
 
 export const graphIntents = [

@@ -4,6 +4,15 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.0] - Unreleased
+
+### Changed
+
+- **Phase 1 Rust Port:** Introduced the `crates/carto-core` Rust library and `crates/carto-napi` native Node-API addon.
+- Ported JavaScript/TypeScript AST & lexical binding analysis (`src/syntax.ts`) from the TypeScript compiler to Rust (`oxc_parser` + `oxc_semantic`).
+- Ported framework, route, architecture and error-origin detection (`src/frameworks.ts`) to Rust (`oxc_parser`).
+- Ported multi-language scanning, tokenization, comment/string masking, declaration/import extraction, non-TS file parsing (`src/scan.ts`, `src/graph.ts`), and glob/ignore matching (`src/glob.ts`) to Rust.
+
 ## [4.0.0] - 2026-12-23
 
 ### Added

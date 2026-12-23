@@ -1,5 +1,7 @@
 node_modules/
 dist/
+target/
+native/*.node
 *.tgz
 .env*
 .carto-cache.json
