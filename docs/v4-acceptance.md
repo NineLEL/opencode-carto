@@ -1,5 +1,7 @@
 # Carto 4.0.0 release criteria
 
+> **Historical note:** This checklist documents the original acceptance criteria for `4.0.0` (published). For the current **v5.0.0** Rust-core architecture, verification gates, and benchmark baselines, see [architecture.md](architecture.md), [quality.md](quality.md), and [workload.md](workload.md).
+
 Decision: **Blocked pending evidence.** Baseline: [v3.2.7](https://github.com/NineLEL/opencode-carto/tree/v3.2.7) (`ef34cb7`). This document sets the targets for the next major release. All eight gates must pass on the release candidate. A missing result, skipped required check or open release blocker keeps the decision blocked.
 
 ## How to use this checklist

@@ -1,22 +1,60 @@
-# Carto quality checks
+# Carto Quality & Verification Guide
 
-For the next major release, use the [v4.0.0 acceptance criteria and evidence checklist](v4-acceptance.md). The measurements below describe the earlier baseline.
+This document describes the automated test suites, accuracy benchmarks, reliability stress checks, and release verification pipeline for `opencode-carto` v5.0.0. *(For the historical v4.0.0 acceptance checklist, see [v4-acceptance.md](v4-acceptance.md).)*
 
-Baseline (3.2.0, Bun 1.4.5, Windows): 89 tests passed, 0 failed, 806 assertions. Lint reported zero errors and warnings. Formatting and type checking passed. The original ten caller fixtures returned all five expected locations and no extras.
+---
 
-| Query on `src` | Warm median (ms) | Warm p95 (ms) | Maximum bytes |
-| --- | ---: | ---: | ---: |
-| trace | 12.18 | 18.14 | 198 |
-| callers | 11.64 | 17.76 | 135 |
-| dependents | 13.34 | 18.59 | 143 |
+## Verification Layers
 
-Repeat `bun run bench` on the same machine and compare multiple runs. Only the very first query starts in a fresh process. Treat these figures as observations for this checkout.
+| Command | Scope | What It Verifies |
+| --- | --- | --- |
+| `bun run test:rust` | Rust workspace (`crates/carto-core`, `crates/carto-napi`) | 22 native unit tests covering `oxc` syntax & multi-file semantic analysis, truncated-file recovery, `GraphStore` caching, glob/ignore rules, UTF-16 coordinates, scanner languages, SHA-256 stamps, tsconfig JSONC, Git parsers, and scope/peek helpers. |
+| `bun run lint` | `oxlint --deny-warnings src test bench` | Zero warnings and zero errors across all TS/JS sources, tests, and benchmarks. |
+| `bun run format:check` | `prettier --check` | Consistent formatting across `src/`, `test/`, `bench/`, and `scripts/`. |
+| `bun run typecheck` | `tsc --noEmit` | Strict TypeScript type safety across `src/` and `test/`. |
+| `bun test` | 20 test files (`test/*.test.ts`) | 183 integration, security, pagination, dispatch, barrel, question, and contract tests (2,398 assertions). |
+| `bun run bench:accuracy` | `bench/accuracy.ts` | 210 labeled TypeScript call-site examples (10 hand-written + 200 generated combinations of import styles, call forms, and lexical contexts); requires **precision 1.00** and **recall 1.00**. |
+| `bun run release:verify` | `release:check` + `bench/installed.ts` | Packs the built package (including `dist/` and `native/*.node`), installs it into an isolated temp project with **zero `typescript` runtime dependency**, and runs all 6 OpenCode plugin host tests against the installed package. |
+| `node bench/smoke.mjs` | Node.js 20, 22, 24 | Packs, installs, and exercises the native N-API addon under Node.js (verifying Node-API ABI compatibility outside Bun). |
+| `bun bench/installed.ts --live 2.6.2 2.6.7` | Live OpenCode V2 CLI hosts | Installs pinned OpenCode V2 platform binaries in temp dirs and tests tool/agent registration, caller coordinates, permission denial, cancellation, reload, and cleanup. |
+| `bun run bench:reliability` | `bench/reliability.ts` | Seeded stress harness across 4 cache modes (`disabled`, `memory`, `host`, `persistent`) checking concurrent sessions, conflicting resumes, cancellation, same-size/same-mtime edits, renames, deletions, recreations, eviction, and fresh-scan parity. |
+| `bun run bench:scale` | `bench/scale.ts` | Complete paginated traversal of 10,000 synthetic Python files + 8-hop shortest path lookup in a 100,000-module synthetic graph. |
 
-## Review findings and acceptance checks
+---
 
-- `src/syntax.ts` inspects the immediate callee. Parentheses and TypeScript assertions hide an otherwise direct call. Check imported aliases, namespace members and shadowed parameters together.
-- `src/budget.ts` always adds a header for shared prefixes of four characters or more. Two short paths can grow. Compare the UTF-8 lengths including line breaks.
-- Cursor storage repeatedly counts the graph of every retained page when saving a new one. Check eviction order, replacement and consumption against the existing limits.
-- `bench/accuracy.ts` scores file and line. Require every expected location exactly once and a completed traversal, including when the page budget forces multiple calls.
+## v5.0.0 Reference Baseline
 
-Run `bun run release:check` before packaging. Check the package from a clean installation as well. For scale testing run `bun run bench:scale` separately; file traversal and synthetic module lookup measure different operations. Real projects with path aliases, generated code and multiple languages require separate evaluation.
+Measured on Windows x64 (`Bun 1.4.5`, `rustc 1.99.1`, `opencode-carto@5.0.0`):
+
+- **Rust unit tests:** 22 passed, 0 failed
+- **Bun test suite:** 183 passed, 0 failed, 2,398 assertions (`~9.9s`)
+- **Accuracy suite:** 210 examples, 85 expected, 85 actual, precision `1.0`, recall `1.0`
+- **Installed package tests:** 6 passed, 0 failed, 105 assertions (`~425ms`)
+- **Reliability smoke (`seed=1`):** 4/4 modes passed (`disabled`, `memory`, `host`, `persistent`)
+- **Bundle size:** `dist/index.js` = `96.28 KB` (down from `157.53 KB` in `v4.0.0`)
+
+### Latency & Memory Comparison (`bun run bench` on `src/`)
+
+| Query | v4.0.0 Cold | v5.0.0 Cold | v4.0.0 Warm p95 / p99 | v5.0.0 Warm p95 / p99 | Response Bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `trace` (`loadCartoConfig`) | `631.56 ms` | **`76.59 ms`** | `18.37` / `28.08 ms` | **`14.69` / `15.89 ms`** | `198 B` |
+| `callers` (`map`) | `22.08 ms` | **`15.89 ms`** | `17.04` / `19.50 ms` | **`14.59` / `18.54 ms`** | `135 B` |
+| `dependents` (`loadCartoConfig`) | `15.09 ms` | **`14.74 ms`** | `19.72` / `29.41 ms` | **`17.31` / `19.85 ms`** | `143 B` |
+| **Peak Process RSS** | `267,312 KiB` | **`178,224 KiB`** | — | — | **-89 MiB (-33%)** |
+
+---
+
+## Contract Invariants Enforced by Tests
+
+- **Intent Table Parity (`test/contracts.test.ts`):** Every runtime intent in `validIntents` (all 37) must be documented in `README.md`'s `### Intents` table, `CHANGELOG.md` must lead with the current `package.json` version, and all presets must fit published byte/step ceilings.
+- **Exact Budget & JSON Validity:** Every public intent is tested at minimum (`128 B`) and maximum (`2048 B`) budgets across `default`, `pointer`, and `json` formats — verifying valid UTF-8, valid JSON, and zero silent truncation.
+- **Security & Isolation:** Denied `glob`/`read` permissions must block metadata, content, workspace resolution, negative caches, and LSP probes. Foreign or stale cursors cannot leak cross-session data.
+- **Truncated-Window Recovery:** When a large JS/TS file is clipped at a 32 KiB head boundary mid-block, `oxc_parser` diagnostics trigger scanner fallback recovery so top-level declarations remain visible while reporting `incomplete: true`.
+
+---
+
+## CI Matrix
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+- **`check` (`ubuntu-latest`, `windows-latest`):** Rust stable + Bun 1.4.5 -> `release:verify`, live OpenCode V2 host tests (`2.6.2` & `2.6.7`), `bench:reliability 1`, `bench`, `bench:workload`, and (on Linux) `bench:scale`.
+- **`package` (`ubuntu-latest`, Node 20, 22, 24):** Compiles `carto-napi` + `dist/` and runs `node bench/smoke.mjs`.
