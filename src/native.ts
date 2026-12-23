@@ -187,17 +187,33 @@ export interface CartoNative {
   diversifyIndices(files: string[], single: boolean, limit: number): number[]
 }
 
+function platformBinary(platform = process.platform, arch = process.arch): string {
+  if (platform === "win32" && arch === "x64") return "carto.win32-x64-msvc.node"
+  if (platform === "win32" && arch === "arm64") return "carto.win32-arm64-msvc.node"
+  if (platform === "linux" && arch === "x64") return "carto.linux-x64-gnu.node"
+  if (platform === "linux" && arch === "arm64") return "carto.linux-arm64-gnu.node"
+  if (platform === "darwin" && arch === "arm64") return "carto.darwin-arm64.node"
+  if (platform === "darwin" && arch === "x64") return "carto.darwin-x64.node"
+  return "carto.node"
+}
+
 function loadNative(): CartoNative {
   const require = createRequire(import.meta.url)
   const dir = dirname(fileURLToPath(import.meta.url))
-  const candidates = [join(dir, "..", "native", "carto.node"), join(dir, "native", "carto.node")]
+  const binary = platformBinary()
+  const candidates = [
+    join(dir, "..", "native", binary),
+    join(dir, "..", "native", "carto.node"),
+    join(dir, "native", binary),
+    join(dir, "native", "carto.node"),
+  ]
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
       return require(candidate) as CartoNative
     }
   }
   throw new Error(
-    `Missing native Rust addon (checked: ${candidates.join(", ")}). Run "bun run build:native" to compile carto-napi.`,
+    `Missing native Rust addon for ${process.platform}/${process.arch} (checked: ${candidates.join(", ")}). Run "bun run build:native" to compile carto-napi.`,
   )
 }
 
