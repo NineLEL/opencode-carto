@@ -355,7 +355,7 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
-| `5.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native binaries: Win x64, Linux x64, macOS arm64/x64) |
+| `5.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native binaries: Win x64, Linux x64) |
 | `4.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.2.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.1.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |

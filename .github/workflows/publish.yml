@@ -28,10 +28,6 @@ jobs:
             key: win32-x64
             targets: x86_64-pc-windows-msvc
             builds: x86_64-pc-windows-msvc:carto.win32-x64-msvc.node
-          - os: macos-latest
-            key: darwin-universal
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            builds: aarch64-apple-darwin:carto.darwin-arm64.node,x86_64-apple-darwin:carto.darwin-x64.node
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
