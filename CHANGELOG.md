@@ -4,15 +4,13 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.0] - Unreleased
+## [4.0.0] - 2026-12-23
 
 ### Added
 
 - The question guide now covers all 37 intents, including module reports, imports, exports, routes, config, entry points, Git history and test discovery. Contextual hints help select an endpoint or retry incomplete searches.
 - Added paired caller benchmarks, a held-out JS/TS scorer, seeded reliability checks and a standalone OpenCode registration check for the packed plugin.
-
 - Ask about references, inheritance, Git change impact, local value flow and import paths without choosing an intent. Explicit search settings remain available.
-
 - Ask for shortest call paths, upstream traces, downstream trees, test callers and JS/TS implementations in plain English. Path questions support `targetFile` and `toFile` for selecting specific definitions.
 
 ### Fixed
@@ -20,9 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Query-only continuations retain prefix, fuzzy and automatic matching. Stale and invalid cursors explain how to restart.
 - With `checkStale`, directory membership changes invalidate pending pages even when directory timestamps coincide.
 - The upgrade example now loads the built package directory. Plugin transforms respect pre-existing Carto agents across registry rebuilds.
-
 - Inferred symbol questions default to exact matching. Literal searches retain their interpretation across pages.
-- Publishing requires a candidate-specific report with all eight reviews and passing paired agent measurements.
 
 ### Changed
 

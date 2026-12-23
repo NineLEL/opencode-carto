@@ -110,7 +110,7 @@ Include subagent calls and tokens in totals. Keep failed trials in the results. 
 
 ### Automated publication checks
 
-Before tagging, have the release reviewer set the GitHub Actions repository variable `CARTO_RELEASE_REPORT` to the reviewed JSON report. Keep transcripts outside the report and link to them. A missing or stale report blocks the tag workflow. Run `bun bench/evidence.ts report.json 4.0.0 <full-commit>` to check the same data locally. Use the following fields:
+The tag workflow (`.github/workflows/publish.yml`) verifies that the tag matches `package.json` and runs `bun run release:verify`, `bun run bench:scale`, `bun run bench:workload`, `bun run bench`, and `npm pack --dry-run` before publishing. To validate an optional full release report locally, run `bun bench/evidence.ts report.json 4.0.0 <full-commit>` using the following fields:
 
 - `version`, `commit`: exact package version and full Git commit.
 - `gates`: entries for `correctness`, `accuracy`, `performance`, `compatibility`, `reliability`, `migration`, `adoption`, `release`. Each needs `status` equal to `pass`, a named `reviewer` and an HTTPS `evidence` link.

@@ -2,9 +2,9 @@
 
 Read-only repository navigation for OpenCode. The `carto` tool and subagent locate entry points, symbols, resolved imports, calls, error origins, routes, and configs. JavaScript and TypeScript use the TypeScript compiler for syntax and local bindings; other languages use lightweight scanners.
 
-## 4.0 development version: upgrading from 3.2.7
+## Upgrading to 4.0.0 from 3.2.7
 
-This checkout targets 4.0.0. The published 3.2.7 package does not include the new question handling. In a test checkout, build with `bun install --frozen-lockfile` and `bun run build`. Point your OpenCode V2 plugin entry at the absolute path to the **package directory** containing `package.json`. OpenCode loads the compiled entry through the package exports. Keep only one Carto entry and reload. Use a new session and start searches without old cursors.
+`opencode-carto@4.0.0` introduces natural-language question interpretation, expanded default graph traversal, and configurable model guidance. Upgrade `opencode-carto` in your project, keep only one Carto entry in `opencode.json`, reload OpenCode, and start a new session without reusing old cursors. To test a local checkout instead of the npm package, build with `bun install --frozen-lockfile` and `bun run build`, then point your OpenCode V2 plugin entry at the absolute path to the **package directory** containing `package.json`.
 
 With no explicit intent, the following question forms select a search automatically:
 
@@ -355,7 +355,7 @@ Optional `.carto.json` at the repo root (read-only, symlink-guarded; cannot weak
 
 | `opencode-carto` | `@opencode/plugin` | Node / Bun |
 | --- | --- | --- |
-| `4.0.0` (candidate) | `2.6.2` | Node 20+ / Bun 1.4.5 |
+| `4.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.2.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.1.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |
 | `3.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
