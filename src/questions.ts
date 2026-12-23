@@ -1,5 +1,5 @@
 import type { Query } from "./map"
-import type { GraphFile } from "./graph"
+import { cachedRefsFor, type GraphFile } from "./graph"
 import type { CursorMeta } from "./budget"
 import { native } from "./native"
 
@@ -20,6 +20,11 @@ export function interpret(input: Query): Query {
 }
 
 export function ambiguity(files: GraphFile[], input: Query): string | undefined {
+  const refs = cachedRefsFor(files)
+  if (refs) {
+    const fast = native.ambiguityCached(refs, input)
+    if (fast !== undefined) return fast ?? undefined
+  }
   return native.ambiguity(files, input) ?? undefined
 }
 

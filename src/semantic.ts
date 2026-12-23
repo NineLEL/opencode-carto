@@ -15,9 +15,15 @@ export function semanticReport(
   expression?: string,
 ): GraphHit[] {
   signal.throwIfAborted()
-  return native.semanticReport(
+  const edges: [string, string, string][] = []
+  for (const f of files) {
+    for (const imp of f.imports) {
+      if (imp.target) edges.push([f.file, imp.specifier, imp.target])
+    }
+  }
+  return native.semanticReportEdges(
     [...windows.entries()],
-    files,
+    edges,
     mode,
     matches,
     depth,

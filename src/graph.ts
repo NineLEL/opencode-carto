@@ -1,6 +1,5 @@
-import { isTypeScriptLike, type ImportInfo, type DeclInfo } from "./scan"
-import { native } from "./native"
-import { parseTypeScript } from "./syntax"
+import { type ImportInfo, type DeclInfo } from "./scan"
+import { native, type NativeCachedFileRef } from "./native"
 
 export type SymbolInfo = {
   staticMember?: boolean
@@ -35,7 +34,24 @@ export type GraphFile = {
   imports: (ImportInfo & { target?: string })[]
 }
 export type Parsed = { decls: [number, DeclInfo][]; graph: GraphFile }
+
 const index = new Map<string, Parsed>()
+const rustKeys = new WeakMap<GraphFile, string>()
+
+export function linkCachedGraph(target: GraphFile, source: GraphFile): void {
+  const key = rustKeys.get(source)
+  if (key) rustKeys.set(target, key)
+}
+
+export function cachedRefsFor(files: GraphFile[]): NativeCachedFileRef[] | undefined {
+  const refs: NativeCachedFileRef[] = []
+  for (const f of files) {
+    const key = rustKeys.get(f)
+    if (!key) return undefined
+    refs.push({ key, file: f.file, targets: f.imports.map((imp) => imp.target ?? null) })
+  }
+  return refs
+}
 
 // Store only parsed facts, keyed by canonical file + content. Resolve imports again per request.
 export function parseFile(key: string, file: string, lines: string[], content: string, cache: boolean, limit: number) {
@@ -45,20 +61,8 @@ export function parseFile(key: string, file: string, lines: string[], content: s
     index.set(key, cached)
     return { ...cached, reused: true, incomplete: false }
   }
-  if (isTypeScriptLike(file)) {
-    const parsed = parseTypeScript(file, content)
-    if (
-      cache &&
-      !parsed.incomplete &&
-      parsed.decls.length + parsed.graph.calls.length + parsed.graph.imports.length <= 2048
-    ) {
-      index.set(key, parsed)
-      while (index.size > Math.min(256, limit)) index.delete(index.keys().next().value!)
-    }
-    return { ...parsed, reused: false }
-  }
-  const raw = native.parseNonTsFile(file, lines, content)
-  const result = {
+  const raw = native.parseFileCached(key, file, lines, content, cache, limit)
+  const result: Parsed = {
     decls: raw.decls.map((entry): [number, DeclInfo] => [entry.line, entry.decl]),
     graph: raw.graph,
   }
@@ -67,10 +71,11 @@ export function parseFile(key: string, file: string, lines: string[], content: s
     !raw.incomplete &&
     result.decls.length + result.graph.calls.length + result.graph.imports.length <= 2048
   ) {
+    rustKeys.set(result.graph, key)
     index.set(key, result)
     while (index.size > Math.min(256, limit)) index.delete(index.keys().next().value!)
   }
-  return { ...result, reused: false, incomplete: raw.incomplete }
+  return { ...result, reused: raw.reused, incomplete: raw.incomplete }
 }
 
 export const graphIntents = [
@@ -123,16 +128,36 @@ export function analyze(
   options: { to?: string; toFile?: string; ranges?: Map<string, [number, number][]>; signal?: AbortSignal } = {},
 ): GraphHit[] {
   options.signal?.throwIfAborted()
+  const changedArr = [...changed]
+  const kindsArr = [...kinds]
   const ranges = options.ranges ? Object.fromEntries(options.ranges.entries()) : null
+  const refs = cachedRefsFor(files)
+  if (refs) {
+    const fast = native.analyzeCached(
+      refs,
+      intent,
+      matches,
+      depth,
+      changedArr,
+      wildcard,
+      targetFile ?? null,
+      kindsArr,
+      exportedOnly,
+      options.to ?? null,
+      options.toFile ?? null,
+      ranges,
+    )
+    if (fast !== null) return fast
+  }
   return native.analyzeGraph(
     files,
     intent,
     matches,
     depth,
-    [...changed],
+    changedArr,
     wildcard,
     targetFile ?? null,
-    [...kinds],
+    kindsArr,
     exportedOnly,
     options.to ?? null,
     options.toFile ?? null,

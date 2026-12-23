@@ -142,6 +142,34 @@ pub fn semantic_report(
     windows: &[(String, String)],
     files: &[GraphFile],
     mode_str: &str,
+    matches: impl FnMut(&str) -> bool,
+    depth: u32,
+    target_file: Option<&str>,
+    expression: Option<&str>,
+) -> Vec<GraphHit> {
+    let mut edges: Vec<(String, String, String)> = Vec::new();
+    for gf in files {
+        for imp in &gf.imports {
+            if let Some(ref tgt) = imp.target {
+                edges.push((gf.file.clone(), imp.specifier.clone(), tgt.clone()));
+            }
+        }
+    }
+    semantic_report_edges(
+        windows,
+        &edges,
+        mode_str,
+        matches,
+        depth,
+        target_file,
+        expression,
+    )
+}
+
+pub fn semantic_report_edges(
+    windows: &[(String, String)],
+    edges: &[(String, String, String)],
+    mode_str: &str,
     mut matches: impl FnMut(&str) -> bool,
     depth: u32,
     target_file: Option<&str>,
@@ -162,15 +190,11 @@ pub fn semantic_report(
         .map(|(i, (f, _))| (f.as_str(), i))
         .collect();
 
-    // Map (from_file, specifier) -> target_file_idx from authorized GraphFile imports.
+    // Map (from_file, specifier) -> target_file_idx from authorized resolved edges.
     let mut import_targets: HashMap<(&str, &str), usize> = HashMap::new();
-    for gf in files {
-        for imp in &gf.imports {
-            if let Some(ref tgt) = imp.target
-                && let Some(&tidx) = file_to_idx.get(tgt.as_str())
-            {
-                import_targets.insert((gf.file.as_str(), imp.specifier.as_str()), tidx);
-            }
+    for (from, spec, tgt) in edges {
+        if let Some(&tidx) = file_to_idx.get(tgt.as_str()) {
+            import_targets.insert((from.as_str(), spec.as_str()), tidx);
         }
     }
 

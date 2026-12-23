@@ -8,9 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- **Phase 1 & Phase 2 Rust Port:** Introduced the `crates/carto-core` Rust library and `crates/carto-napi` native Node-API addon.
+- **Full Rust Core Port (Phases 1–3):** Introduced the `crates/carto-core` Rust library and `crates/carto-napi` native Node-API addon with a Rust-resident LRU `GraphStore` that eliminates `GraphFile[]` marshaling on warm queries.
 - **Removed `typescript` runtime dependency:** Replaced all TypeScript compiler usage across `src/syntax.ts`, `src/frameworks.ts`, and `src/semantic.ts` (`definitions`, `usages`, `hierarchy`, `implementations`, `flow`) with native Rust `oxc_parser` + `oxc_semantic` analysis.
-- Ported graph analysis (`src/graph.ts`), module reports (`src/modules.ts`), question interpretation (`src/questions.ts`), UTF-8 budgeting & compaction (`src/budget.ts`), multi-language scanning (`src/scan.ts`), and glob/ignore matching (`src/glob.ts`) to Rust.
+- Ported graph analysis, module reports, question interpretation, UTF-8 budgeting & compaction, multi-language scanning, glob/ignore matching, SHA-256 content/stamp hashing, persistent cache & host fact validation, `.carto.json` / `tsconfig.json` / `pnpm-workspace.yaml` / `package.json` export parsing, Git output & stack-trace parsing, and `map.ts` scope/peek/pointer/diversification helpers to Rust.
 
 ## [4.0.0] - 2026-12-23
 

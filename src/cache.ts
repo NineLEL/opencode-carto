@@ -1,6 +1,7 @@
-import { createHash, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { lstat, open, realpath, rename, unlink } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { native } from "./native"
 
 export interface CachedFile {
   ctimeMs?: number
@@ -71,7 +72,7 @@ export interface PersistedFileEntry {
 }
 
 export function hashContent(content: string): string {
-  return createHash("sha256").update(content).digest("hex").slice(0, 12)
+  return native.hashContent(content)
 }
 
 export class LruFileCache {
@@ -154,12 +155,12 @@ export class StampStore {
 
   saveSnapshot(base: string, files: Map<string, FileStamp>, scope?: string, complete = false): string {
     const ordered = [...files.values()].sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0))
-    const digest = createHash("sha256")
-    digest.update(`${base}\0${scope ?? ""}\0${complete}\0`)
-    for (const f of ordered) {
-      digest.update(`${f.relPath}\0${f.mtimeMs}\0${f.size}\0${f.hash}\n`)
-    }
-    const id = `s_${digest.digest("hex").slice(0, 8)}`
+    const id = native.computeStampId(
+      base,
+      scope ?? null,
+      complete,
+      ordered.map((f) => ({ relPath: f.relPath, mtimeMs: f.mtimeMs, size: f.size, hash: f.hash })),
+    )
     const snapshot: StampSnapshot = {
       scope,
       complete,
@@ -317,61 +318,6 @@ export function resolveCacheFile(base: string, cacheDir?: string): string {
   return cacheDir ? join(cacheDir, "carto-cache.json") : join(base, ".carto-cache.json")
 }
 
-function isValidDecl(raw: unknown): raw is PersistedDecl {
-  if (!raw || typeof raw !== "object") return false
-  const d = raw as Record<string, unknown>
-  return (
-    typeof d.line === "number" &&
-    Number.isInteger(d.line) &&
-    d.line > 0 &&
-    typeof d.kind === "string" &&
-    d.kind.length <= 24 &&
-    typeof d.name === "string" &&
-    d.name.length <= 128 &&
-    typeof d.exported === "boolean"
-  )
-}
-
-function isValidImport(raw: unknown): raw is PersistedImport {
-  if (!raw || typeof raw !== "object") return false
-  const imp = raw as Record<string, unknown>
-  if (typeof imp.specifier !== "string" || imp.specifier.length > 160) return false
-  if (typeof imp.line !== "number" || !Number.isInteger(imp.line) || imp.line <= 0) return false
-  if (imp.reexport !== undefined && typeof imp.reexport !== "boolean") return false
-  if (
-    imp.aliases !== undefined &&
-    (!Array.isArray(imp.aliases) || !imp.aliases.every((a) => typeof a === "string" && a.length <= 128))
-  )
-    return false
-  return true
-}
-
-function isValidEntry(raw: unknown): raw is PersistedFileEntry {
-  if (!raw || typeof raw !== "object") return false
-  const e = raw as Record<string, unknown>
-  if (typeof e.mtimeMs !== "number" || !Number.isFinite(e.mtimeMs)) return false
-  if (typeof e.size !== "number" || !Number.isInteger(e.size) || e.size < 0) return false
-  if (typeof e.hash !== "string" || e.hash.length > 32) return false
-  if (typeof e.truncated !== "boolean" || typeof e.binary !== "boolean") return false
-  if (typeof e.updatedAt !== "number" || !Number.isFinite(e.updatedAt)) return false
-  if (!Array.isArray(e.decls) || !e.decls.every(isValidDecl)) return false
-  if (!Array.isArray(e.imports) || !e.imports.every(isValidImport)) return false
-  return true
-}
-
-function pruneEntries(
-  entries: Map<string, PersistedFileEntry>,
-  maxAgeMs: number,
-  maxEntries: number,
-  now: number,
-): Map<string, PersistedFileEntry> {
-  const valid = [...entries.entries()]
-    .filter(([, e]) => now - e.updatedAt <= maxAgeMs && e.updatedAt <= now + 60_000)
-    .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-    .slice(0, maxEntries)
-  return new Map(valid)
-}
-
 export async function loadPersistentCache(
   base: string,
   maxAgeMs: number,
@@ -400,16 +346,8 @@ export async function loadPersistentCache(
       await handle.close()
     }
     if (bytesRead > MAX_PERSISTENT_BYTES) return empty
-    const parsed = JSON.parse(buf.toString("utf8", 0, bytesRead)) as Record<string, unknown>
-    if (!parsed || typeof parsed !== "object" || parsed.version !== PERSISTENT_CACHE_VERSION) return empty
-    if (!parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) return empty
-    const rawEntries = parsed.entries as Record<string, unknown>
-    const loaded = new Map<string, PersistedFileEntry>()
-    for (const [relPath, value] of Object.entries(rawEntries)) {
-      if (!relPath || relPath.includes("..") || relPath.startsWith("/") || relPath.includes("\\")) continue
-      if (isValidEntry(value)) loaded.set(relPath, value)
-    }
-    return pruneEntries(loaded, maxAgeMs, maxEntries, Date.now())
+    const entries = native.parsePersistentCache(buf.toString("utf8", 0, bytesRead), maxAgeMs, maxEntries, Date.now())
+    return new Map(entries)
   } catch {
     signal.throwIfAborted()
     return empty
@@ -436,27 +374,14 @@ export async function savePersistentCache(
     if (existing && (!existing.isFile() || existing.isSymbolicLink())) return
     if (existing && (await realpath(file)) !== file) return
     const now = Date.now()
-    const pruned = pruneEntries(entries, maxAgeMs, maxEntries, now)
-    const obj: Record<string, PersistedFileEntry> = {}
-    for (const [relPath, entry] of pruned.entries()) {
-      if (!relPath || relPath.includes("..") || relPath.startsWith("/") || relPath.includes("\\")) continue
-      obj[relPath] = {
-        mtimeMs: entry.mtimeMs,
-        size: entry.size,
-        hash: entry.hash,
-        truncated: entry.truncated,
-        binary: entry.binary,
-        updatedAt: entry.updatedAt,
-        decls: entry.decls,
-        imports: entry.imports.slice(0, 64),
-      }
-    }
-    const payload = JSON.stringify({
-      version: PERSISTENT_CACHE_VERSION,
-      updatedAt: now,
-      entries: obj,
-    })
-    if (Buffer.byteLength(payload, "utf8") > MAX_PERSISTENT_BYTES) return
+    const payload = native.serializePersistentCache(
+      [...entries.entries()],
+      maxAgeMs,
+      maxEntries,
+      now,
+      MAX_PERSISTENT_BYTES,
+    )
+    if (!payload) return
     tmpPath = join(dir, `.carto-cache.${process.pid}.${now}.${randomBytes(4).toString("hex")}.tmp`)
     const handle = await open(tmpPath, "wx", 0o600)
     try {

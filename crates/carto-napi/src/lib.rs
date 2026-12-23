@@ -1,12 +1,19 @@
 use carto_core::{
     budget::{self, PresetSpec},
+    cache::{self, PersistedFileEntry, StampFileInput},
+    config, facts,
     frameworks::{self, FrameworkHit},
+    git,
     glob::{self, CompiledGlob, IgnoreRule},
     graph::{self, AnalyzeOptions},
+    map_helpers::{self, FormatHitInput},
     modules::{self, GraphHit},
     questions::{self, AmbiguityInput},
+    resolve,
     scan::{self, DeclInfo, GraphFile, ImportInfo, ParseResult},
-    semantic, syntax,
+    semantic,
+    store::{self, CachedFileRef},
+    syntax,
 };
 use napi::bindgen_prelude::Function;
 use napi_derive::napi;
@@ -25,6 +32,13 @@ fn memoized_matcher<'a>(
         cache.insert(s.to_string(), v);
         v
     }
+}
+
+#[napi(object)]
+pub struct NapiCachedFileRef {
+    pub key: String,
+    pub file: String,
+    pub targets: Vec<Option<String>>,
 }
 
 #[napi]
@@ -111,6 +125,26 @@ pub fn parse_non_ts_file(
 }
 
 #[napi]
+pub fn parse_file_cached(
+    key: String,
+    file: String,
+    lines: Vec<String>,
+    content: String,
+    use_cache: bool,
+    limit: u32,
+) -> napi::Result<Value> {
+    let (arc, reused) =
+        store::parse_file_cached(&key, &file, &lines, &content, use_cache, limit as usize);
+    serde_json::to_value(serde_json::json!({
+        "decls": arc.decls,
+        "graph": arc.graph,
+        "incomplete": arc.incomplete,
+        "reused": reused,
+    }))
+    .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
 pub fn detect_framework_hits(
     file_path: String,
     raw_lines: Vec<String>,
@@ -154,8 +188,6 @@ pub fn matches_globs(globs: Value, rel_path: String, directory: bool) -> napi::R
 pub fn normalize_posix(path: String) -> String {
     glob::normalize_posix(&path)
 }
-
-// --- Phase 2: budget, modules, graph, questions, semantic ---
 
 #[napi]
 pub fn resolve_preset(preset: Option<String>) -> napi::Result<Value> {
@@ -243,17 +275,69 @@ pub fn analyze_graph(
 
 #[napi]
 #[allow(clippy::too_many_arguments)]
-pub fn semantic_report(
+pub fn analyze_cached(
+    refs: Vec<NapiCachedFileRef>,
+    intent: String,
+    matches_fn: Function<String, bool>,
+    depth: u32,
+    changed: Vec<String>,
+    wildcard: bool,
+    target_file: Option<String>,
+    kinds: Vec<String>,
+    exported_only: bool,
+    to: Option<String>,
+    to_file: Option<String>,
+    ranges: Option<Value>,
+) -> napi::Result<Option<Value>> {
+    let core_refs: Vec<CachedFileRef> = refs
+        .into_iter()
+        .map(|r| CachedFileRef {
+            key: r.key,
+            file: r.file,
+            targets: r.targets,
+        })
+        .collect();
+    let changed_set: HashSet<String> = changed.into_iter().collect();
+    let kind_set: HashSet<String> = kinds.into_iter().collect();
+    let range_map: Option<HashMap<String, Vec<(u32, u32)>>> = ranges
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    let options = AnalyzeOptions {
+        to: to.as_deref(),
+        to_file: to_file.as_deref(),
+        ranges: range_map.as_ref(),
+    };
+    let Some(hits) = store::analyze_cached(
+        &core_refs,
+        &intent,
+        memoized_matcher(matches_fn),
+        depth,
+        &changed_set,
+        wildcard,
+        target_file.as_deref(),
+        &kind_set,
+        exported_only,
+        &options,
+    ) else {
+        return Ok(None);
+    };
+    serde_json::to_value(hits)
+        .map(Some)
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn semantic_report_edges(
     windows: Vec<Vec<String>>,
-    files: Value,
+    edges: Vec<Vec<String>>,
     mode: String,
     matches_fn: Function<String, bool>,
     depth: u32,
     target_file: Option<String>,
     expression: Option<String>,
 ) -> napi::Result<Value> {
-    let files: Vec<GraphFile> =
-        serde_json::from_value(files).map_err(|e| napi::Error::from_reason(e.to_string()))?;
     let pairs: Vec<(String, String)> = windows
         .into_iter()
         .filter_map(|mut pair| {
@@ -266,9 +350,22 @@ pub fn semantic_report(
             }
         })
         .collect();
-    let hits = semantic::semantic_report(
+    let triples: Vec<(String, String, String)> = edges
+        .into_iter()
+        .filter_map(|mut t| {
+            if t.len() == 3 {
+                let tgt = t.pop()?;
+                let spec = t.pop()?;
+                let from = t.pop()?;
+                Some((from, spec, tgt))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let hits = semantic::semantic_report_edges(
         &pairs,
-        &files,
+        &triples,
         &mode,
         memoized_matcher(matches_fn),
         depth,
@@ -318,6 +415,221 @@ pub fn ambiguity(files: Value, input: Value) -> napi::Result<Option<String>> {
 }
 
 #[napi]
+pub fn ambiguity_cached(
+    refs: Vec<NapiCachedFileRef>,
+    input: Value,
+) -> napi::Result<Option<Value>> {
+    let core_refs: Vec<CachedFileRef> = refs
+        .into_iter()
+        .map(|r| CachedFileRef {
+            key: r.key,
+            file: r.file,
+            targets: r.targets,
+        })
+        .collect();
+    let req: AmbiguityInput =
+        serde_json::from_value(input).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    let Some(res) = store::ambiguity_cached(&core_refs, &req) else {
+        return Ok(None);
+    };
+    Ok(Some(match res {
+        Some(s) => Value::String(s),
+        None => Value::Null,
+    }))
+}
+
+#[napi]
 pub fn next_step(stop: String, intent: Option<String>) -> Option<String> {
     questions::next_step(&stop, intent.as_deref()).map(|s| s.to_string())
+}
+
+// --- Phase 3: cache, config, facts, git, resolve, workspace, map_helpers ---
+
+#[napi]
+pub fn hash_content(content: String) -> String {
+    cache::hash_content(&content)
+}
+
+#[napi]
+pub fn compute_stamp_id(
+    base: String,
+    scope: Option<String>,
+    complete: bool,
+    files: Value,
+) -> napi::Result<String> {
+    let files: Vec<StampFileInput> =
+        serde_json::from_value(files).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    Ok(cache::compute_stamp_id(
+        &base,
+        scope.as_deref(),
+        complete,
+        files,
+    ))
+}
+
+#[napi]
+pub fn parse_persistent_cache(
+    raw_json: String,
+    max_age_ms: f64,
+    max_entries: u32,
+    now: f64,
+) -> napi::Result<Value> {
+    let entries = cache::parse_persistent_cache(&raw_json, max_age_ms, max_entries as usize, now);
+    serde_json::to_value(entries).map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn serialize_persistent_cache(
+    entries: Value,
+    max_age_ms: f64,
+    max_entries: u32,
+    now: f64,
+    max_bytes: u32,
+) -> napi::Result<Option<String>> {
+    let entries: Vec<(String, PersistedFileEntry)> =
+        serde_json::from_value(entries).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    Ok(cache::serialize_persistent_cache(
+        entries,
+        max_age_ms,
+        max_entries as usize,
+        now,
+        max_bytes as usize,
+    ))
+}
+
+#[napi]
+pub fn parse_carto_config(raw_json: String) -> napi::Result<Value> {
+    serde_json::to_value(config::parse_carto_config(&raw_json))
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn fact_identity(root: String, file: String) -> String {
+    facts::fact_identity(&root, &file)
+}
+
+#[napi]
+pub fn fact_slot(id: String, limit: u32) -> String {
+    facts::fact_slot(&id, limit as usize)
+}
+
+#[napi]
+pub fn validate_fact_payload(
+    raw: String,
+    expected_id: String,
+    file: String,
+    content: String,
+    now: f64,
+    max_age: f64,
+) -> napi::Result<Option<Value>> {
+    let out = facts::validate_fact_payload(&raw, &expected_id, &file, &content, now, max_age);
+    out.map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn encode_fact_payload(
+    id: String,
+    content: String,
+    graph: Value,
+    now: f64,
+) -> Option<String> {
+    facts::encode_fact_payload(&id, &content, &graph, now)
+}
+
+#[napi]
+pub fn parse_stack_trace(query: String) -> napi::Result<Value> {
+    serde_json::to_value(git::parse_stack_trace(&query))
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn parse_symbol_history(stdout: String) -> Vec<String> {
+    git::parse_symbol_history(&stdout)
+}
+
+#[napi]
+pub fn parse_diff_ranges(stdout: String) -> napi::Result<Value> {
+    serde_json::to_value(git::parse_diff_ranges(&stdout))
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn parse_git_status_z(stdout: String) -> Vec<String> {
+    git::parse_git_status_z(&stdout)
+}
+
+#[napi]
+pub fn parse_cochange_log(
+    stdout: String,
+    targets: Vec<String>,
+    match_by_term: bool,
+) -> napi::Result<Value> {
+    serde_json::to_value(git::parse_cochange_log(&stdout, &targets, match_by_term))
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn parse_ts_config(raw_text: String) -> napi::Result<Option<Value>> {
+    resolve::parse_ts_config(&raw_text)
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn stem_name(rel_path: String) -> String {
+    resolve::stem_name(&rel_path)
+}
+
+#[napi]
+pub fn is_companion_file(target_file: String, candidate_file: String) -> bool {
+    resolve::is_companion_file(&target_file, &candidate_file)
+}
+
+#[napi]
+pub fn parse_pnpm_workspace(yaml: String) -> Vec<String> {
+    resolve::parse_pnpm_workspace(&yaml)
+}
+
+#[napi]
+pub fn resolve_package_export_choices(
+    manifest: Value,
+    spec: String,
+    pkg_name: String,
+) -> Vec<String> {
+    resolve::resolve_package_export_choices(&manifest, &spec, &pkg_name)
+}
+
+#[napi]
+pub fn is_safe_name(name: String) -> bool {
+    map_helpers::is_safe_name(&name)
+}
+
+#[napi]
+pub fn validate_scope(raw: Option<String>) -> Option<Vec<String>> {
+    map_helpers::validate_scope(raw.as_deref())
+}
+
+#[napi]
+pub fn format_hit(hit: Value, format: Option<String>) -> napi::Result<String> {
+    let parsed: FormatHitInput =
+        serde_json::from_value(hit).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    Ok(map_helpers::format_hit(&parsed, format.as_deref()))
+}
+
+#[napi]
+pub fn build_peek_lines(
+    raw_lines: Vec<String>,
+    anchor_line: u32,
+    count: u32,
+    base_line: u32,
+) -> Vec<String> {
+    map_helpers::build_peek_lines(&raw_lines, anchor_line, count, base_line)
+}
+
+#[napi]
+pub fn diversify_indices(files: Vec<String>, single: bool, limit: u32) -> Vec<u32> {
+    map_helpers::diversify_indices(&files, single, limit as usize)
 }

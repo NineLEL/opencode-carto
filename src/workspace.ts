@@ -2,6 +2,7 @@ import { lstat, open, opendir, realpath } from "node:fs/promises"
 import { dirname, join, relative } from "node:path"
 import { loadTsPaths, resolveModule, type TsPaths } from "./resolve"
 import { normalizePosix } from "./glob"
+import { native } from "./native"
 
 type Allow = (action: "read" | "glob", path: string) => Promise<void>
 
@@ -43,8 +44,7 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
       const handle = await open(pnpm, "r")
       const data = Buffer.alloc(stat.size)
       await handle.read(data).finally(() => handle.close())
-      const block = /^packages:\s*\n((?:[ \t]+[^\n]*\n?)*)/m.exec(data.toString() + "\n")?.[1] ?? ""
-      for (const row of block.matchAll(/^\s*-\s*["']?([\w@/*-]+)["']?\s*$/gm)) patterns.push(row[1])
+      for (const row of native.parsePnpmWorkspace(data.toString())) patterns.push(row)
     }
     let remaining = 256
     for (const pattern of patterns.slice(0, 32)) {
@@ -100,34 +100,12 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
         .join("/")
       const pkg = packages.get(name)
       if (!pkg) return
-      const key = "." + spec.slice(name.length)
-      const data = pkg.manifest
-      const exports = data.exports
-      const entries = exports && typeof exports === "object" ? Object.entries(exports) : []
-      let entry = entries.find(([k]) => k === key)?.[1]
-      let star = ""
-      if (!entry)
-        for (const [pattern, value] of entries) {
-          if (!pattern.endsWith("/*") || !key.startsWith(pattern.slice(0, -1))) continue
-          star = key.slice(pattern.length - 1)
-          entry = value
-          break
-        }
-      if (key === "." && !entries.some(([k]) => k.startsWith("."))) entry = exports
-      const choices =
-        entry && typeof entry === "object"
-          ? Object.entries(entry)
-              .filter(([k]) => ["source", "import", "default", "require", "types"].includes(k))
-              .map(([, v]) => v)
-          : [entry]
-      if (!exports)
-        choices.push(...(key === "." ? [data.source, data.module, data.main, "./src/index", "./index"] : [key]))
+      const choices = native.resolvePackageExportChoices(pkg.manifest, spec, name)
       for (const choice of choices) {
-        if (typeof choice !== "string" || choice.includes("..") || spec.includes("..")) continue
         const target = await resolveModule(
           base,
           normalizePosix(relative(base, join(pkg.dir, "package.json"))),
-          "./" + choice.replace("*", star),
+          choice,
           undefined,
           signal,
           allow,

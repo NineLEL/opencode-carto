@@ -7,6 +7,9 @@ import type { GraphFile, GraphHit } from "./graph"
 import type { FrameworkHit } from "./frameworks"
 import type { CursorMeta } from "./budget"
 import type { Query } from "./map"
+import type { PersistedFileEntry } from "./cache"
+import type { CartoConfig } from "./config"
+import type { StackFrame } from "./git"
 
 export interface NativeDeclEntry {
   line: number
@@ -19,6 +22,16 @@ export interface NativeParseResult {
   incomplete: boolean
 }
 
+export interface NativeCachedParseResult extends NativeParseResult {
+  reused: boolean
+}
+
+export interface NativeCachedFileRef {
+  key: string
+  file: string
+  targets: (string | null)[]
+}
+
 export interface NativeCompiledGlob {
   pattern: string
   dirOnly: boolean
@@ -29,6 +42,12 @@ export interface NativeIgnoreRule {
   dirOnly: boolean
   negate: boolean
   prefix: string
+}
+
+export interface NativeParsedTsConfig {
+  extendsRel?: string
+  baseUrl?: string
+  paths?: { pattern: string; targets: string[] }[]
 }
 
 export interface CartoNative {
@@ -49,6 +68,14 @@ export interface CartoNative {
   extractImports(rawLines: string[], filePath: string): ImportInfo[]
   parseTypescript(file: string, text: string): NativeParseResult
   parseNonTsFile(file: string, lines: string[], content: string): NativeParseResult
+  parseFileCached(
+    key: string,
+    file: string,
+    lines: string[],
+    content: string,
+    useCache: boolean,
+    limit: number,
+  ): NativeCachedParseResult
   detectFrameworkHits(filePath: string, rawLines: string[], mode: string): FrameworkHit[]
   compileGlob(pattern: string): NativeCompiledGlob | null
   parseIgnoreLine(raw: string, prefix: string): NativeIgnoreRule | null
@@ -81,9 +108,23 @@ export interface CartoNative {
     toFile: string | null,
     ranges: Record<string, [number, number][]> | null,
   ): GraphHit[]
-  semanticReport(
+  analyzeCached(
+    refs: NativeCachedFileRef[],
+    intent: string,
+    matches: (s: string) => boolean,
+    depth: number,
+    changed: string[],
+    wildcard: boolean,
+    targetFile: string | null,
+    kinds: string[],
+    exportedOnly: boolean,
+    to: string | null,
+    toFile: string | null,
+    ranges: Record<string, [number, number][]> | null,
+  ): GraphHit[] | null
+  semanticReportEdges(
     windows: [string, string][],
-    files: GraphFile[],
+    edges: [string, string, string][],
     mode: string,
     matches: (s: string) => boolean,
     depth: number,
@@ -95,7 +136,55 @@ export interface CartoNative {
   interpret(input: Query): Query | null
   prepareQuery(input: Query, meta?: CursorMeta | null): Query | null
   ambiguity(files: GraphFile[], input: Query): string | null
+  ambiguityCached(refs: NativeCachedFileRef[], input: Query): string | null | undefined
   nextStep(stop: string, intent?: string | null): string | null
+  hashContent(content: string): string
+  computeStampId(
+    base: string,
+    scope: string | null,
+    complete: boolean,
+    files: { relPath: string; mtimeMs: number; size: number; hash: string }[],
+  ): string
+  parsePersistentCache(
+    rawJson: string,
+    maxAgeMs: number,
+    maxEntries: number,
+    now: number,
+  ): [string, PersistedFileEntry][]
+  serializePersistentCache(
+    entries: [string, PersistedFileEntry][],
+    maxAgeMs: number,
+    maxEntries: number,
+    now: number,
+    maxBytes: number,
+  ): string | null
+  parseCartoConfig(rawJson: string): CartoConfig
+  factIdentity(root: string, file: string): string
+  factSlot(id: string, limit: number): string
+  validateFactPayload(
+    raw: string,
+    expectedId: string,
+    file: string,
+    content: string,
+    now: number,
+    maxAge: number,
+  ): GraphFile | null
+  encodeFactPayload(id: string, content: string, graph: GraphFile, now: number): string | null
+  parseStackTrace(query: string): StackFrame[]
+  parseSymbolHistory(stdout: string): string[]
+  parseDiffRanges(stdout: string): [number, number][]
+  parseGitStatusZ(stdout: string): string[]
+  parseCochangeLog(stdout: string, targets: string[], matchByTerm: boolean): [string, number][]
+  parseTsConfig(rawText: string): NativeParsedTsConfig | null
+  stemName(relPath: string): string
+  isCompanionFile(targetFile: string, candidateFile: string): boolean
+  parsePnpmWorkspace(yaml: string): string[]
+  resolvePackageExportChoices(manifest: Record<string, unknown>, spec: string, pkgName: string): string[]
+  isSafeName(name: string): boolean
+  validateScope(raw?: string | null): string[] | null
+  formatHit(hit: Record<string, unknown>, format?: string | null): string
+  buildPeekLines(rawLines: string[], anchorLine: number, count: number, baseLine: number): string[]
+  diversifyIndices(files: string[], single: boolean, limit: number): number[]
 }
 
 function loadNative(): CartoNative {

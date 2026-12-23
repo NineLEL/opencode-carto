@@ -29,8 +29,16 @@ import { getChangedFiles, getCoChangedFiles, parseStackTrace, TEST_FILE } from "
 import { probeLspBridge, promoteHitsWithLsp, type LspBridge } from "./lsp"
 import { compileGlob, isIgnoredByRules, matchesGlobs, normalizePosix, parseIgnoreLine, type IgnoreRule } from "./glob"
 import { isCompanionFile } from "./resolve"
+import { native } from "./native"
 import { workspaceResolver } from "./workspace"
-import { analyze, parseFile, graphIntents as graphNames, type GraphFile, type GraphIntent } from "./graph"
+import {
+  analyze,
+  linkCachedGraph,
+  parseFile,
+  graphIntents as graphNames,
+  type GraphFile,
+  type GraphIntent,
+} from "./graph"
 import { semanticIntents, semanticReport } from "./semantic"
 import { isTypeScriptLike, scoreTerm, conceptScore, type MatchMode } from "./scan"
 import { changedRanges, symbolHistory } from "./git"
@@ -118,16 +126,12 @@ type Hit = {
 }
 type Authorize = (action: "glob" | "read", path: string) => Promise<void>
 
-const ignored = /^(node_modules|vendor|dist|build|coverage|target|__pycache__|out|generated)$/i
 const source =
   /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|rb|php|c|cc|cxx|cpp|h|hpp|cs|swift|dart|scala|lua|exs?|vue|svelte)$/i
 const manifest =
   /^(?:package\.json|Cargo\.toml|pyproject\.toml|go\.mod|tsconfig\.json|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json)$/i
 const entry = /(?:^|\/)(?:index|main|mod|app|server|bootstrap|cli|__main__)\./i
-const safe = (name: string) =>
-  /^(?:\.(?:github|opencode|config)|[\p{L}\p{N}\p{So}_@()[\]+-][\p{L}\p{N}\p{So}\p{M}_.@()[\]+ -]{0,239})$/u.test(
-    name,
-  ) && !ignored.test(name)
+const safe = (name: string) => native.isSafeName(name)
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
@@ -153,53 +157,15 @@ export const validIntents = new Set<Intent>([
 ])
 
 function formatHit(hit: Hit, format: Query["format"]): string {
-  if (format !== "pointer") return hit.text
-  const conf = hit.conf ?? (hit.text[0] === "D" || hit.text[0] === "R" ? hit.text[0] : "H")
-  if (hit.dir) return `${conf} ${hit.file}/`
-  const line = hit.line ?? 1
-  const col = hit.col ? `:${hit.col}` : ""
-  const sym = hit.symbol ? ` ${hit.symbol}` : ""
-  const edge = hit.hop && hit.target ? ` ->${hit.target} #${hit.hop}` : ""
-  return `${conf} ${hit.file}:${line}${col}${sym}${edge}`
-}
-
-function isCommentOrBlank(line: string): boolean {
-  const trimmed = line.trim()
-  return !trimmed || /^(?:\/\/|\/\*|\*|\*\/|#)/.test(trimmed)
-}
-
-function cleanSnippetLine(raw: string): string {
-  // oxlint-disable-next-line no-control-regex -- remove terminal controls from snippets
-  return raw.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").replace(/\s+$/, "")
+  return native.formatHit(hit, format ?? null)
 }
 
 function buildPeekLines(rawLines: string[], anchorLine: number, count: number, baseLine = 0): string[] {
-  if (count <= 0 || !rawLines.length) return []
-  const idx = Math.min(rawLines.length - 1, Math.max(0, anchorLine - 1))
-  const chosen = new Set<number>([idx])
-  let offset = 1
-  while (chosen.size < count && offset <= count) {
-    const before = idx - offset
-    if (before >= 0 && !isCommentOrBlank(rawLines[before])) {
-      chosen.add(before)
-      if (chosen.size >= count) break
-    }
-    const after = idx + offset
-    if (after < rawLines.length && !isCommentOrBlank(rawLines[after])) {
-      chosen.add(after)
-    }
-    offset++
-  }
-  return [...chosen].sort((a, b) => a - b).map((i) => `  ${baseLine + i + 1}| ${cleanSnippetLine(rawLines[i] ?? "")}`)
+  return native.buildPeekLines(rawLines, anchorLine, count, baseLine)
 }
 
 function validateScope(raw: string | undefined): string[] | undefined {
-  if ((raw?.length ?? 0) > 512) return undefined
-  if (raw && (/^[a-zA-Z]:/.test(raw) || raw.startsWith("/") || raw.startsWith("\\"))) return undefined
-  const normalized = raw ? normalizePosix(raw).replace(/\/+$/, "") : ""
-  const parts = normalized ? normalized.split("/") : []
-  if (parts.length > 32 || !parts.every(safe)) return undefined
-  return parts
+  return native.validateScope(raw ?? null) ?? undefined
 }
 
 async function snapshot(absPath: string, checkEntries = false): Promise<PathSnapshot> {
@@ -1613,6 +1579,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         // and the opt-in persistent cache need to walk the source lines again.
         const declLines = discovery || intent === "exports" || (usePersistent && canCache) ? parsed.decls : []
         const fileGraph: GraphFile = { ...parsed.graph, file: item.path, imports: [] }
+        linkCachedGraph(fileGraph, parsed.graph)
         if (useGraph) graph.push(fileGraph)
         const collectedDecls: PersistedDecl[] = []
 
@@ -2306,22 +2273,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 }
 
 function diversify(hits: Hit[], single: boolean, limit: number) {
-  if (single) return hits
-  const files = new Map<string, number>(),
-    dirs = new Map<string, number>()
-  const first: Hit[] = [],
-    later: Hit[] = []
-  for (const hit of hits) {
-    const dir = hit.file.includes("/") ? hit.file.split("/")[0] : ""
-    const f = files.get(hit.file) ?? 0,
-      d = dirs.get(dir) ?? 0
-    if (f >= 3 || d >= Math.max(4, Math.ceil(limit / 2))) {
-      later.push(hit)
-      continue
-    }
-    files.set(hit.file, f + 1)
-    dirs.set(dir, d + 1)
-    first.push(hit)
-  }
-  return first.concat(later)
+  if (single || hits.length <= 1) return hits
+  const order = native.diversifyIndices(
+    hits.map((h) => h.file),
+    single,
+    limit,
+  )
+  return order.map((i) => hits[i])
 }
