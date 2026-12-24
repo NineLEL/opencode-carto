@@ -318,12 +318,14 @@ Unconfigured graph queries (`callers`, `trace`, `path`, `definitions`, `usages`,
   Analyzed natively with Rust `oxc_parser` + `oxc_semantic`. Resolves named/default/namespace imports, aliases, long & cyclic barrel re-exports, nested `tsconfig.json` `paths`/`baseUrl`/`extends`, `package.json` & `pnpm-workspace.yaml` workspaces (including subpath `exports`), shadowed parameters, parenthesized/asserted callees, `new` constructions vs direct calls, and simple single-inheritance `this`/`super` class method dispatch. Ambiguous `export *` collisions remain unresolved (`H`) rather than guessing.
 - **Vue & Svelte (`.vue`, `.svelte`):**
   Extracts `<script>` blocks for TypeScript/JavaScript scanning with preserved line coordinates.
-- **Python, Go, Rust, Java, Kotlin, C/C++, C#, PHP, Ruby, Swift, Dart, Scala, Elixir, Lua:**
+- **Python, Go, Rust, Luau (Roblox), GDScript (Godot), Java, Kotlin, C/C++, C#, PHP, Ruby, Swift, Dart, Scala, Elixir, Lua:**
   Analyzed by native Rust lightweight scanners with comment/string masking:
+  - **Luau / Roblox (`.luau`, `.lua`):** `export type` / `type`, `function` / `local function` / `Module:Method` / `Module.fn = function`, `--[[ ... ]]` block comments & long strings, require-by-string (`./`, `../`, `@self/`, `.luaurc` `@alias/`), Roblox instance paths (`script.Parent`, `game:GetService`, `:WaitForChild`, local service alias chains), Rojo `default.project.json` mounts, `*.server.luau` / `*.client.luau` / `init.luau` entry points, `*.spec.luau` tests, and `error()` origins.
+  - **GDScript / Godot (`.gd`):** `class_name`, inner `class`, `func` / `static func`, `signal`, `enum`, `const`, `var`, Godot 3/4 annotations (`@export`, `@onready`, `@rpc`), `res://` resolution via nearest `project.godot`, `preload()` / `load()` / `extends "..."` with `super.*` and `self.*` call tracking, `test_*.gd` / `*_test.gd` tests, `push_error()` / `printerr()` origins, and `res://` stack trace frames.
   - **Python:** Multi-alias `import a as x, b as y`, single-line grouped `from api import (read, save as write)`, docstring masking, indentation scopes, FastAPI/Flask/Django routes.
   - **Go:** Receiver methods (`func (s *Store) Save()`), single & block imports, exported capitalization rules.
   - **Rust:** `pub`, `const`, `async`, `unsafe`, `extern "C"` `fn` qualifiers, `use` / `pub use`.
-  - **Java / Kotlin / C / C++ / C# / PHP / Ruby / Swift / Dart / Scala / Elixir / Lua:** Declarations, imports/includes/requires, and call-site heuristics.
+  - **Java / Kotlin / C / C++ / C# / PHP / Ruby / Swift / Dart / Scala / Elixir:** Declarations, imports/includes/requires, and call-site heuristics.
   - *Limits:* Dynamic dispatch, macros, generated code, and multiline non-JS/TS imports can miss edges; verify `H` results in source.
 - **Unicode paths & symbols:** Full support for Unicode directories, combining marks, and non-BMP identifiers (e.g. `🌱資料/例🌱.ts`) with UTF-16 column alignment matching TypeScript and LSP.
 
@@ -439,6 +441,7 @@ Restore your previous `opencode.json`, pin `opencode-carto@4.0.0` (or `opencode-
 
 | `opencode-carto` | `@opencode/plugin` | Runtime & Platforms |
 | --- | --- | --- |
+| `5.1.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64; adds Roblox Luau `.luau` and Godot GDScript `.gd`) |
 | `5.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64; build from source via `bun run build:native` on other targets) |
 | `4.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (pure JS + `typescript@6.0.3`) |
 | `3.2.x` | `2.6.2` | Node 20+ / Bun 1.4.5 |

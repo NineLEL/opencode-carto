@@ -236,12 +236,16 @@ pub fn detect_framework_hits(file_path: &str, raw_lines: &[String], mode: &str) 
     if mode == Mode::Architecture || (mode == Mode::Routes && !file_path.ends_with(".py")) {
         return hits;
     }
+    let is_lua = re!(r"(?i)\.luau?$").is_match(file_path);
+    let is_gd = re!(r"(?i)\.gd$").is_match(file_path);
     let code = strip_comments_and_strings(&text, file_path);
     let py_route = re!(r#"^@(?:app|router|bp)\.(?:get|post|put|delete|patch|route)\(\s*["'](/[^"']{0,80})["']"#);
     let django_url = re!(r#"\b(?:re_)?path\(\s*["']([^"']{0,80})["']"#);
     let error_origin = re!(
         r"\b(throw\s+new\s+\w*Error|throw\s+|raise\s+\w*(?:Error|Exception)|panic!\(|errors\.New\(|fmt\.Errorf\(|Promise\.reject\(|new\s+\w*Error\()"
     );
+    let lua_error = re!(r"\berror\s*\(");
+    let gd_error = re!(r"\b(?:push_error|printerr)\s*\(");
 
     for (i, raw) in raw_lines.iter().enumerate() {
         let line = slice_utf16(raw, 4096);
@@ -275,7 +279,10 @@ pub fn detect_framework_hits(file_path: &str, raw_lines: &[String], mode: &str) 
                     continue;
                 }
             }
-        } else if error_origin.is_match(masked) {
+        } else if error_origin.is_match(masked)
+            || (is_lua && lua_error.is_match(masked))
+            || (is_gd && gd_error.is_match(masked))
+        {
             hits.push(FrameworkHit {
                 line: line_no,
                 label: "error origin".to_string(),
@@ -316,5 +323,27 @@ mod tests {
 
         let errs = detect_framework_hits("src/index.ts", &lines, "error");
         assert_eq!(errs.len(), 4); // throw, new RangeError, Promise.reject, new Error
+    }
+
+    #[test]
+    fn detects_luau_and_gdscript_errors() {
+        let luau_lines: Vec<String> = vec![
+            "-- error('commented')".into(),
+            "local msg = \"error('in string')\"".into(),
+            "error('invalid target')".into(),
+        ];
+        let luau_errs = detect_framework_hits("src/Combat.luau", &luau_lines, "error");
+        assert_eq!(luau_errs.len(), 1);
+        assert_eq!(luau_errs[0].line, 3);
+
+        let gd_lines: Vec<String> = vec![
+            "# push_error('commented')".into(),
+            "push_error('missing node')".into(),
+            "printerr('fatal')".into(),
+        ];
+        let gd_errs = detect_framework_hits("scripts/player.gd", &gd_lines, "error");
+        assert_eq!(gd_errs.len(), 2);
+        assert_eq!(gd_errs[0].line, 2);
+        assert_eq!(gd_errs[1].line, 3);
     }
 }

@@ -266,6 +266,72 @@ pub fn resolve_package_export_choices(manifest: &Value, spec: &str, pkg_name: &s
     out
 }
 
+pub fn parse_luau_rc(raw_text: &str) -> Vec<(String, String)> {
+    let cleaned = strip_jsonc(raw_text);
+    let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(&cleaned) else {
+        return Vec::new();
+    };
+    let Some(Value::Object(aliases)) = parsed.get("aliases") else {
+        return Vec::new();
+    };
+    aliases
+        .iter()
+        .take(64)
+        .filter_map(|(k, v)| {
+            let target = v.as_str()?.trim();
+            if k.is_empty() || target.is_empty() {
+                return None;
+            }
+            Some((k.to_string(), normalize_posix(target)))
+        })
+        .collect()
+}
+
+pub fn parse_rojo_project(raw_text: &str) -> Vec<(String, String)> {
+    let cleaned = strip_jsonc(raw_text);
+    let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(&cleaned) else {
+        return Vec::new();
+    };
+    let Some(tree) = parsed.get("tree") else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut stack: Vec<(String, &Value, usize)> = vec![(String::new(), tree, 0)];
+    while let Some((prefix, val, depth)) = stack.pop() {
+        if depth > 16 || out.len() >= 128 {
+            continue;
+        }
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        if let Some(path) = obj.get("$path").and_then(|v| v.as_str()) {
+            let clean = normalize_posix(path.trim());
+            let clean = clean
+                .strip_prefix("./")
+                .unwrap_or(&clean)
+                .trim_end_matches('/')
+                .to_string();
+            if !prefix.is_empty() && !clean.is_empty() && !clean.contains("..") {
+                out.push((prefix.clone(), clean));
+            }
+        }
+        for (k, v) in obj {
+            if k.starts_with('$') || !v.is_object() {
+                continue;
+            }
+            let next_prefix = if prefix.is_empty() {
+                k.clone()
+            } else {
+                format!("{prefix}.{k}")
+            };
+            stack.push((next_prefix, v, depth + 1));
+        }
+    }
+    // Sort longest service prefix first so nested Rojo mounts win over parent mounts.
+    out.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +352,39 @@ mod tests {
         assert_eq!(cfg.paths.unwrap().len(), 2);
         assert!(is_companion_file("src/auth.ts", "test/auth.test.ts"));
         assert!(!is_companion_file("src/auth.ts", "src/auth.ts"));
+    }
+
+    #[test]
+    fn parses_luau_rc_and_rojo_project() {
+        let aliases = parse_luau_rc(
+            r#"{
+              // Luau aliases
+              "aliases": {
+                "shared": "src/shared",
+                "pkg": "./Packages",
+              }
+            }"#,
+        );
+        assert_eq!(aliases.len(), 2);
+        assert!(aliases.contains(&("shared".into(), "src/shared".into())));
+
+        let mounts = parse_rojo_project(
+            r#"{
+              "name": "MyGame",
+              "tree": {
+                "$className": "DataModel",
+                "ReplicatedStorage": {
+                  "$path": "src/rep",
+                  "Shared": { "$path": "src/shared" }
+                },
+                "ServerScriptService": {
+                  "Server": { "$path": "src/server" }
+                }
+              }
+            }"#,
+        );
+        assert_eq!(mounts[0], ("ServerScriptService.Server".into(), "src/server".into()));
+        assert_eq!(mounts[1], ("ReplicatedStorage.Shared".into(), "src/shared".into()));
+        assert_eq!(mounts[2], ("ReplicatedStorage".into(), "src/rep".into()));
     }
 }

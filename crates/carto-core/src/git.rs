@@ -22,7 +22,7 @@ pub fn parse_stack_trace(query: &str) -> Vec<StackFrame> {
     let mut frames: Vec<StackFrame> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let pat = re!(
-        r#"(?:^|[\s("'])((?:[\w.-]+[\\/])*[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|c|cpp|h|cs|swift)):(\d{1,6})(?::\d{1,6})?"#
+        r#"(?:^|[\s("'])(?:res://)?((?:[\w.-]+[\\/])*[\w.-]+\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|c|cpp|h|cs|swift|luau?|gd)):(\d{1,6})(?::\d{1,6})?"#
     );
     for caps in pat.captures_iter(query) {
         let raw_file = normalize_posix(&caps[1]);
@@ -164,5 +164,17 @@ mod tests {
 
         let ranges = parse_diff_ranges("@@ -10,2 +12,3 @@\n@@ -20 +25,0 @@\n");
         assert_eq!(ranges, vec![(12, 14), (25, 25)]);
+    }
+
+    #[test]
+    fn parses_luau_and_godot_stack_traces() {
+        let frames = parse_stack_trace(
+            "At: res://scripts/player.gd:42:take_damage() and src/Server/Combat.luau:17: attempt to index nil",
+        );
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].file, "scripts/player.gd");
+        assert_eq!(frames[0].line, 42);
+        assert_eq!(frames[1].file, "src/Server/Combat.luau");
+        assert_eq!(frames[1].line, 17);
     }
 }

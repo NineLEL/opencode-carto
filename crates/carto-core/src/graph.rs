@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 fn is_test_file(path: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)(^|/)(__tests__|tests?|specs?)/|\.(test|spec)\.|_test\.(go|py|rs)$|^test_.*\.py$")
+        Regex::new(r"(?i)(^|/)(__tests__|tests?|specs?)/|\.(test|spec)\.|_test\.(go|py|rs|gd|luau?)$|(^|/)test_[^/]+\.(py|gd)$")
             .expect("valid static regex")
     })
     .is_match(path)

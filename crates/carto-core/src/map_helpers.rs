@@ -103,6 +103,7 @@ fn is_comment_or_blank(line: &str) -> bool {
         || trimmed.starts_with('*')
         || trimmed.starts_with("*/")
         || trimmed.starts_with('#')
+        || trimmed.starts_with("--")
 }
 
 pub fn clean_snippet_line(raw: &str) -> String {

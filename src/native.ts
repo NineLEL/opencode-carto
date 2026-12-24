@@ -176,6 +176,8 @@ export interface CartoNative {
   parseGitStatusZ(stdout: string): string[]
   parseCochangeLog(stdout: string, targets: string[], matchByTerm: boolean): [string, number][]
   parseTsConfig(rawText: string): NativeParsedTsConfig | null
+  parseLuauRc(rawText: string): [string, string][]
+  parseRojoProject(rawText: string): [string, string][]
   stemName(relPath: string): string
   isCompanionFile(targetFile: string, candidateFile: string): boolean
   parsePnpmWorkspace(yaml: string): string[]

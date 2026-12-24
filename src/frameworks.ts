@@ -1,8 +1,10 @@
 import { native } from "./native"
 
 export const CONFIG_FILE =
-  /^(?:package\.json|tsconfig(?:\.\w+)?\.json|pnpm-workspace\.yaml|go\.work|go\.mod|Cargo\.toml|pyproject\.toml|turbo\.json|lerna\.json|Dockerfile|docker-compose\.ya?ml|wrangler\.(?:jsonc?|toml)|(?:vite|next|nuxt|astro|webpack|rollup|vitest|jest|eslint|prettier|tailwind)\.config\.(?:[cm]?[jt]s|mjs)|composer\.json|Gemfile|pom\.xml|build\.gradle(?:\.kts)?)$/i
+  /^(?:package\.json|tsconfig(?:\.\w+)?\.json|pnpm-workspace\.yaml|go\.work|go\.mod|Cargo\.toml|pyproject\.toml|turbo\.json|lerna\.json|Dockerfile|docker-compose\.ya?ml|wrangler\.(?:jsonc?|toml)|(?:vite|next|nuxt|astro|webpack|rollup|vitest|jest|eslint|prettier|tailwind)\.config\.(?:[cm]?[jt]s|mjs)|composer\.json|Gemfile|pom\.xml|build\.gradle(?:\.kts)?|project\.godot|export_presets\.cfg|plugin\.cfg|[\w.-]+\.project\.json|wally\.toml|pesde\.toml|aftman\.toml|rokit\.toml|selene\.toml|stylua\.toml|\.luaurc|\.darklua\.json5?)$/i
 export const WORKSPACE_FILE = /^(?:pnpm-workspace\.yaml|go\.work|turbo\.json|lerna\.json)$/i
+export const ENTRY_FILE =
+  /(?:^|\/)(?:index|main|mod|app|server|bootstrap|cli|__main__)\.|(?:^|\/)init\.luau?$|\.(?:server|client)\.luau?$/i
 export const NEXT_ROUTE_FILE = /(?:^|\/)app\/(?:[^/]+\/)*(?:page|layout|route)\.[jt]sx?$/i
 
 export interface FrameworkHit {

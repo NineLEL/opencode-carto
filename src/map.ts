@@ -24,7 +24,7 @@ import {
   type PersistedImport,
 } from "./cache"
 import { loadCartoConfig } from "./config"
-import { CONFIG_FILE, detectFrameworkHits, WORKSPACE_FILE } from "./frameworks"
+import { CONFIG_FILE, detectFrameworkHits, ENTRY_FILE, WORKSPACE_FILE } from "./frameworks"
 import { getChangedFiles, getCoChangedFiles, parseStackTrace, TEST_FILE } from "./git"
 import { probeLspBridge, promoteHitsWithLsp, type LspBridge } from "./lsp"
 import { compileGlob, isIgnoredByRules, matchesGlobs, normalizePosix, parseIgnoreLine, type IgnoreRule } from "./glob"
@@ -127,10 +127,10 @@ type Hit = {
 type Authorize = (action: "glob" | "read", path: string) => Promise<void>
 
 const source =
-  /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|rb|php|c|cc|cxx|cpp|h|hpp|cs|swift|dart|scala|lua|exs?|vue|svelte)$/i
+  /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|kts|rb|php|c|cc|cxx|cpp|h|hpp|cs|swift|dart|scala|luau?|gd|exs?|vue|svelte)$/i
 const manifest =
-  /^(?:package\.json|Cargo\.toml|pyproject\.toml|go\.mod|tsconfig\.json|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json)$/i
-const entry = /(?:^|\/)(?:index|main|mod|app|server|bootstrap|cli|__main__)\./i
+  /^(?:package\.json|Cargo\.toml|pyproject\.toml|go\.mod|tsconfig\.json|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json|project\.godot|wally\.toml|pesde\.toml|default\.project\.json)$/i
+const entry = ENTRY_FILE
 const safe = (name: string) => native.isSafeName(name)
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
@@ -983,7 +983,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
         if (child.name === ".gitignore" || child.name === ".cartoignore") continue
         if (
-          (!safe(child.name) && !(intent === "config" && /^\.env(?:\.[\w-]+)?$/.test(child.name))) ||
+          (!safe(child.name) &&
+            !(intent === "config" && /^(?:\.env(?:\.[\w-]+)?|\.luaurc|\.darklua\.json5?)$/i.test(child.name))) ||
           child.isSymbolicLink()
         ) {
           note(child.isSymbolicLink() ? "symlink" : "excluded_name")

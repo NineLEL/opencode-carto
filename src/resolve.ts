@@ -10,6 +10,16 @@ export interface TsPaths {
 
 const PROBE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"]
 const INDEX_FILES = ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mts", "/index.mjs"]
+const LUAU_PROBE_EXTS = ["", ".luau", ".lua"]
+const LUAU_INDEX_FILES = [
+  "/init.luau",
+  "/init.lua",
+  "/init.server.luau",
+  "/init.client.luau",
+  "/init.server.lua",
+  "/init.client.lua",
+]
+const GD_PROBE_EXTS = ["", ".gd"]
 
 type Authorize = (action: "glob" | "read", path: string) => Promise<void>
 
@@ -105,6 +115,96 @@ export async function resolveModule(
     }
     for (const idx of INDEX_FILES) {
       const hit = await probeFile(base, join(abs, idx), allow)
+      if (hit) return hit
+    }
+  }
+  return undefined
+}
+
+export async function loadLuauRc(
+  dir: string,
+  authorize: Authorize,
+  signal: AbortSignal,
+  root: string,
+): Promise<Map<string, string> | undefined> {
+  const file = join(dir, ".luaurc")
+  const rel = relative(root, file)
+  if (isAbsolute(rel) || rel.startsWith("..")) return undefined
+  await authorize("glob", file)
+  const stat = await lstat(file).catch(() => undefined)
+  if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 65536) return undefined
+  await authorize("read", file)
+  try {
+    signal.throwIfAborted()
+    if ((await realpath(file)) !== file) return undefined
+    const handle = await open(file, "r")
+    const buf = Buffer.alloc(Math.min(stat.size, 65536))
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
+    const pairs = native.parseLuauRc(buf.toString("utf8", 0, bytesRead))
+    return pairs.length ? new Map(pairs) : undefined
+  } catch {
+    signal.throwIfAborted()
+    return undefined
+  }
+}
+
+export async function loadRojoProject(
+  dir: string,
+  authorize: Authorize,
+  signal: AbortSignal,
+  root: string,
+): Promise<[string, string][] | undefined> {
+  const file = join(dir, "default.project.json")
+  const rel = relative(root, file)
+  if (isAbsolute(rel) || rel.startsWith("..")) return undefined
+  await authorize("glob", file)
+  const stat = await lstat(file).catch(() => undefined)
+  if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 131072) return undefined
+  await authorize("read", file)
+  try {
+    signal.throwIfAborted()
+    if ((await realpath(file)) !== file) return undefined
+    const handle = await open(file, "r")
+    const buf = Buffer.alloc(Math.min(stat.size, 131072))
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
+    const mounts = native.parseRojoProject(buf.toString("utf8", 0, bytesRead))
+    return mounts.length ? mounts : undefined
+  } catch {
+    signal.throwIfAborted()
+    return undefined
+  }
+}
+
+export async function probeLuauCandidates(
+  base: string,
+  candidates: string[],
+  signal: AbortSignal,
+  allow: Authorize,
+): Promise<string | undefined> {
+  signal.throwIfAborted()
+  for (const abs of candidates) {
+    for (const ext of LUAU_PROBE_EXTS) {
+      const hit = await probeFile(base, abs + ext, allow)
+      if (hit) return hit
+    }
+    for (const idx of LUAU_INDEX_FILES) {
+      const hit = await probeFile(base, join(abs, idx), allow)
+      if (hit) return hit
+    }
+  }
+  return undefined
+}
+
+export async function probeGdCandidates(
+  base: string,
+  candidates: string[],
+  signal: AbortSignal,
+  allow: Authorize,
+): Promise<string | undefined> {
+  signal.throwIfAborted()
+  for (const abs of candidates) {
+    for (const ext of GD_PROBE_EXTS) {
+      const hit = await probeFile(base, abs + ext, allow)
       if (hit) return hit
     }
   }

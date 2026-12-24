@@ -579,6 +579,18 @@ pub fn parse_ts_config(raw_text: String) -> napi::Result<Option<Value>> {
 }
 
 #[napi]
+pub fn parse_luau_rc(raw_text: String) -> napi::Result<Value> {
+    serde_json::to_value(resolve::parse_luau_rc(&raw_text))
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn parse_rojo_project(raw_text: String) -> napi::Result<Value> {
+    serde_json::to_value(resolve::parse_rojo_project(&raw_text))
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
 pub fn stem_name(rel_path: String) -> String {
     resolve::stem_name(&rel_path)
 }

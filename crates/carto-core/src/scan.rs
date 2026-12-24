@@ -129,6 +129,48 @@ pub fn is_typescript_like(file_path: &str) -> bool {
     re!(r"(?i)\.(?:[cm]?[jt]sx?)$").is_match(file_path)
 }
 
+fn is_lua_like(file_path: &str) -> bool {
+    re!(r"(?i)\.luau?$").is_match(file_path)
+}
+
+fn is_gdscript(file_path: &str) -> bool {
+    re!(r"(?i)\.gd$").is_match(file_path)
+}
+
+fn lua_long_bracket_open(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
+    if bytes.get(pos) != Some(&b'[') {
+        return None;
+    }
+    let mut eq = 0usize;
+    while bytes.get(pos + 1 + eq) == Some(&b'=') {
+        eq += 1;
+    }
+    if bytes.get(pos + 1 + eq) == Some(&b'[') {
+        Some((eq, eq + 2))
+    } else {
+        None
+    }
+}
+
+fn lua_long_bracket_close(bytes: &[u8], pos: usize, eq: usize) -> Option<usize> {
+    if bytes.get(pos) != Some(&b']') {
+        return None;
+    }
+    if bytes.len() < pos + eq + 2 {
+        return None;
+    }
+    for k in 0..eq {
+        if bytes[pos + 1 + k] != b'=' {
+            return None;
+        }
+    }
+    if bytes[pos + 1 + eq] == b']' {
+        Some(eq + 2)
+    } else {
+        None
+    }
+}
+
 fn is_control(name: &str) -> bool {
     matches!(
         name,
@@ -281,17 +323,18 @@ pub fn concept_score(terms: &[String], name: &str, lines: &[String], line: usize
 }
 
 pub fn strip_comments_and_strings(source: &str, file_path: &str) -> Vec<String> {
-    let use_hash = re!(r"(?i)\.(?:py|rb|exs?|sh|toml|yml|yaml|r)$").is_match(file_path);
+    let is_lua = is_lua_like(file_path);
+    let use_hash = re!(r"(?i)\.(?:py|rb|exs?|sh|toml|yml|yaml|r|gd)$").is_match(file_path);
     let use_slash =
         re!(r"(?i)\.(?:[cm]?[jt]sx?|go|rs|java|kt|php|c|cpp|h|hpp|cs|swift)$").is_match(file_path)
-            || !use_hash;
-    let is_lua = file_path.ends_with(".lua");
+            || (!use_hash && !is_lua);
 
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     let bytes = source.as_bytes();
     let mut i = 0usize;
     let mut in_block = false;
+    let mut lua_long_eq: Option<usize> = None;
     let mut quote: Option<u8> = None;
     let mut triple: Option<&'static [u8; 3]> = None;
 
@@ -300,10 +343,26 @@ pub fn strip_comments_and_strings(source: &str, file_path: &str) -> Vec<String> 
         let next = bytes.get(i + 1).copied();
         if ch == b'\n' {
             out.push(std::mem::take(&mut cur));
-            if matches!(quote, Some(b'\'' | b'"')) {
+            if matches!(quote, Some(b'\'' | b'"')) || (is_lua && quote == Some(b'`')) {
                 quote = None;
             }
             i += 1;
+            continue;
+        }
+        if let Some(eq) = lua_long_eq {
+            if let Some(len) = lua_long_bracket_close(bytes, i, eq) {
+                lua_long_eq = None;
+                for _ in 0..len {
+                    cur.push(' ');
+                }
+                i += len;
+            } else {
+                let c = source[i..].chars().next().unwrap();
+                for _ in 0..c.len_utf16() {
+                    cur.push(' ');
+                }
+                i += c.len_utf8();
+            }
             continue;
         }
         if in_block {
@@ -368,9 +427,36 @@ pub fn strip_comments_and_strings(source: &str, file_path: &str) -> Vec<String> 
             i += c.len_utf8();
             continue;
         }
-        if (use_slash && ch == b'/' && next == Some(b'/'))
-            || (is_lua && ch == b'-' && next == Some(b'-'))
+        if is_lua && ch == b'-' && next == Some(b'-') {
+            if let Some((eq, len)) = lua_long_bracket_open(bytes, i + 2) {
+                lua_long_eq = Some(eq);
+                for _ in 0..(2 + len) {
+                    cur.push(' ');
+                }
+                i += 2 + len;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] != b'\n' {
+                let c = source[i..].chars().next().unwrap();
+                for _ in 0..c.len_utf16() {
+                    cur.push(' ');
+                }
+                i += c.len_utf8();
+            }
+            continue;
+        }
+        if is_lua
+            && ch == b'['
+            && let Some((eq, len)) = lua_long_bracket_open(bytes, i)
         {
+            lua_long_eq = Some(eq);
+            for _ in 0..len {
+                cur.push(' ');
+            }
+            i += len;
+            continue;
+        }
+        if use_slash && ch == b'/' && next == Some(b'/') {
             while i < bytes.len() && bytes[i] != b'\n' {
                 let c = source[i..].chars().next().unwrap();
                 for _ in 0..c.len_utf16() {
@@ -454,11 +540,137 @@ pub fn match_decl(
     let is_go = file_path.ends_with(".go");
     let is_py = file_path.ends_with(".py");
     let is_rs = file_path.ends_with(".rs");
+    let is_lua = is_lua_like(file_path);
+    let is_gd = is_gdscript(file_path);
     let exported_prefix = re!(r"^\s*(?:export\b|pub(?:\([^)]*\))?\s+|public\s+)").is_match(raw);
 
-    let extra = if file_path.ends_with(".lua") {
-        re!(r"^(local\s+)?function\s+([\w.:]+)").captures(line)
-    } else if file_path.ends_with(".ex") || file_path.ends_with(".exs") {
+    if is_lua {
+        if let Some(caps) = re!(r"^(export\s+)?type\s+(?:function\s+)?([A-Za-z_]\w*)").captures(line) {
+            return Some(DeclInfo {
+                kind: "type".to_string(),
+                name: caps[2].to_string(),
+                exported: caps.get(1).is_some(),
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if let Some(caps) = re!(r"^(local\s+)?function\s+([\w.:]+)").captures(line) {
+            let name = caps[2].replace(':', ".");
+            let tail = name.rsplit('.').next().unwrap_or(&name);
+            if !is_control(&name) && !is_control(tail) {
+                return Some(DeclInfo {
+                    kind: "function".to_string(),
+                    name,
+                    exported: caps.get(1).is_none(),
+                    signature: Some(compact_signature(line, next_line, next_lines)),
+                });
+            }
+        }
+        if let Some(caps) =
+            re!(r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w+)+)\s*=\s*function\b").captures(line)
+        {
+            return Some(DeclInfo {
+                kind: "function".to_string(),
+                name: caps[1].to_string(),
+                exported: true,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if let Some(caps) = re!(r"^local\s+([A-Za-z_]\w*)\s*=\s*function\b").captures(line) {
+            return Some(DeclInfo {
+                kind: "function".to_string(),
+                name: caps[1].to_string(),
+                exported: false,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if raw == raw.trim_start()
+            && !re!(r"\b(?:require|GetService)\s*\(").is_match(line)
+            && let Some(caps) =
+                re!(r"^local\s+([A-Za-z_]\w*)(?:\s*:\s*[^=]+)?\s*=").captures(line)
+        {
+            let name = caps[1].to_string();
+            let is_upper = name.len() >= 2
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && name.chars().any(|c| c.is_ascii_uppercase());
+            return Some(DeclInfo {
+                kind: if is_upper { "const" } else { "var" }.to_string(),
+                name,
+                exported: false,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        return None;
+    }
+
+    if is_gd {
+        let has_export = re!(r"^(?:@export\w*|export)\b").is_match(line);
+        let clean = re!(
+            r"^(?:(?:@[A-Za-z_]\w*(?:\([^)]*\))?|export(?:\([^)]*\))?|onready|master|puppet|remote|remotesync|mastersync|puppetsync|sync)\s+)*"
+        )
+        .replace(line, "");
+        let top = raw == raw.trim_start();
+        if let Some(caps) = re!(r"^class_name\s+([A-Za-z_]\w*)").captures(&clean) {
+            return Some(DeclInfo {
+                kind: "class".to_string(),
+                name: caps[1].to_string(),
+                exported: true,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if let Some(caps) = re!(r"^class\s+([A-Za-z_]\w*)").captures(&clean) {
+            let name = caps[1].to_string();
+            return Some(DeclInfo {
+                kind: "class".to_string(),
+                exported: top && !name.starts_with('_'),
+                name,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if let Some(caps) = re!(r"^(?:static\s+)?func\s+([A-Za-z_]\w*)\s*\(").captures(&clean) {
+            let name = caps[1].to_string();
+            return Some(DeclInfo {
+                kind: "func".to_string(),
+                exported: top && !name.starts_with('_'),
+                name,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if let Some(caps) = re!(r"^signal\s+([A-Za-z_]\w*)").captures(&clean) {
+            let name = caps[1].to_string();
+            return Some(DeclInfo {
+                kind: "signal".to_string(),
+                exported: top && !name.starts_with('_'),
+                name,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if let Some(caps) = re!(r"^enum\s+([A-Za-z_]\w*)").captures(&clean) {
+            let name = caps[1].to_string();
+            return Some(DeclInfo {
+                kind: "enum".to_string(),
+                exported: top && !name.starts_with('_'),
+                name,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        if !re!(r"\b(?:preload|load)\s*\(").is_match(&clean)
+            && let Some(caps) = re!(r"^(?:static\s+)?(const|var)\s+([A-Za-z_]\w*)").captures(&clean)
+        {
+            let kind = caps[1].to_string();
+            let name = caps[2].to_string();
+            return Some(DeclInfo {
+                kind,
+                exported: has_export || (top && !name.starts_with('_')),
+                name,
+                signature: Some(compact_signature(line, next_line, next_lines)),
+            });
+        }
+        return None;
+    }
+
+    let extra = if file_path.ends_with(".ex") || file_path.ends_with(".exs") {
         re!(r"^def(p?)\s+([\w!?]+)").captures(line)
     } else if file_path.ends_with(".scala") {
         re!(r"^(private\s+)?def\s+(\w+)").captures(line)
@@ -608,28 +820,72 @@ fn declaration_call_start_bytes(line: &str, decl: &DeclInfo) -> usize {
     } else {
         0
     };
-    let Some(rel_name) = line[receiver_end..].find(&decl.name) else {
+    let colon_name = decl.name.replace('.', ":");
+    let Some((rel_name, name_len)) = line[receiver_end..]
+        .find(&decl.name)
+        .map(|pos| (pos, decl.name.len()))
+        .or_else(|| {
+            (colon_name != decl.name)
+                .then(|| line[receiver_end..].find(&colon_name).map(|pos| (pos, colon_name.len())))
+                .flatten()
+        })
+    else {
         return line.len();
     };
     let name_pos = receiver_end + rel_name;
-    let after_name = name_pos + decl.name.len();
+    let after_name = name_pos + name_len;
     let Some(rel_open) = line[after_name..].find('(') else {
         return line.len();
     };
     let open = after_name + rel_open;
     let bytes = line.as_bytes();
     let mut depth = 1usize;
-    let body_ch = if decl.kind == "def" { b':' } else { b'{' };
     for i in (open + 1)..bytes.len() {
         if bytes[i] == b'(' {
             depth += 1;
         } else if bytes[i] == b')' {
             depth -= 1;
             if depth == 0 {
-                return line[i + 1..]
-                    .find(body_ch as char)
-                    .map(|rel| i + 1 + rel + 1)
-                    .unwrap_or(line.len());
+                let tail = &line[i + 1..];
+                if decl.kind == "def" {
+                    return tail
+                        .find(':')
+                        .map(|rel| i + 1 + rel + 1)
+                        .unwrap_or(line.len());
+                }
+                if decl.kind == "func" {
+                    let brace = tail.find('{');
+                    let colon = tail.find(':');
+                    let pos = match (brace, colon) {
+                        (Some(b), Some(c)) => Some(b.min(c)),
+                        (Some(b), None) => Some(b),
+                        (None, Some(c)) => Some(c),
+                        (None, None) => None,
+                    };
+                    return pos.map(|rel| i + 1 + rel + 1).unwrap_or(line.len());
+                }
+                if let Some(brace) = tail.find('{') {
+                    return i + 1 + brace + 1;
+                }
+                // Lua / Luau single-line function body after `)` (skipping optional `: ReturnType`)
+                if decl.kind == "function"
+                    && re!(r"^(?:local\s+)?function\b|=\s*function\b").is_match(line)
+                {
+                    let trimmed_tail = tail.trim_start();
+                    if trimmed_tail.is_empty() {
+                        return line.len();
+                    }
+                    if trimmed_tail.starts_with(':') {
+                        if let Some(m) =
+                            re!(r"\b(?:return|local|if|for|while|repeat|do)\b").find(tail)
+                        {
+                            return i + 1 + m.start();
+                        }
+                        return line.len();
+                    }
+                    return i + 1;
+                }
+                return line.len();
             }
         }
     }
@@ -688,11 +944,59 @@ fn extract_bindings(statement: &str) -> (Option<Vec<ImportBinding>>, Option<Vec<
     (Some(bindings), Some(aliases))
 }
 
+fn normalize_roblox_path(expr: &str, aliases: &HashMap<String, String>) -> Option<String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() || trimmed.len() > 240 {
+        return None;
+    }
+    // Strip outer parentheses if any
+    let inner = trimmed
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(trimmed)
+        .trim();
+    // Convert game:GetService("Service") -> Service
+    let step1 = re!(r#"\bgame\s*:\s*GetService\s*\(\s*["']([A-Za-z_]\w*)["']\s*\)"#)
+        .replace_all(inner, "$1");
+    // Convert :WaitForChild("Name" [, timeout]) and :FindFirstChild("Name" [, rec]) -> .Name
+    let step2 = re!(
+        r#"\s*:\s*(?:WaitForChild|FindFirstChild)\s*\(\s*["']([A-Za-z0-9_.-]+)["'](?:\s*,[^)]*)?\s*\)"#
+    )
+    .replace_all(&step1, ".$1");
+    // Convert ["Name"] or ['Name'] -> .Name
+    let step3 = re!(r#"\s*\[\s*["']([A-Za-z0-9_.-]+)["']\s*\]"#).replace_all(&step2, ".$1");
+    // Collapse whitespace around dots
+    let step4 = re!(r"\s*\.\s*").replace_all(step3.trim(), ".");
+    let clean = step4.strip_prefix("game.").unwrap_or(&step4);
+    let mut parts: Vec<String> = clean
+        .split('.')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
+    if parts.is_empty()
+        || !parts
+            .iter()
+            .all(|p| re!(r"^[A-Za-z_][A-Za-z0-9_-]*$").is_match(p))
+    {
+        return None;
+    }
+    if let Some(first) = parts.first().cloned()
+        && let Some(expanded) = aliases.get(&first)
+    {
+        let mut new_parts: Vec<String> = expanded.split('.').map(|s| s.to_string()).collect();
+        new_parts.extend(parts.into_iter().skip(1));
+        parts = new_parts;
+    }
+    Some(parts.join("."))
+}
+
 pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo> {
     let mut results: Vec<ImportInfo> = Vec::new();
     let is_go = file_path.ends_with(".go");
     let is_py = file_path.ends_with(".py");
     let is_rs = file_path.ends_with(".rs");
+    let is_lua = is_lua_like(file_path);
+    let is_gd = is_gdscript(file_path);
     let is_c = re!(r"(?i)\.(?:c|cpp|cc|cxx|h|hpp)$").is_match(file_path);
     let is_rb = file_path.ends_with(".rb");
     let is_jvm_or_swift = re!(r"(?i)\.(?:java|kt|swift)$").is_match(file_path);
@@ -700,6 +1004,7 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
     let is_php = file_path.ends_with(".php");
 
     let mut in_go_block = false;
+    let mut lua_aliases: HashMap<String, String> = HashMap::new();
     let mut pending_from_line: Option<u32> = None;
     let mut pending_text = String::new();
     let mut pending_reexport = false;
@@ -707,13 +1012,236 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
     for (i, raw_line) in raw_lines.iter().enumerate() {
         let line = slice_utf16(raw_line.trim(), 512);
         if line.is_empty()
-            || line.starts_with("//")
-            || line.starts_with("/*")
-            || line.starts_with('*')
+            || (!is_lua && !is_gd && (line.starts_with("//") || line.starts_with("/*") || line.starts_with('*')))
         {
             continue;
         }
         let line_no = (i + 1) as u32;
+
+        if is_lua {
+            if line.starts_with("--") {
+                continue;
+            }
+            // Strip trailing `-- ...` comment when outside quotes
+            let code_line = if let Some(pos) = line.find("--") {
+                let before = &line[..pos];
+                let sq = before.bytes().filter(|&b| b == b'\'').count();
+                let dq = before.bytes().filter(|&b| b == b'"').count();
+                if sq % 2 == 0 && dq % 2 == 0 {
+                    before.trim_end()
+                } else {
+                    line
+                }
+            } else {
+                line
+            };
+            if let Some(caps) = re!(
+                r#"^(?:(?:return\s+)|(?:local\s+([A-Za-z_]\w*)(?:\s*:\s*[^=]+)?\s*=\s*))?require\s*\(\s*["']([^"']{1,200})["']\s*\)(?:\.([A-Za-z_]\w*))?"#
+            )
+            .captures(code_line)
+            {
+                let spec = caps[2].to_string();
+                let local_var = caps.get(1).map(|m| m.as_str().to_string());
+                let member = caps.get(3).map(|m| m.as_str().to_string());
+                let (bindings, aliases) = match (local_var, member) {
+                    (Some(loc), Some(mem)) => {
+                        let mut als = vec![mem.clone()];
+                        if loc != mem {
+                            als.push(loc.clone());
+                        }
+                        (
+                            Some(vec![ImportBinding {
+                                original: mem,
+                                local: loc,
+                                type_only: None,
+                            }]),
+                            Some(als),
+                        )
+                    }
+                    (Some(loc), None) => (
+                        Some(vec![ImportBinding {
+                            original: "*".to_string(),
+                            local: loc.clone(),
+                            type_only: None,
+                        }]),
+                        Some(vec![loc]),
+                    ),
+                    _ => (None, None),
+                };
+                results.push(ImportInfo {
+                    type_only: None,
+                    bindings,
+                    specifier: spec,
+                    line: line_no,
+                    reexport: None,
+                    aliases,
+                    target: None,
+                });
+                continue;
+            }
+            if let Some(caps) = re!(
+                r"^(?:(?:return\s+)|(?:local\s+([A-Za-z_]\w*)(?:\s*:\s*[^=]+)?\s*=\s*))?require\s*\(\s*([^)]+)\s*\)"
+            )
+            .captures(code_line)
+            {
+                // Handle balanced nested parens like require(game:GetService("ReplicatedStorage").Shared.Net)
+                let req_start = code_line.find("require").unwrap_or(0);
+                let after_req = &code_line[req_start + 7..];
+                let mut inner_expr = caps[2].to_string();
+                let mut after_close = "";
+                if let Some(open_rel) = after_req.find('(') {
+                    let bytes = after_req.as_bytes();
+                    let mut depth = 0usize;
+                    let mut close_idx = None;
+                    for (idx, &b) in bytes.iter().enumerate().skip(open_rel) {
+                        if b == b'(' {
+                            depth += 1;
+                        } else if b == b')' {
+                            depth -= 1;
+                            if depth == 0 {
+                                close_idx = Some(idx);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(close) = close_idx {
+                        inner_expr = after_req[open_rel + 1..close].trim().to_string();
+                        after_close = &after_req[close + 1..];
+                    }
+                }
+                if let Some(spec) = normalize_roblox_path(&inner_expr, &lua_aliases) {
+                    let local_var = caps.get(1).map(|m| m.as_str().to_string());
+                    let member = re!(r"^\.([A-Za-z_]\w*)")
+                        .captures(after_close)
+                        .map(|c| c[1].to_string());
+                    let (bindings, aliases) = match (local_var, member) {
+                        (Some(loc), Some(mem)) => {
+                            let mut als = vec![mem.clone()];
+                            if loc != mem {
+                                als.push(loc.clone());
+                            }
+                            (
+                                Some(vec![ImportBinding {
+                                    original: mem,
+                                    local: loc,
+                                    type_only: None,
+                                }]),
+                                Some(als),
+                            )
+                        }
+                        (Some(loc), None) => (
+                            Some(vec![ImportBinding {
+                                original: "*".to_string(),
+                                local: loc.clone(),
+                                type_only: None,
+                            }]),
+                            Some(vec![loc]),
+                        ),
+                        _ => (None, None),
+                    };
+                    results.push(ImportInfo {
+                        type_only: None,
+                        bindings,
+                        specifier: spec,
+                        line: line_no,
+                        reexport: None,
+                        aliases,
+                        target: None,
+                    });
+                    continue;
+                }
+            }
+            // Track Roblox service / folder path aliases for subsequent require(...) calls
+            if let Some(caps) =
+                re!(r"^local\s+([A-Za-z_]\w*)(?:\s*:\s*[^=]+)?\s*=\s*(.+)$").captures(code_line)
+            {
+                let rhs = caps[2].trim();
+                let is_service_or_instance = rhs.starts_with("script")
+                    || rhs.starts_with("game")
+                    || rhs.contains(":WaitForChild(")
+                    || rhs.contains(":FindFirstChild(")
+                    || rhs
+                        .split('.')
+                        .next()
+                        .is_some_and(|head| lua_aliases.contains_key(head));
+                if is_service_or_instance
+                    && let Some(resolved) = normalize_roblox_path(rhs, &lua_aliases)
+                {
+                    lua_aliases.insert(caps[1].to_string(), resolved);
+                }
+            }
+            continue;
+        }
+
+        if is_gd {
+            if line.starts_with('#') {
+                continue;
+            }
+            let code_line = if let Some(pos) = line.find('#') {
+                let before = &line[..pos];
+                let sq = before.bytes().filter(|&b| b == b'\'').count();
+                let dq = before.bytes().filter(|&b| b == b'"').count();
+                if sq % 2 == 0 && dq % 2 == 0 {
+                    before.trim_end()
+                } else {
+                    line
+                }
+            } else {
+                line
+            };
+            if let Some(caps) = re!(r#"^extends\s+["']([^"']{1,200})["']"#).captures(code_line) {
+                results.push(ImportInfo {
+                    type_only: None,
+                    bindings: Some(vec![ImportBinding {
+                        original: "*".to_string(),
+                        local: "super".to_string(),
+                        type_only: None,
+                    }]),
+                    specifier: caps[1].to_string(),
+                    line: line_no,
+                    reexport: None,
+                    aliases: Some(vec!["super".to_string()]),
+                    target: None,
+                });
+                continue;
+            }
+            if let Some(caps) = re!(
+                r#"^(?:(?:@[A-Za-z_]\w*(?:\([^)]*\))?|onready|static)\s+)*(?:const|var)\s+([A-Za-z_]\w*)(?:\s*:\s*[^=]+)?\s*=\s*(?:ResourceLoader\.)?(?:preload|load)\s*\(\s*["']([^"']{1,200})["']\s*\)"#
+            )
+            .captures(code_line)
+            {
+                let local = caps[1].to_string();
+                results.push(ImportInfo {
+                    type_only: None,
+                    bindings: Some(vec![ImportBinding {
+                        original: "*".to_string(),
+                        local: local.clone(),
+                        type_only: None,
+                    }]),
+                    specifier: caps[2].to_string(),
+                    line: line_no,
+                    reexport: None,
+                    aliases: Some(vec![local]),
+                    target: None,
+                });
+                continue;
+            }
+            if let Some(caps) =
+                re!(r#"\b(?:ResourceLoader\.)?(?:preload|load)\s*\(\s*["']([^"']{1,200})["']\s*\)"#)
+                    .captures(code_line)
+            {
+                results.push(ImportInfo {
+                    type_only: None,
+                    bindings: None,
+                    specifier: caps[1].to_string(),
+                    line: line_no,
+                    reexport: None,
+                    aliases: None,
+                    target: None,
+                });
+            }
+            continue;
+        }
 
         if is_c {
             if let Some(caps) = re!(r#"^#include\s+[<"]([^>"]{1,120})[>"]"#).captures(line) {
@@ -1000,7 +1528,9 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
     let mut mentions: HashMap<String, usize> = HashMap::new();
 
     let python = file.ends_with(".py");
-    let indent_scope = python || re!(r"\.(?:lua|rb|exs?)$").is_match(file);
+    let is_lua = is_lua_like(file);
+    let is_gd = is_gdscript(file);
+    let indent_scope = python || is_gd || is_lua || re!(r"(?i)\.(?:rb|exs?)$").is_match(file);
     let mut level: usize = 0;
     let mut pending = String::new();
     let mut incomplete = false;
@@ -1009,12 +1539,15 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
     let skip = re!(
         r"^(async|if|for|while|switch|catch|return|super|function|class|with|do|else|new|typeof|delete|throw|await|yield|import|require)$"
     );
+    let lua_skip = re!(r"^(elseif|until|not|and|or)$");
+    let gd_skip = re!(r"^(elif|not|and|or|preload|load)$");
     let expr_re = re!(r"\$\{([^}]{1,512})\}");
     let word_re = re!(r"[A-Za-z0-9_$]+");
     let token_re = re!(r"[{}]|\b([a-zA-Z_$][A-Za-z0-9_$]{0,63})\s*\(");
     let fn_init_re = re!(r"=\s*(?:async\s*)?(?:function\b|(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>)");
     let fn_before_re = re!(r"\bfunction\s*\*?\s*$");
     let recv_re = re!(r"([A-Za-z0-9_$]+)\??\.$");
+    let lua_recv_re = re!(r"([A-Za-z0-9_$]+)[.:]$");
     let end_pending_re = re!(r"=>|;\s*$");
 
     for (i, raw) in lines.iter().enumerate() {
@@ -1064,6 +1597,11 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
             let is_fn = callable.is_match(&d.kind)
                 || (matches!(d.kind.as_str(), "const" | "let" | "var") && fn_init_re.is_match(text));
             if is_fn {
+                let aliases = if is_lua && let Some(dot) = d.name.rfind('.') {
+                    Some(vec![d.name[dot + 1..].to_string()])
+                } else {
+                    None
+                };
                 symbols.push(SymbolInfo {
                     static_member: None,
                     end: None,
@@ -1074,7 +1612,7 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
                     default: re!(r"^export\s+default\b").is_match(text),
                     named_export: None,
                     referenced: d.kind == "method",
-                    aliases: None,
+                    aliases,
                 });
                 if indent_scope {
                     stack.push((d.name.clone(), indent));
@@ -1104,17 +1642,30 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
                 }
             } else if m0.start() >= start_byte {
                 let name = &cap[1];
-                if skip.is_match(name) {
+                if skip.is_match(name)
+                    || (is_lua && lua_skip.is_match(name))
+                    || (is_gd && gd_skip.is_match(name))
+                {
                     continue;
                 }
                 let before = &text[..m0.start()];
                 if fn_before_re.is_match(before) {
                     continue;
                 }
-                let receiver = recv_re
-                    .captures(before)
-                    .map(|c| c[1].to_string())
-                    .or_else(|| before.ends_with('.').then(|| "?".to_string()));
+                let receiver = if is_lua {
+                    lua_recv_re
+                        .captures(before)
+                        .map(|c| c[1].to_string())
+                        .or_else(|| {
+                            (before.ends_with('.') || before.ends_with(':'))
+                                .then(|| "?".to_string())
+                        })
+                } else {
+                    recv_re
+                        .captures(before)
+                        .map(|c| c[1].to_string())
+                        .or_else(|| before.ends_with('.').then(|| "?".to_string()))
+                };
                 let owner = if !pending.is_empty() {
                     pending.clone()
                 } else {
@@ -1142,8 +1693,52 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
         }
     }
 
+    if is_lua || is_gd {
+        let sym_names: HashSet<String> = symbols.iter().map(|s| s.name.clone()).collect();
+        for c in &mut calls {
+            if c.local.is_some() {
+                continue;
+            }
+            let Some(recv) = c.receiver.as_deref() else {
+                continue;
+            };
+            if is_gd && recv == "self" && sym_names.contains(&c.name) {
+                c.local = Some(c.name.clone());
+            } else if is_lua {
+                if recv == "self" {
+                    if let Some(dot) = c.owner.rfind('.') {
+                        let candidate = format!("{}.{}", &c.owner[..dot], c.name);
+                        if sym_names.contains(&candidate) {
+                            c.local = Some(candidate);
+                            continue;
+                        }
+                    }
+                    let mut matching = symbols.iter().filter(|s| {
+                        s.name == c.name
+                            || s.name
+                                .rsplit_once('.')
+                                .is_some_and(|(_, tail)| tail == c.name)
+                    });
+                    if let (Some(first), None) = (matching.next(), matching.next()) {
+                        c.local = Some(first.name.clone());
+                    }
+                } else {
+                    let qualified = format!("{recv}.{}", c.name);
+                    if sym_names.contains(&qualified) {
+                        c.local = Some(qualified);
+                    }
+                }
+            }
+        }
+    }
+
     for s in &mut symbols {
-        if mentions.get(&s.name).copied().unwrap_or(0) > 1 {
+        if mentions.get(&s.name).copied().unwrap_or(0) > 1
+            || (is_lua
+                && s.name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, tail)| mentions.get(tail).copied().unwrap_or(0) > 1))
+        {
             s.referenced = true;
         }
     }
@@ -1212,5 +1807,142 @@ mod tests {
         .unwrap();
         assert_eq!(g.name, "Save");
         assert!(g.exported);
+    }
+
+    #[test]
+    fn luau_decls_comments_and_imports() {
+        let src = "\
+local ReplicatedStorage = game:GetService(\"ReplicatedStorage\")
+local Shared = ReplicatedStorage:WaitForChild(\"Shared\")
+local Net = require(Shared.Net)
+local Combat = require(script.Parent.Combat)
+local apply = require(\"./Damage\").ApplyDamage
+
+export type PlayerState = { hp: number }
+local MAX_HP = 100
+
+--[[
+function fakeInBlockComment()
+    Combat.ApplyDamage(1)
+end
+]]
+local function clamp(x: number): number
+    return x // 2 -- floor division must not be treated as comment
+end
+
+function Player:TakeDamage(amount: number)
+    local d = clamp(amount)
+    Combat.ApplyDamage(d)
+    Net.Send(d)
+    self:Die()
+end
+
+function Player:Die()
+end
+";
+        let lines: Vec<String> = src.lines().map(String::from).collect();
+        let parsed = parse_non_ts_file("src/Player.luau", &lines, src);
+        let decl_names: Vec<(&str, &str, bool)> = parsed
+            .decls
+            .iter()
+            .map(|d| (d.decl.kind.as_str(), d.decl.name.as_str(), d.decl.exported))
+            .collect();
+        assert!(decl_names.contains(&("type", "PlayerState", true)));
+        assert!(decl_names.contains(&("const", "MAX_HP", false)));
+        assert!(decl_names.contains(&("function", "clamp", false)));
+        assert!(decl_names.contains(&("function", "Player.TakeDamage", true)));
+        assert!(decl_names.contains(&("function", "Player.Die", true)));
+        assert!(!decl_names.iter().any(|(_, n, _)| *n == "fakeInBlockComment"));
+
+        let specs: Vec<&str> = parsed
+            .graph
+            .imports
+            .iter()
+            .map(|i| i.specifier.as_str())
+            .collect();
+        assert_eq!(
+            specs,
+            vec!["ReplicatedStorage.Shared.Net", "script.Parent.Combat", "./Damage"]
+        );
+        assert_eq!(
+            parsed.graph.imports[2].bindings.as_ref().unwrap()[0].original,
+            "ApplyDamage"
+        );
+        assert_eq!(
+            parsed.graph.imports[2].bindings.as_ref().unwrap()[0].local,
+            "apply"
+        );
+        assert!(parsed.graph.calls.iter().any(|c| {
+            c.name == "Die"
+                && c.owner == "Player.TakeDamage"
+                && c.local.as_deref() == Some("Player.Die")
+        }));
+    }
+
+    #[test]
+    fn gdscript_decls_comments_and_imports() {
+        let src = "\
+class_name Player extends CharacterBody2D
+extends \"res://scripts/entity.gd\"
+const Combat = preload(\"res://scripts/combat.gd\")
+var helper = load(\"./helper.gd\")
+
+signal health_changed(new_hp: int)
+enum State { IDLE, RUN }
+const MAX_HP: int = 100
+@export var speed: float = 300.0
+
+\"\"\"
+func fake_in_docstring():
+    Combat.apply_damage(1)
+\"\"\"
+
+@rpc(\"any_peer\") func sync_pos(p: Vector2) -> void:
+    self.take_damage(5)
+
+func take_damage(amount: int) -> void:
+    Combat.apply_damage(amount)
+    super.take_damage(amount)
+
+func _ready() -> void:
+    pass
+";
+        let lines: Vec<String> = src.lines().map(String::from).collect();
+        let parsed = parse_non_ts_file("scripts/player.gd", &lines, src);
+        let decl_names: Vec<(&str, &str, bool)> = parsed
+            .decls
+            .iter()
+            .map(|d| (d.decl.kind.as_str(), d.decl.name.as_str(), d.decl.exported))
+            .collect();
+        assert!(decl_names.contains(&("class", "Player", true)));
+        assert!(decl_names.contains(&("signal", "health_changed", true)));
+        assert!(decl_names.contains(&("enum", "State", true)));
+        assert!(decl_names.contains(&("const", "MAX_HP", true)));
+        assert!(decl_names.contains(&("var", "speed", true)));
+        assert!(decl_names.contains(&("func", "sync_pos", true)));
+        assert!(decl_names.contains(&("func", "take_damage", true)));
+        assert!(decl_names.contains(&("func", "_ready", false)));
+        assert!(!decl_names.iter().any(|(_, n, _)| *n == "fake_in_docstring"));
+
+        let specs: Vec<&str> = parsed
+            .graph
+            .imports
+            .iter()
+            .map(|i| i.specifier.as_str())
+            .collect();
+        assert_eq!(
+            specs,
+            vec!["res://scripts/entity.gd", "res://scripts/combat.gd", "./helper.gd"]
+        );
+        assert!(parsed.graph.calls.iter().any(|c| {
+            c.name == "take_damage"
+                && c.owner == "sync_pos"
+                && c.local.as_deref() == Some("take_damage")
+        }));
+        assert!(parsed.graph.calls.iter().any(|c| {
+            c.name == "take_damage"
+                && c.owner == "take_damage"
+                && c.receiver.as_deref() == Some("super")
+        }));
     }
 }

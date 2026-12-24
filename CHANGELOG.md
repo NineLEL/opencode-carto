@@ -4,6 +4,19 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.1.0] - 2026-12-25
+
+### Added
+
+- **Roblox Luau (`.luau` / `.lua`) support:**
+  - Comment & string masking for `--` line comments, `--[[ ... ]]` / `--[=[ ... ]=]` block comments, long strings, and floor division (`//`) without false comment stripping.
+  - Declarations for Luau `export type` / `type` / `type function`, `function` / `local function`, table & method definitions (`Module.fn`, `Player:Method`, `Module.fn = function`), and top-level constants/variables.
+  - Require resolution for Luau require-by-string (`./`, `../`, `@self/`, `.luaurc` `@alias/`), Roblox instance paths (`script.Parent`, `game:GetService(...)`, `:WaitForChild(...)`, `:FindFirstChild(...)`, local service/folder alias chains), and Rojo `default.project.json` mounts (`$path` trees), plus `init.luau` / `*.server.luau` / `*.client.luau` entry points, `*.spec.luau` / `*_test.luau` test detection, `error(...)` origins, `.luau` stack trace frames, and Roblox project/config discovery (`default.project.json`, `wally.toml`, `pesde.toml`, `.luaurc`, `selene.toml`, `stylua.toml`, `aftman.toml`, `rokit.toml`).
+- **Godot GDScript (`.gd`) support:**
+  - Comment & multiline string masking (`#`, `##` doc comments, `"""..."""`, `'''...'''`) with `##` doc-comment concept scoring.
+  - Declarations for `class_name`, inner `class`, `func` / `static func`, `signal`, `enum`, `const`, `var`, and Godot 3/4 annotations (`@export`, `@export_range`, `@onready`, `@rpc`, etc.).
+  - Dependency & call-graph resolution for `res://` paths (auto-locating nearest `project.godot` root), relative `preload(...)` / `load(...)` / `ResourceLoader.load(...)`, `extends "..."` script inheritance with `super.*` resolution, same-file `self.*` resolution, GUT / gdUnit4 test file detection (`test_*.gd`, `*_test.gd`), `push_error(...)` / `printerr(...)` origins, `res://...gd:line` stack trace parsing, and Godot manifest/config discovery (`project.godot`, `export_presets.cfg`, `plugin.cfg`).
+
 ## [5.0.0] - 2026-12-23
 
 ### Changed
