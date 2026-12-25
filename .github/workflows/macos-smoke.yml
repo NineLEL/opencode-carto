@@ -1,0 +1,121 @@
+name: macOS Smoke
+
+on:
+  workflow_run:
+    workflows: ["CI", "Publish"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Optional CI or Publish workflow run ID to download carto-native-darwin-arm64 from"
+        required: false
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos-smoke:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Resolve source run ID
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          RUN_ID="${WORKFLOW_RUN_ID:-$INPUT_RUN_ID}"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "No successful CI or Publish run found to download carto-native-darwin-arm64 from."
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+      - name: Download cross-compiled darwin-arm64 native artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: carto-native-darwin-arm64
+          path: native
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ steps.source.outputs.run_id }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Verify downloaded darwin-arm64 native binary
+        run: node scripts/verify-native.mjs native/carto.darwin-arm64.node
+      - run: bun install --frozen-lockfile
+      - name: Build JS bundle without recompiling native addon
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: bun run build
+      - name: Smoke test macOS arm64 artifact (Node 22)
+        run: node bench/smoke.mjs
+      - name: Run test suite on macOS arm64 artifact (Bun)
+        run: bun test
+
+  macos-queue-watch:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 6
+    permissions:
+      actions: write
+    steps:
+      - name: Guard against congested macOS runner queues
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          MAX_WAIT=210
+          INTERVAL=15
+          ELAPSED=0
+
+          while [ "$ELAPSED" -lt "$MAX_WAIT" ]; do
+            JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs")
+            STATUS=$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "macos-smoke") | .status' | head -n 1)
+            echo "[${ELAPSED}s/${MAX_WAIT}s] macos-smoke status: ${STATUS:-unknown}"
+
+            if [ "$STATUS" = "in_progress" ] || [ "$STATUS" = "completed" ]; then
+              echo "macos-smoke is ${STATUS}; queue watch complete."
+              exit 0
+            fi
+
+            sleep "$INTERVAL"
+            ELAPSED=$((ELAPSED + INTERVAL))
+          done
+
+          JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs")
+          STATUS=$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "macos-smoke") | .status' | head -n 1)
+          OTHER_PENDING=$(echo "$JOBS_JSON" | jq -r '[.jobs[] | select(.name != "macos-smoke" and .name != "macos-queue-watch" and (.status == "queued" or .status == "in_progress"))] | length')
+
+          if [ "$STATUS" = "queued" ] && [ "${OTHER_PENDING:-0}" = "0" ]; then
+            echo "macos-smoke is still queued after ${MAX_WAIT}s with no required jobs pending; canceling congested run."
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"
+          else
+            echo "Final check: macos-smoke status=${STATUS:-unknown}, other_pending=${OTHER_PENDING:-0}; leaving run active."
+          fi

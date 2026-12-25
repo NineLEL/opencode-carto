@@ -29,13 +29,6 @@ jobs:
       - run: bun run release:verify
       - name: Verify host native binary
         run: node scripts/verify-native.mjs
-      - name: Cross-compile and verify Windows ARM64 native addon
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          rustup target add aarch64-pc-windows-msvc
-          node scripts/build-native.mjs --target aarch64-pc-windows-msvc --name carto.win32-arm64-msvc.node
-          node scripts/verify-native.mjs native/carto.win32-x64-msvc.node native/carto.win32-arm64-msvc.node
       - name: Test packed plugin with live OpenCode V2 hosts
         run: bun bench/installed.ts --live 2.6.2 2.6.7
       - run: bun run bench:reliability 1
@@ -66,69 +59,179 @@ jobs:
       - run: node scripts/verify-native.mjs
       - run: node bench/smoke.mjs
 
-  cross-native:
-    runs-on: ubuntu-latest
+  build-native:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - key: linux-x64-gnu
-            rust_target: x86_64-unknown-linux-gnu
-            zig_target: x86_64-unknown-linux-gnu.2.17
-            name: carto.linux-x64-gnu.node
-          - key: linux-arm64-gnu
-            rust_target: aarch64-unknown-linux-gnu
-            zig_target: aarch64-unknown-linux-gnu.2.17
-            name: carto.linux-arm64-gnu.node
-          - key: linux-x64-musl
-            rust_target: x86_64-unknown-linux-musl
-            zig_target: x86_64-unknown-linux-musl
-            name: carto.linux-x64-musl.node
-          - key: linux-arm64-musl
-            rust_target: aarch64-unknown-linux-musl
-            zig_target: aarch64-unknown-linux-musl
-            name: carto.linux-arm64-musl.node
-          - key: darwin-arm64
-            rust_target: aarch64-apple-darwin
-            zig_target: aarch64-apple-darwin
-            name: carto.darwin-arm64.node
-          - key: darwin-x64
-            rust_target: x86_64-apple-darwin
-            zig_target: x86_64-apple-darwin
-            name: carto.darwin-x64.node
+          - os: ubuntu-latest
+            key: linux-x64-gnu
+            zigbuild: true
+            targets: x86_64-unknown-linux-gnu
+            builds: x86_64-unknown-linux-gnu.2.17:carto.linux-x64-gnu.node
+          - os: ubuntu-latest
+            key: linux-arm64-gnu
+            zigbuild: true
+            targets: aarch64-unknown-linux-gnu
+            builds: aarch64-unknown-linux-gnu.2.17:carto.linux-arm64-gnu.node
+          - os: ubuntu-latest
+            key: linux-x64-musl
+            zigbuild: true
+            targets: x86_64-unknown-linux-musl
+            builds: x86_64-unknown-linux-musl:carto.linux-x64-musl.node
+          - os: ubuntu-latest
+            key: linux-arm64-musl
+            zigbuild: true
+            targets: aarch64-unknown-linux-musl
+            builds: aarch64-unknown-linux-musl:carto.linux-arm64-musl.node
+          - os: ubuntu-latest
+            key: darwin-arm64
+            zigbuild: true
+            targets: aarch64-apple-darwin
+            builds: aarch64-apple-darwin:carto.darwin-arm64.node
+          - os: ubuntu-latest
+            key: darwin-x64
+            zigbuild: true
+            targets: x86_64-apple-darwin
+            builds: x86_64-apple-darwin:carto.darwin-x64.node
+          - os: windows-latest
+            key: win32
+            zigbuild: false
+            targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+            builds: x86_64-pc-windows-msvc:carto.win32-x64-msvc.node,aarch64-pc-windows-msvc:carto.win32-arm64-msvc.node
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_target }}
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ci-cross-${{ matrix.key }}
-      - uses: mlugg/setup-zig@v2
+          key: ci-native-${{ matrix.key }}
+      - if: matrix.zigbuild
+        uses: mlugg/setup-zig@v2
         with:
-          cache-key: ci-cross-${{ matrix.key }}
-      - uses: taiki-e/install-action@cargo-zigbuild
+          cache-key: ci-native-${{ matrix.key }}
+      - if: matrix.zigbuild
+        uses: taiki-e/install-action@cargo-zigbuild
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Cross-compile ${{ matrix.name }} with cargo-zigbuild
-        run: node scripts/build-native.mjs --zigbuild --target "${{ matrix.zig_target }}" --name "${{ matrix.name }}"
-      - name: Verify ${{ matrix.name }} architecture and format
-        run: node scripts/verify-native.mjs "native/${{ matrix.name }}"
-      - name: Setup Bun for Alpine musl smoke test
-        if: matrix.key == 'linux-x64-musl'
-        uses: oven-sh/setup-bun@v2
+      - name: Build native addon(s) (${{ matrix.key }})
+        shell: bash
+        run: |
+          ZIG_FLAG=""
+          if [ "${{ matrix.zigbuild }}" = "true" ]; then
+            ZIG_FLAG="--zigbuild"
+          fi
+          IFS=',' read -ra ITEMS <<< "${{ matrix.builds }}"
+          for item in "${ITEMS[@]}"; do
+            target="${item%%:*}"
+            name="${item##*:}"
+            echo "Building $name ($target)..."
+            node scripts/build-native.mjs $ZIG_FLAG --target "$target" --name "$name"
+          done
+      - name: Verify native binary architecture and format (${{ matrix.key }})
+        run: node scripts/verify-native.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carto-native-${{ matrix.key }}
+          path: native/carto.*.node
+          retention-days: 1
+
+  smoke-linux-x64:
+    needs: build-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-linux-x64-gnu
+          path: native
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-linux-x64-musl
+          path: native
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
-      - name: Build JS bundle for Alpine musl smoke test
-        if: matrix.key == 'linux-x64-musl'
+      - run: bun install --frozen-lockfile
+      - name: Build JS bundle without recompiling native addon
         env:
           CARTO_SKIP_NATIVE_BUILD: "1"
+        run: bun run build
+      - name: Smoke test Linux x64 glibc artifact (Node 22 & Bun)
         run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Smoke test musl native addon in Alpine Docker (Node 22 & Bun)
-        if: matrix.key == 'linux-x64-musl'
+          node bench/smoke.mjs
+          bun test
+      - name: Smoke test Linux x64 musl artifact in Alpine Docker (Node 22 & Bun)
         run: |
-          docker run --rm -v "$PWD:/work:ro" -w /work node:22-alpine node scripts/smoke-alpine.mjs
+          docker run --rm -v "$PWD:/work:ro" -w /work node:22-alpine sh -c "node scripts/smoke-alpine.mjs && node bench/smoke.mjs"
           docker run --rm -v "$PWD:/work:ro" -w /work oven/bun:alpine bun scripts/smoke-alpine.mjs
+
+  smoke-windows-x64:
+    needs: build-native
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-win32
+          path: native
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Build JS bundle without recompiling native addon
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: bun run build
+      - name: Smoke test Windows x64 artifact (Node 22)
+        run: node bench/smoke.mjs
+      - name: Run test suite on Windows x64 artifact (Bun)
+        run: bun test
+
+  smoke-linux-arm64:
+    needs: build-native
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-linux-arm64-gnu
+          path: native
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-linux-arm64-musl
+          path: native
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Build JS bundle without recompiling native addon
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: bun run build
+      - name: Smoke test Linux ARM64 glibc artifact via QEMU (node:22-slim)
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD:/work:ro" -w /work node:22-slim sh -eu -c '
+            node -e "const g = process.report?.getReport?.()?.header?.glibcVersionRuntime; if (process.arch !== \"arm64\" || !g) throw Error(\"Expected arm64 glibc, got \" + process.arch + \" / \" + g); console.log(\"OK arm64 glibc\", g)"
+            node bench/smoke.mjs
+          '
+      - name: Smoke test Linux ARM64 musl artifact via QEMU (Alpine Node 22 & Bun)
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD:/work:ro" -w /work node:22-alpine sh -eu -c "node scripts/smoke-alpine.mjs && node bench/smoke.mjs"
+          docker run --rm --platform linux/arm64 -v "$PWD:/work:ro" -w /work oven/bun:alpine bun scripts/smoke-alpine.mjs
