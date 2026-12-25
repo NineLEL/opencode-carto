@@ -34,7 +34,11 @@ test("git hardening blocks fsmonitor execution, authorizes .git, and guards syml
     git("config", "core.fsmonitor", `sh -c 'touch "${marker}"'`)
     await writeFile(join(root, "app.ts"), "export function alpha() { return 2 }\n")
     await writeFile(join(root, "secret.ts"), "export const secret = 1\n")
-    await symlink(join(root, "secret.ts"), join(root, "link.ts"))
+    try {
+      await symlink(join(root, "secret.ts"), join(root, "link.ts"))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error
+    }
 
     const checkedPaths: string[] = []
     const out = await map(

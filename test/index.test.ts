@@ -10,7 +10,27 @@ type ToolEditor = Editor<Plugin.Context["tool"]["transform"]>
 type AgentEditor = Editor<Plugin.Context["agent"]["transform"]>
 type Request = { agent: string; options: { maxTokens?: number }; tools: Record<string, unknown> }
 
-function fixture(guidance?: string, existing = false, extraAllowedTools?: string[]) {
+type ToolAfterEvent = {
+  tool: string
+  sessionID: string
+  agent: string
+  input: unknown
+  status: "completed" | "error"
+  result?: { content?: unknown }
+}
+
+type FullFixtureOptions = {
+  guidance?: string
+  existing?: boolean
+  extraAllowedTools?: string[]
+  annotateSearchTools?: boolean
+  nudge?: boolean
+  registerSkill?: boolean
+  withFullHost?: boolean
+  existingSkill?: boolean
+}
+
+function fixture(guidance?: string, existing = false, extraAllowedTools?: string[], opts?: FullFixtureOptions) {
   const agent = Agent.Info.default(Agent.ID.make("carto")) as Agent.Info
   const disposed: string[] = []
   const registration = (id: string) => ({
@@ -19,35 +39,78 @@ function fixture(guidance?: string, existing = false, extraAllowedTools?: string
     },
   })
   let hook!: (input: Request) => void
+  let toolAfterHook: ((event: ToolAfterEvent) => void) | undefined
   let tool!: NonNullable<ReturnType<ToolEditor["get"]>>
+  const updatedTools: Record<string, { description: string }> = {
+    grep: { description: "Search file contents with ripgrep." },
+    glob: { description: "Find files matching a glob pattern." },
+  }
+  const skills: Record<
+    string,
+    { id: string; name: string; description?: string; autoinvoke?: boolean; content: string }
+  > = opts?.existingSkill
+    ? { "carto-navigation": { id: "carto-navigation", name: "carto-navigation", content: "custom" } }
+    : {}
   const checks: string[] = []
+  const toolApi: Record<string, unknown> = {
+    transform: async (cb: (editor: ToolEditor) => void) => {
+      cb({
+        list: () => [],
+        get: () => undefined,
+        namespace() {},
+        update(id, fn) {
+          const entry = updatedTools[id]
+          if (entry) fn(entry as unknown as Parameters<typeof fn>[0])
+        },
+        remove() {},
+        add: (value) => {
+          tool = { ...value, id: value.name } as typeof tool
+        },
+      })
+      return registration("tool")
+    },
+  }
+  if (opts?.withFullHost) {
+    toolApi.hook = async (name: string, callback: (event: ToolAfterEvent) => void) => {
+      expect(name).toBe("execute.after")
+      toolAfterHook = callback
+      return registration("tool.after")
+    }
+  }
   const ctx = {
-    options: { guidance, extraAllowedTools },
+    options: {
+      guidance: opts?.guidance ?? guidance,
+      extraAllowedTools: opts?.extraAllowedTools ?? extraAllowedTools,
+      annotateSearchTools: opts?.annotateSearchTools,
+      nudge: opts?.nudge,
+      registerSkill: opts?.registerSkill,
+    },
     location: { directory: process.cwd() },
     permission: {
       assert: async ({ action }: { action: string }) => {
         checks.push(action)
       },
     },
-    tool: {
-      transform: async (cb: (editor: ToolEditor) => void) => {
-        cb({
-          list: () => [],
-          get: () => undefined,
-          namespace() {},
-          update() {},
-          remove() {},
-          add: (value) => {
-            tool = { ...value, id: value.name } as typeof tool
+    tool: toolApi,
+    ...(opts?.withFullHost
+      ? {
+          skill: {
+            transform: async (cb: (editor: { get?: (id: string) => unknown; add: (skill: any) => void }) => void) => {
+              cb({
+                get: (id: string) => skills[id],
+                add: (skill) => {
+                  skills[String(skill.id)] = skill
+                },
+              })
+              return registration("skill")
+            },
           },
-        })
-        return registration("tool")
-      },
-    },
+        }
+      : {}),
     agent: {
       transform: async (cb: (editor: AgentEditor) => void) => {
         cb({
-          get: () => (existing ? agent : undefined) as ReturnType<AgentEditor["get"]>,
+          get: () => ((opts?.existing ?? existing) ? agent : undefined) as ReturnType<AgentEditor["get"]>,
           list: () => [],
           default: () => {
             throw Error("Unexpected default agent update")
@@ -76,8 +139,13 @@ function fixture(guidance?: string, existing = false, extraAllowedTools?: string
     agent,
     disposed,
     checks,
+    updatedTools,
+    skills,
     get hook() {
       return hook
+    },
+    get toolAfterHook() {
+      return toolAfterHook
     },
     get tool() {
       return tool
@@ -235,4 +303,130 @@ test("the registered tool handles a bare question, denied reads and cancellation
   )
   await dispose!()
   expect(f.disposed).toEqual(["context", "agent", "tool", "context", "agent", "tool"])
+})
+
+test("reorders schema with query first, includes bare-call inline peek, and annotates grep/glob", async () => {
+  const f = fixture("balanced", false, undefined, { withFullHost: true })
+  const cleanup = await plugin.setup(f.ctx)
+  const keys = Object.keys((f.tool.input as { properties: Record<string, unknown> }).properties)
+  expect(keys.slice(0, 4)).toEqual(["query", "scope", "intent", "targetFile"])
+  expect(f.tool.options?.codemode).toEqual({ pinned: true, idempotent: true })
+  expect(f.updatedTools.grep.description).toContain("`carto`")
+  expect(f.updatedTools.glob.description).toContain("`carto`")
+  expect(f.skills["carto-navigation"]?.autoinvoke).toBe(false)
+
+  // Bare text query gets inline peek context (default peek: 1, bytes: 1024), while peek: 0 disables it.
+  const call = { signal: AbortSignal.timeout(10000), sessionID: "peek-test" } as Parameters<typeof f.tool.execute>[1]
+  const bare = String((await f.tool.execute({ query: "Who calls loadCartoConfig?", scope: "src" }, call)).content)
+  expect(bare).toContain("src/map.ts:")
+  expect(bare).toContain("| ")
+  const noPeek = String(
+    (await f.tool.execute({ query: "Who calls loadCartoConfig?", scope: "src", peek: 0 }, call)).content,
+  )
+  expect(noPeek).toContain("src/map.ts:")
+  expect(noPeek).not.toContain("| ")
+
+  await cleanup!()
+  expect(f.disposed).toEqual(["context", "tool.after", "skill", "agent", "tool"])
+}, 30000)
+
+test("passive mode and opt-out flags leave grep/glob, skill, and nudge hooks untouched", async () => {
+  const passive = fixture("passive", false, undefined, { withFullHost: true })
+  const cleanupPassive = await plugin.setup(passive.ctx)
+  expect(passive.updatedTools.grep.description).not.toContain("carto")
+  expect(passive.updatedTools.glob.description).not.toContain("carto")
+  expect(passive.skills["carto-navigation"]).toBeUndefined()
+  expect(passive.toolAfterHook).toBeUndefined()
+  expect(passive.tool.options?.codemode).toEqual({ pinned: false, idempotent: true })
+  await cleanupPassive!()
+
+  const optedOut = fixture("preferred", false, undefined, {
+    withFullHost: true,
+    annotateSearchTools: false,
+    nudge: false,
+    registerSkill: false,
+  })
+  const cleanupOpt = await plugin.setup(optedOut.ctx)
+  expect(optedOut.updatedTools.grep.description).not.toContain("carto")
+  expect(optedOut.skills["carto-navigation"]).toBeUndefined()
+  expect(optedOut.toolAfterHook).toBeUndefined()
+  await cleanupOpt!()
+})
+
+test("execute.after hook nudges on grep/glob loops, resets on carto, and respects rate limits", async () => {
+  const f = fixture("preferred", false, undefined, { withFullHost: true })
+  const cleanup = await plugin.setup(f.ctx)
+  expect(f.skills["carto-navigation"]?.autoinvoke).toBe(true)
+  expect(f.toolAfterHook).toBeDefined()
+  const after = f.toolAfterHook!
+
+  // In preferred mode, a symbol-shaped grep nudges immediately with the extracted symbol.
+  const first: ToolAfterEvent = {
+    tool: "grep",
+    sessionID: "s1",
+    agent: "build",
+    input: { pattern: "loadCartoConfig\\(" },
+    status: "completed",
+    result: { content: "src/map.ts:235: loadCartoConfig()" },
+  }
+  after(first)
+  expect(String(first.result?.content)).toContain("[carto tip]")
+  expect(String(first.result?.content)).toContain("Who calls loadCartoConfig?")
+
+  // Carto subagent itself is never nudged.
+  const sub: ToolAfterEvent = {
+    tool: "grep",
+    sessionID: "s2",
+    agent: "carto",
+    input: { pattern: "loadCartoConfig" },
+    status: "completed",
+    result: { content: "match" },
+  }
+  after(sub)
+  expect(String(sub.result?.content)).toBe("match")
+
+  // In balanced mode, 1 grep does not nudge; 2 consecutive greps nudge; calling carto resets the streak.
+  const fb = fixture("balanced", false, undefined, { withFullHost: true })
+  const cleanupB = await plugin.setup(fb.ctx)
+  const afterB = fb.toolAfterHook!
+  const g1: ToolAfterEvent = {
+    tool: "grep",
+    sessionID: "s3",
+    agent: "build",
+    input: { pattern: "loadCartoConfig" },
+    status: "completed",
+    result: { content: "r1" },
+  }
+  afterB(g1)
+  expect(String(g1.result?.content)).toBe("r1")
+  afterB({ tool: "carto", sessionID: "s3", agent: "build", input: { query: "map" }, status: "completed", result: {} })
+  const g2: ToolAfterEvent = {
+    tool: "grep",
+    sessionID: "s3",
+    agent: "build",
+    input: { pattern: "loadCartoConfig" },
+    status: "completed",
+    result: { content: "r2" },
+  }
+  afterB(g2)
+  expect(String(g2.result?.content)).toBe("r2")
+  const g3: ToolAfterEvent = {
+    tool: "glob",
+    sessionID: "s3",
+    agent: "build",
+    input: { pattern: "**/*.ts" },
+    status: "completed",
+    result: { content: "r3" },
+  }
+  afterB(g3)
+  expect(String(g3.result?.content)).toContain("[carto tip]")
+
+  // Existing skill is preserved.
+  const existing = fixture("balanced", false, undefined, { withFullHost: true, existingSkill: true })
+  const cleanupE = await plugin.setup(existing.ctx)
+  expect(existing.skills["carto-navigation"]?.content).toBe("custom")
+
+  await cleanupE!()
+  await cleanupB!()
+  await cleanup!()
 })

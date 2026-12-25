@@ -108,6 +108,8 @@ export interface MapOptions {
   lsp?: LspBridge
   hostContext?: unknown
   cacheDir?: string
+  defaultBytes?: number
+  defaultPeek?: number
 }
 
 type Candidate = { path: string; directory: boolean; score: number; offset?: number }
@@ -250,11 +252,12 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 
     const meta = resumed?.meta
     const format = input.format ?? meta?.format ?? "default"
+    const earlyPreset = input.preset ?? meta?.preset ?? config.preset
     const earlyBytes = limit(
       input.bytes ?? meta?.bytes,
       128,
       2048,
-      resolvePreset(input.preset ?? meta?.preset ?? config.preset).bytes,
+      earlyPreset === undefined && options?.defaultBytes ? options.defaultBytes : resolvePreset(earlyPreset).bytes,
     )
     const stopEarly = (stop: string, hint = nextStep(stop, input.intent ?? meta?.intent)) => {
       if (format === "json") {
@@ -381,7 +384,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const defaultSteps = rawPreset === undefined && graphOnly ? 512 : presetObj.steps
     const maxStepsAllowed = graphOnly ? 512 : 64
     const ceilingSteps = limit(input.steps ?? meta?.steps, 1, maxStepsAllowed, defaultSteps)
-    const ceilingBytes = limit(input.bytes ?? meta?.bytes, 128, 2048, presetObj.bytes)
+    const defaultBytes = rawPreset === undefined && options?.defaultBytes ? options.defaultBytes : presetObj.bytes
+    const ceilingBytes = limit(input.bytes ?? meta?.bytes, 128, 2048, defaultBytes)
     const ceilingRows =
       input.bytes !== undefined || input.steps !== undefined
         ? Math.max(presetObj.rows, Math.min(32, Math.ceil(ceilingBytes / 64)))
@@ -400,7 +404,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       8,
       intent === "callers" || intent === "callees" || intent === "references" ? 1 : 3,
     )
-    const peekLines = format === "pointer" ? 0 : limit(input.peek ?? meta?.peek, 0, 5, 0)
+    const defaultPeek =
+      format === "default" && rawPreset === undefined && input.bytes === undefined && meta?.bytes === undefined
+        ? (options?.defaultPeek ?? 0)
+        : 0
+    const peekLines = format === "pointer" ? 0 : limit(input.peek ?? meta?.peek, 0, 5, defaultPeek)
     const compact = input.compact ?? meta?.compact ?? false
     const explain = input.explain ?? meta?.explain ?? false
     const showStats = explain || (input.stats ?? meta?.stats ?? false)

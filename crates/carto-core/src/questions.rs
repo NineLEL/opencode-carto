@@ -12,14 +12,14 @@ macro_rules! re {
 }
 
 pub fn guidance(mode: Option<&str>) -> String {
-    let task = "Find implementations, trace callers, explore unfamiliar code and assess change impact. Ask 'Who calls save?', 'Where is save defined?', 'How does run reach save?' or 'Who imports src/api.ts?' with query alone. Set scope to a known source folder if it includes all relevant files. Use targetFile to select a definition. For behavior, concurrency or cache questions, start with a narrow Carto trace, callers, usages or definitions query using exact symbols; do not start with a broad concept search or immediately read large source files. Keep bytes near 1024, follow NEXT with the same query and cursor only when needed, and report the relevant coordinates. Verify H results in source. The carto subagent can trace across files and return coordinates, relationships, confidence and gaps.";
+    let task = "Find implementations, definitions, callers, usages, imports, call paths, and change impact in one resolved call (replaces repeated grep + read loops). Pass a plain question in query — e.g. 'Who calls save?', 'Where is save defined?', 'Where is save used?', 'How does run reach save?', 'Who imports src/api.ts?', or 'What breaks if I rename save?'. Bare text calls include 1 context line by default (set peek: 1..5 for more). Omit scope for the whole repo, or set targetFile to disambiguate a definition while keeping callers in scope. For behavior, concurrency or cache questions, start with a narrow Carto trace, callers, usages or definitions query using exact symbols and bytes near 1024; avoid broad concept searches or large reads. Follow NEXT with the same query and cursor only when needed. Verify H results in source. Delegate multi-file exploration and tracing to the carto subagent.";
     match mode {
         Some("passive") => task.to_string(),
         Some("preferred") => {
-            format!("Start repository navigation here when user and project instructions allow. {task}")
+            format!("Start repository navigation here before grep, glob, or read when user and project instructions allow. {task}")
         }
         _ => format!(
-            "Use for symbol lookups, imports and call paths when user and project instructions allow. One query can replace several text searches and file reads with file:line evidence. {task}"
+            "Use before grep or read for symbol lookups, callers, imports, and call paths when user and project instructions allow. One query replaces several text searches and file reads with file:line evidence. {task}"
         ),
     }
 }
@@ -93,7 +93,7 @@ pub fn needs_symbol(input: &Map<String, Value>) -> bool {
         return false;
     }
     let query = get_str(input, "query").unwrap_or("");
-    re!(r"(?i)^(?:(?:who|what) calls|what (?:changes|breaks) if I (?:change|rename)) (?:it|this|that|(?:this|that) (?:function|method|symbol))$")
+    re!(r"(?i)^(?:(?:who|what) (?:calls|invokes)|(?:(?:find|show|list) )?(?:all )?(?:callers|usages|uses|definition) of|what (?:changes|breaks|is affected) if I (?:change|rename|modify)|where is) (?:it|this|that|(?:this|that) (?:function|method|symbol))(?: (?:defined|declared|called|used|referenced))?$")
         .is_match(&normalize(query))
 }
 
@@ -105,20 +105,20 @@ pub fn interpret(input: &Map<String, Value>) -> Option<Map<String, Value>> {
     let question = normalize(query);
 
     let reports: &[(&Regex, &str)] = &[
-        (re!(r"(?i)^(?:what is affected by my changes|what do my changes affect)$"), "changed-impact"),
-        (re!(r"(?i)^(?:which files changed|show (?:my |git )?changes)$"), "changes"),
-        (re!(r"(?i)^(?:show|find|list) (?:the )?(?:project |repository )?(?:entry points|architecture)$"), "architecture"),
-        (re!(r"(?i)^(?:show|list) (?:the )?(?:project |repository )?layout$"), "understand"),
-        (re!(r"(?i)^(?:show|find|list) (?:all )?(?:api )?routes$"), "routes"),
-        (re!(r"(?i)^(?:show|find|list) (?:all )?config(?:uration)? files$"), "config"),
-        (re!(r"(?i)^(?:show|find|list) (?:all )?(?:public )?exports$"), "exports"),
-        (re!(r"(?i)^(?:show|find|list) (?:all )?(?:import|dependency|module) cycles$"), "cycles"),
-        (re!(r"(?i)^(?:show|find|list) (?:all )?unused functions$"), "unused"),
-        (re!(r"(?i)^(?:show|find|list) (?:all )?unused exports$"), "unused-exports"),
-        (re!(r"(?i)^(?:show|list) (?:the )?(?:module graph|module imports)$"), "modules"),
-        (re!(r"(?i)^(?:show|draw) (?:the |a )?(?:module|dependency) diagram$"), "diagram"),
-        (re!(r"(?i)^(?:show|list) (?:the )?module boundaries$"), "boundaries"),
-        (re!(r"(?i)^show (?:the )?module health$"), "health"),
+        (re!(r"(?i)^(?:what is affected by my changes|what do my changes affect|(?:show )?(?:the )?(?:changed impact|impact of my changes))$"), "changed-impact"),
+        (re!(r"(?i)^(?:(?:which|what) files changed|what changed|(?:show|list) (?:my |git )?(?:changes|changed files)|git changes|changed files)$"), "changes"),
+        (re!(r"(?i)^(?:(?:show|find|list) (?:the )?(?:project |repo |repository )?(?:entry points|architecture)|(?:project |repo |repository )?entry points|(?:project |repo |repository )architecture)$"), "architecture"),
+        (re!(r"(?i)^(?:(?:show|list) (?:the )?(?:project |repo |repository )?(?:layout|structure)|(?:project |repo |repository )(?:layout|structure))$"), "understand"),
+        (re!(r"(?i)^(?:(?:show|find|list) (?:all )?(?:api |http )?routes|(?:api |http )routes)$"), "routes"),
+        (re!(r"(?i)^(?:(?:show|find|list) )?(?:all )?config(?:uration)? files$"), "config"),
+        (re!(r"(?i)^(?:(?:show|find|list) (?:all )?(?:public )?exports|public exports)$"), "exports"),
+        (re!(r"(?i)^(?:(?:show|find|list) )?(?:all )?(?:(?:import|dependency|module) cycles|circular (?:imports|dependencies))$"), "cycles"),
+        (re!(r"(?i)^(?:(?:show|find|list) )?(?:all )?(?:unused functions|dead code)$"), "unused"),
+        (re!(r"(?i)^(?:(?:show|find|list) )?(?:all )?unused exports$"), "unused-exports"),
+        (re!(r"(?i)^(?:(?:show|list) )?(?:the )?(?:module graph|module imports)$"), "modules"),
+        (re!(r"(?i)^(?:(?:show|draw) )?(?:the |a )?(?:module|dependency) diagram$"), "diagram"),
+        (re!(r"(?i)^(?:(?:show|list) )?(?:the )?module boundaries$"), "boundaries"),
+        (re!(r"(?i)^(?:show )?(?:the )?module health$"), "health"),
     ];
 
     for (pattern, intent) in reports {
@@ -133,7 +133,9 @@ pub fn interpret(input: &Map<String, Value>) -> Option<Map<String, Value>> {
         }
     }
 
-    if let Some(caps) = re!(r"(?i)^show (?:the )?history of (\S+) in (\S+)$").captures(&question) {
+    if let Some(caps) =
+        re!(r"(?i)^(?:show )?(?:the )?(?:git )?history of (\S+) in (\S+)$").captures(&question)
+    {
         let Some(sym) = symbol_name(&caps[1]) else {
             return None;
         };
@@ -157,10 +159,13 @@ pub fn interpret(input: &Map<String, Value>) -> Option<Map<String, Value>> {
 
     let file_patterns: &[(&Regex, &str)] = &[
         (re!(r"(?i)^what does (\S+) import$"), "dependencies"),
-        (re!(r"(?i)^(?:who|what) imports (\S+)$"), "dependents"),
+        (re!(r"(?i)^(?:(?:show|list|find) )?(?:the )?(?:imports|dependencies|deps) (?:of|in|for) (\S+)$"), "dependencies"),
+        (re!(r"(?i)^(?:who|what) (?:imports|depends on) (\S+)$"), "dependents"),
+        (re!(r"(?i)^(?:(?:show|list|find) )?(?:all )?(?:importers|dependents|consumers) of (\S+)$"), "dependents"),
+        (re!(r"(?i)^files importing (\S+)$"), "dependents"),
         (re!(r"(?i)^what does (\S+) export$"), "exports"),
-        (re!(r"(?i)^(?:show|list) (?:the )?exports (?:of|from) (\S+)$"), "exports"),
-        (re!(r"(?i)^(?:show|find) files related to (\S+)$"), "related"),
+        (re!(r"(?i)^(?:(?:show|list|find) )?(?:the )?(?:public )?exports (?:of|from|in) (\S+)$"), "exports"),
+        (re!(r"(?i)^(?:(?:show|find|list) )?(?:files related to|related files (?:for|to)|companions of) (\S+)$"), "related"),
     ];
 
     for (pattern, intent) in file_patterns {
@@ -281,21 +286,21 @@ pub fn interpret(input: &Map<String, Value>) -> Option<Map<String, Value>> {
     }
 
     let patterns: &[(&Regex, &str)] = &[
-        (re!(r"(?i)^(?:find|show) references to (.+)$"), "references"),
-        (re!(r"(?i)^show (?:the )?hierarchy of (.+)$"), "hierarchy"),
-        (re!(r"(?i)^show (?:the )?call tree for (.+)$"), "call-tree"),
-        (re!(r"(?i)^trace callers of (.+)$"), "trace"),
-        (re!(r"(?i)^(?:which|what) tests (?:call|cover) (.+)$"), "tests"),
-        (re!(r"(?i)^(?:what implements|find implementations of) (.+)$"), "implementations"),
+        (re!(r"(?i)^(?:(?:find|show|list) )?(?:all )?(?:references|refs) (?:to|for) (.+)$"), "references"),
+        (re!(r"(?i)^(?:(?:show|find) )?(?:the )?(?:(?:class|type) )?(?:hierarchy|inheritance) of (.+)$"), "hierarchy"),
+        (re!(r"(?i)^(?:(?:show|find) )?(?:the )?(?:call tree (?:for|of)|downstream calls (?:of|from)) (.+)$"), "call-tree"),
+        (re!(r"(?i)^(?:trace callers of|upstream callers of|call chain (?:to|for|of)|trace) (.+)$"), "trace"),
+        (re!(r"(?i)^(?:(?:which|what) tests (?:call|cover) (.+)|tests (?:calling|covering) (.+))$"), "tests"),
+        (re!(r"(?i)^(?:(?:what|who) implements|(?:(?:find|show|list) )?(?:all )?(?:implementations|subclasses) of) (.+)$"), "implementations"),
         (re!(r"(?i)^where (?:can|should) I extend (.+)$"), "extend"),
         (re!(r"(?i)^where (?:can|should) I debug (.+)$"), "debug"),
-        (re!(r"(?i)^(?:show|find) tests for (.+)$"), "test"),
-        (re!(r"(?i)^where is (.+) (?:thrown|raised)$"), "error"),
-        (re!(r"(?i)^(?:who|what) calls (.+)$"), "callers"),
-        (re!(r"(?i)^what does (.+) call$"), "callees"),
-        (re!(r"(?i)^(?:where is (.+) (?:defined|declared)|find (?:the )?definition of (.+))$"), "definitions"),
-        (re!(r"(?i)^(?:where is (.+) used|find usages of (.+))$"), "usages"),
-        (re!(r"(?i)^what (?:changes|breaks) if I (?:rename|change) (.+)$"), "impact"),
+        (re!(r"(?i)^(?:(?:show|find|list) )?tests for (.+)$"), "test"),
+        (re!(r"(?i)^(?:where is (.+) (?:thrown|raised)|(?:who|what) throws (.+)|throw sites (?:of|for) (.+))$"), "error"),
+        (re!(r"(?i)^(?:(?:who|what) (?:calls|invokes) (.+)|(?:(?:find|show|list) )?(?:all )?(?:callers of|calls to) (.+)|where is (.+) called)$"), "callers"),
+        (re!(r"(?i)^(?:what (?:functions )?does (.+) call|(?:(?:find|show|list) )?(?:all )?callees of (.+))$"), "callees"),
+        (re!(r"(?i)^(?:where is (.+) (?:defined|declared)|(?:(?:find|show|go to|jump to) )?(?:the )?definition of (.+)|(?:find symbol|locate) (.+))$"), "definitions"),
+        (re!(r"(?i)^(?:where is (.+) (?:used|referenced)|(?:(?:find|show|list) )?(?:all )?(?:usages|uses) of (.+))$"), "usages"),
+        (re!(r"(?i)^(?:what (?:changes|breaks|is affected) if I (?:rename|change|modify) (.+)|(?:impact of(?: (?:changing|renaming|modifying))?|blast radius of) (.+))$"), "impact"),
         (re!(r"(?i)^how does (.+) work$"), "concept"),
     ];
 
@@ -304,8 +309,10 @@ pub fn interpret(input: &Map<String, Value>) -> Option<Map<String, Value>> {
             continue;
         };
         let capture = caps
-            .get(1)
-            .or_else(|| caps.get(2))
+            .iter()
+            .skip(1)
+            .flatten()
+            .next()
             .map(|m| m.as_str())
             .unwrap_or("");
         if capture.is_empty() {
@@ -480,10 +487,11 @@ pub fn next_step(stop: &str, intent: Option<&str>) -> Option<&'static str> {
         "file_required" => Some("Set scope to a file"),
         "partial" => Some("Narrow scope or check coverage with stats"),
         "no_matches" => Some(match intent {
-            Some("path" | "module-path") => "Check endpoints, scope and depth",
-            Some("callers" | "tests") => "Widen scope or try references",
-            Some("changes" | "changed-impact") => "Check Git status and scope",
-            _ => "Check spelling, scope and filters",
+            Some("path" | "module-path") => "Check endpoints, omit scope, or increase depth",
+            Some("callers" | "tests") => "Try intent:'usages' or intent:'references', or omit scope",
+            Some("definitions") => "Omit scope or try match:'prefix' or intent:'understand'",
+            Some("changes" | "changed-impact") => "Check Git status and omit scope",
+            _ => "Omit scope, check spelling, or try match:'prefix'",
         }),
         _ => None,
     }

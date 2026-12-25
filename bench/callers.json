@@ -3,7 +3,7 @@
   "scope": "src",
   "query": "loadCartoConfig",
   "expected": {
-    "default": ["R src/map.ts:236 hop=1 map calls src/config.ts:loadCartoConfig"],
-    "pointer": ["R src/map.ts:236:26 map ->src/config.ts:loadCartoConfig #1"]
+    "default": ["R src/map.ts:238 hop=1 map calls src/config.ts:loadCartoConfig"],
+    "pointer": ["R src/map.ts:238:26 map ->src/config.ts:loadCartoConfig #1"]
   }
 }

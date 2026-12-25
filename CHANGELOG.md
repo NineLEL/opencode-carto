@@ -4,6 +4,20 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.3.0] - 2026-12-26
+
+### Added
+
+- **Built-in search tool cross-references (`annotateSearchTools`):** In `balanced` and `preferred` modes, Carto now appends a concise 1-line cross-reference to OpenCode's `grep` and `glob` tool descriptions via `ctx.tool.transform`, redirecting symbol lookups, callers, imports, and layout questions to `carto` while keeping `grep`/`glob` intact. Disabled in `passive` mode or via `options.annotateSearchTools: false`.
+- **Reactive `execute.after` nudge hook (`nudge`):** Tracks per-session consecutive `grep`/`glob` streaks (excluding the `carto` subagent, resetting whenever `carto` runs) and appends a rate-limited `[carto tip]` with an extracted symbol query after repeated search loops (or immediately on symbol-shaped `grep` calls in `preferred` mode). Capped at 2 nudges per session with a 6-call cooldown; disabled in `passive` mode or via `options.nudge: false`.
+- **Bundled OpenCode navigation skill (`registerSkill`):** Registers an embedded `carto-navigation` skill via `ctx.skill.transform` (`autoinvoke: true` in `preferred` mode, preserving any existing project skill of the same name). Disabled in `passive` mode or via `options.registerSkill: false`.
+- **Expanded natural-language question parsing:** Added support for common agent phrasings including `find callers of X`, `callers of X`, `where is X called`, `definition of X`, `find symbol X`, `locate X`, `usages of X`, `uses of X`, `refs to X`, `trace X`, `upstream callers of X`, `call tree of X`, `downstream calls from X`, `subclasses of X`, `inheritance of X`, `impact of renaming X`, `blast radius of X`, `imports of <file>`, `importers/dependents of <file>`, `exports of <file>`, `related files for <file>`, `repo layout`, `project structure`, `api routes`, `circular dependencies`, `dead code`, `git changes`, `changed impact`, and `who throws X` — while keeping single-word identifiers strictly literal.
+
+### Changed
+
+- **First-call effectiveness defaults:** Bare text `carto` tool calls (no explicit `preset`, `bytes`, `peek`, or `format: "pointer" | "json"`, and no `.carto.json` preset) now default to `bytes: 1024` and `peek: 1`, returning resolved coordinates plus an inline context line on the first call without displacing coordinate hits or requiring a follow-up `read`. Direct `map()` calls and explicit `bytes`/`peek`/`preset` arguments remain unchanged.
+- **Lower-friction tool schema & Code Mode pinning:** Reordered `carto` input parameters so `query`, `scope`, `intent`, `targetFile`, `to`, `toFile`, `peek`, and `bytes` appear first, marked `carto` as idempotent (and `pinned` when `mode !== "passive"`) for OpenCode Code Mode, sharpened `guidance()`, subagent description, and `context` hook system routing, and improved `no_matches` hints to keep agents inside Carto.
+
 ## [5.2.0] - 2026-12-25
 
 ### Security

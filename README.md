@@ -55,11 +55,13 @@ Add `opencode-carto` to the `plugins` list in your project's `opencode.json` (ke
 
 ### 3. Configure Model Guidance (Optional)
 
-The optional `guidance` plugin option controls Carto's tool description and whether OpenCode appends a short navigation hint to outgoing model requests when `carto` is available:
+The optional `guidance` plugin option controls Carto's tool description, system routing hint, built-in `grep`/`glob` cross-references, reactive `execute.after` nudges, and the bundled `carto-navigation` skill:
 
-- `balanced` *(default)* — recommends starting code navigation with Carto before grep/reads.
-- `preferred` — strongly suggests starting repository exploration with Carto.
-- `passive` — registers the `carto` tool and subagent without adding any prompt recommendation.
+- `balanced` *(default)* — recommends starting code navigation with Carto, annotates `grep`/`glob` descriptions, registers the `carto-navigation` skill, and adds a rate-limited tip after repeated `grep`/`glob` loops.
+- `preferred` — strongly routes repository exploration to Carto first, sets `autoinvoke: true` on the `carto-navigation` skill, and nudges on symbol-shaped `grep` calls.
+- `passive` — registers only the `carto` tool and subagent without adding prompt guidance, tool annotations, skills, or nudges.
+
+Fine-grained opt-outs (`annotateSearchTools`, `nudge`, `registerSkill`) can also be toggled independently in `options`:
 
 ```json
 {
@@ -67,13 +69,18 @@ The optional `guidance` plugin option controls Carto's tool description and whet
   "plugins": [
     {
       "package": "opencode-carto",
-      "options": { "guidance": "preferred" }
+      "options": {
+        "guidance": "preferred",
+        "annotateSearchTools": true,
+        "nudge": true,
+        "registerSkill": true
+      }
     }
   ]
 }
 ```
 
-User and project instructions always take precedence. Guidance never modifies chat history, permissions, other tools, or project files.
+User and project instructions always take precedence. Guidance never modifies chat history, permissions, or project files.
 
 ### 4. Try Your First Query
 
@@ -102,7 +109,7 @@ STAMP s_...
 
 If you want explicit project-level instructions (always ask the project owner before editing `AGENTS.md` — Carto never edits project files):
 
-> For unfamiliar code, ask Carto a navigation question. Use `definitions` to locate a symbol, `callers` before changing a signature, and `path` with `to` to trace a call. Delegate multi-file investigations to the Carto subagent for coordinates, confidence and gaps. Follow `NEXT` with the original query and latest cursor. Verify `H` matches in source. Respect user and project instructions.
+> ALWAYS call `carto` BEFORE `grep`, `glob`, or `read` when locating symbols, finding callers/usages, tracing imports/paths, checking change impact, or orienting in unfamiliar code. Ask plain questions (`Who calls X?`, `Where is X defined?`, `Where is X used?`, `Who imports path/file.ts?`, `What breaks if I rename X?`). Delegate multi-file investigations to the `carto` subagent. Follow `NEXT` with the original query and latest cursor. Verify `H` matches in source. Reserve `grep` for literal strings/regexes and `read` for targeted line ranges. Respect user and project instructions.
 
 ---
 
@@ -231,7 +238,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
 | `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full" \| "auto"` | `"normal"` | Controls default `steps`, `bytes`, and row cap (`"auto"` enables adaptive sizing). |
 | `steps` | `integer` (1–64 discovery; 1–512 graph) | `512` for unconfigured graph queries, else preset | Candidate files/directories visited per page. Explicit `steps` overrides `preset`. |
-| `bytes` | `integer` (128–2048) | preset (`768` default) | Strict UTF-8 response byte ceiling including all footers. |
+| `bytes` | `integer` (128–2048) | preset (`768`; `1024` for bare text tool calls) | Strict UTF-8 response byte ceiling including all footers. |
 | `match` | `"auto" \| "exact" \| "prefix" \| "fuzzy"` | `"auto"` (`"exact"` for inferred symbol questions) | Identifier matching strategy. |
 | `strict` | `boolean` | `false` | Require all effective query terms to match within a field (disables question inference). |
 | `kind` | `string[]` (max 12) | all | Filter by symbol kind (`function`, `class`, `method`, `interface`, `type`, `struct`, `fn`, `func`, etc.). |
@@ -241,7 +248,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `exclude` | `string[]` (max 12) | none | Glob patterns to exclude. |
 | `signatures` | `boolean` | `false` | Append compact declaration signatures (up to 72 chars). |
 | `format` | `"default" \| "pointer" \| "json"` | `"default"` | Output renderer. |
-| `peek` | `integer` (0–5) | `0` | Attach 1–5 non-comment context lines around top hits (ignored in `pointer` mode). |
+| `peek` | `integer` (0–5) | `0` (`1` for bare text tool calls) | Attach 1–5 non-comment context lines around top hits (ignored in `pointer` mode). |
 | `compact` | `boolean` | `false` | Factor out shared directory prefixes (`@ dir/`) when it saves UTF-8 bytes. |
 | `stats` | `boolean` | `false` | Append `STATS` line (and JSON `coverage` diagnostics when space allows). |
 | `explain` | `boolean` | `false` | Include ranking scores, coverage counts, and (in JSON) timing & permission check diagnostics. |
@@ -441,6 +448,7 @@ Restore your previous `opencode.json`, pin `opencode-carto@4.0.0` (or `opencode-
 
 | `opencode-carto` | `@opencode/plugin` | Runtime & Platforms |
 | --- | --- | --- |
+| `5.3.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64/arm64, macOS arm64/x64; agent adoption hooks, bundled `carto-navigation` skill, bare-call inline peek, expanded NL question parsing) |
 | `5.2.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64/arm64, macOS arm64/x64; Git security hardening, expanded AST/semantic accuracy, 512-step graph traversal) |
 | `5.1.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64; adds Roblox Luau `.luau` and Godot GDScript `.gd`) |
 | `5.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64; build from source via `bun run build:native` on other targets) |
@@ -455,7 +463,7 @@ Restore your previous `opencode.json`, pin `opencode-carto@4.0.0` (or `opencode-
 
 ## Troubleshooting
 
-- **Missing native addon error (`Missing native Rust addon for <platform>/<arch>`):** Prebuilt binaries in `5.2.0` cover `win32/x64`, `linux/x64`, `linux/arm64`, `darwin/arm64`, and `darwin/x64`. On other targets (such as Linux musl or Windows ARM64), build from source with Rust stable via `bun run build:native` or pin `opencode-carto@4.0.0` for the pure-JS fallback.
+- **Missing native addon error (`Missing native Rust addon for <platform>/<arch>`):** Prebuilt binaries in `5.3.0` cover `win32/x64`, `linux/x64`, `linux/arm64`, `darwin/arm64`, and `darwin/x64`. On other targets (such as Linux musl or Windows ARM64), build from source with Rust stable via `bun run build:native` or pin `opencode-carto@4.0.0` for the pure-JS fallback.
 - **Tool not visible in OpenCode:** Confirm `opencode-carto` appears once in `opencode.json`'s `plugins` array and run `/reload`.
 - **`Carto tool name already in use`:** Another plugin or duplicate local checkout already registered `carto`. Keep only one entry.
 - **Empty results:** Try `intent: "definitions"` for JS/TS without `scope`, or `intent: "usages"` / `references` when searching for callbacks or constructors (`new Foo()`).
