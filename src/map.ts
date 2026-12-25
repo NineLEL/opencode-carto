@@ -206,7 +206,7 @@ const WIDE_BYTES = 1024 * 1024
 import { ambiguity, needsSymbol, nextStep, prepareQuery } from "./questions"
 
 export async function map(root: string, input: Query, check: Authorize, signal: AbortSignal, options?: MapOptions) {
-  const originalQuery = input.query
+  const { query: originalQuery, match: explicitMatch } = input
   // Keep the same snapshot across asynchronous setup, even if another request consumes it.
   const resumed = peekCursor(input.cursor)
   // Resume the saved interpretation without resetting omitted options.
@@ -409,7 +409,6 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         ? (options?.defaultPeek ?? 0)
         : 0
     const peekLines = format === "pointer" ? 0 : limit(input.peek ?? meta?.peek, 0, 5, defaultPeek)
-    const compact = input.compact ?? meta?.compact ?? false
     const explain = input.explain ?? meta?.explain ?? false
     const showStats = explain || (input.stats ?? meta?.stats ?? false)
     const strict = input.strict ?? meta?.strict ?? false
@@ -536,6 +535,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 
     const cursorMeta: CursorMeta = {
       originalQuestion: originalQuery !== input.query ? originalQuery : undefined,
+      suggestDefinitions:
+        !explicitMatch && (meta?.suggestDefinitions ?? (originalQuery !== input.query && intent === "definitions")),
       checkStale: deepCheck,
       shard: meta?.shard || requestedShards > 1,
       to: input.to ?? meta?.to,
@@ -568,8 +569,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       exclude: rawExclude ? [...rawExclude] : undefined,
       signatures: showSignatures || undefined,
       format: format !== "default" ? format : undefined,
-      peek: peekLines || undefined,
-      compact: compact || undefined,
+      peek: input.peek === undefined ? meta?.peek : peekLines,
+      compact: input.compact ?? meta?.compact,
       stats: showStats || undefined,
       cochange: cochangeOpt,
     }
@@ -711,7 +712,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     ) {
       if (!explain && (await sessionNegativeLedger.checkNoMatch(negKey, signal, authorize))) {
         if (singleFile) await authorize("read", scope)
-        const cachedLines = [`STOP no_matches 0/${steps} cached`]
+        const cachedLines = [`STOP no_matches 0/${steps} steps results=0 cached`]
         emitFooterFit(cachedLines, `HINT ${nextStep("no_matches", intent)}`, bytes)
         if (showStats) emitFooterFit(cachedLines, "STATS dirs=0 files=0 hits=0", bytes)
         return format === "json" ? stopEarly("no_matches") : cachedLines.join("\n")
@@ -1949,20 +1950,51 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             kind: rawKind,
           })
         : undefined)
+    const suggestions: { symbol: string; file: string; line: number }[] = []
     if (semantic && !queue.length && windows.size) {
-      for (const hit of semanticReport(
-        windows,
-        graph,
-        semantic,
-        (s) => wildcard || matches(s),
-        depth,
-        signal,
-        cursorMeta.targetFile,
-        cursorMeta.expression,
-        exportedOnly,
-        kinds,
-      ))
-        hits.push(hit)
+      const report = (test: (name: string) => boolean) =>
+        semanticReport(
+          windows,
+          graph,
+          semantic,
+          test,
+          depth,
+          signal,
+          cursorMeta.targetFile,
+          cursorMeta.expression,
+          exportedOnly,
+          kinds,
+        )
+      for (const hit of report((s) => wildcard || matches(s))) hits.push(hit)
+      // Reuse authorized windows and the exact same semantic filters. Never
+      // turn a near match into evidence or suggest before traversal finishes.
+      if (
+        cursorMeta.suggestDefinitions &&
+        !hits.length &&
+        !partial &&
+        !retry.size &&
+        !emitted.size &&
+        !cursorMeta.shard
+      ) {
+        const term = input.query.toLowerCase()
+        for (const mode of ["prefix", "fuzzy"] as const) {
+          const scoreName = (name: string) => scoreTerm(term, name, mode)
+          const candidates = report((name) => scoreName(name) > 0)
+          candidates.sort(
+            (a, b) =>
+              scoreName(b.symbol ?? "") - scoreName(a.symbol ?? "") ||
+              supportingFile(a.file) - supportingFile(b.file) ||
+              compare(a.file, b.file) ||
+              (a.line ?? 0) - (b.line ?? 0),
+          )
+          for (const { symbol, file, line } of candidates) {
+            if (!symbol || !line || suggestions.some((s) => s.symbol === symbol)) continue
+            suggestions.push({ symbol, file, line: line + (lineOffsets.get(file) ?? 0) })
+            if (suggestions.length === 3) break
+          }
+          if (suggestions.length) break
+        }
+      }
     } else if (useGraph && !queue.length && graph.length) {
       let ranges: Map<string, [number, number][]> | undefined
       if (intent === "changed-impact" && cursorMeta.changedOnly) {
@@ -2037,22 +2069,35 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         (a, b) =>
           b.score - a.score ||
           Number(b.conf === "R") - Number(a.conf === "R") ||
+          (intent === "definitions" ? supportingFile(a.file) - supportingFile(b.file) : 0) ||
           compare(a.file, b.file) ||
           (a.line ?? 0) - (b.line ?? 0) ||
           (a.col ?? 0) - (b.col ?? 0) ||
           compare(a.text, b.text),
       )
     const sorted = graphOnly ? ranked : diversify(ranked, singleFile, maxRows)
+    const singleResult =
+      (intent === "definitions" || options?.defaultPeek) &&
+      sorted.length === 1 &&
+      !queue.length &&
+      !emitted.size &&
+      !partial
+    const contextLines =
+      format !== "default"
+        ? 0
+        : (cursorMeta.peek ?? (singleResult ? 3 : sorted.length > 3 || queue.length ? 0 : peekLines))
+    const status = (reason: string, count: number, pending: number) =>
+      `STOP ${reason} ${used}/${steps}${pending ? " clipped" : ""} steps results=${count}${pending ? " bytes" : ""}${pending && !queue.length && !partial ? ` remaining=${pending}` : ""}`
     const staleLines = [...stalePaths]
       .sort(compare)
       .slice(0, 4)
       .map((p) => `STALE ${p}`)
     const staleReserve = staleLines.reduce((sum, l) => sum + Buffer.byteLength(l, "utf8") + 1, 0)
-    const maxStopReserve = Buffer.byteLength(`STOP complete ${used}/${steps} clipped`, "utf8") + 1
-    const nextReserve = queue.length > 0 || sorted.length > 1 ? 36 : 0
+    const maxStopReserve = Buffer.byteLength(status("complete", sorted.length, sorted.length > 1 ? sorted.length : 0))
+    const nextReserve = queue.length > 0 || sorted.length > 1 ? 31 : 0
     const minRequiredFooter = maxStopReserve + nextReserve
     const optionalReserve = (showStats ? 44 : 0) + staleReserve
-    const footerReserve = Math.max(minRequiredFooter, Math.min(bytes - 32, minRequiredFooter + optionalReserve))
+    const footerReserve = Math.max(minRequiredFooter, Math.min(bytes - 64, minRequiredFooter + optionalReserve))
     let remaining = Math.max(0, bytes - footerReserve)
     let omitted = false
     const stampPage = () =>
@@ -2157,9 +2202,13 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       const append = (key: string, value: unknown) => {
         if (Buffer.byteLength(JSON.stringify({ ...result, [key]: value })) <= bytes) result[key] = value
       }
+      for (let n = suggestions.length; n; n--) {
+        append("suggestions", suggestions.slice(0, n))
+        if (result.suggestions) break
+      }
       if (pending.length && !rows.length) append("hint", bytes < 2048 ? "increase bytes" : "use pointer")
       else {
-        const hint = clarification ?? nextStep(stop, intent)
+        const hint = result.suggestions ? "Try a suggested symbol" : (clarification ?? nextStep(stop, intent))
         if (hint) append("hint", hint)
       }
       if (stalePaths.size) append("stale", [...stalePaths])
@@ -2181,7 +2230,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           diagnostics,
         })
       if (explain)
-        append("work", { permissions, elapsedMs: Math.round(performance.now() - started), remaining: queue.length })
+        append("work", { permissions, elapsedMs: Math.round(performance.now() - started), queued: queue.length })
+      if (pending.length && !queue.length && !partial) append("remaining", pending.length)
+      append("traversal", { used, steps })
       if (cacheEnabled && mappedFiles.size) append("stamp", stampPage())
       return JSON.stringify(result)
     }
@@ -2205,8 +2256,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
 
     const rawRows = selected.map((s) => s.row)
-    const displayRows = compact ? compactRows(rawRows) : rawRows
-    const hasPrefixLine = compact && displayRows.length === rawRows.length + 1
+    const displayRows =
+      (input.compact ?? meta?.compact ?? (sorted.length > 3 && format === "default")) ? compactRows(rawRows) : rawRows
+    const hasPrefixLine = displayRows.length === rawRows.length + 1
     const prefixLine = hasPrefixLine ? displayRows[0] : undefined
     const coordRows = hasPrefixLine ? displayRows.slice(1) : displayRows
 
@@ -2223,7 +2275,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
                 ? "complete"
                 : "no_matches"
     let stop = computeStop(coordRows.length)
-    let stopLine = `STOP ${stop} ${used}/${steps}${omitted ? " clipped" : ""}`
+    let stopLine = status(stop, selected.length, unemitted.length)
 
     const fittedStale: string[] = []
     let footerBytes = Buffer.byteLength(stopLine, "utf8") + 1
@@ -2241,8 +2293,15 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
 
     const footerExtras: string[] = []
+    for (const { symbol, file, line } of suggestions) {
+      const hint = `HINT Try ${symbol} ${file}:${line}`
+      if (postReserve + Buffer.byteLength(hint) <= bytes) {
+        footerExtras.push(hint)
+        postReserve += Buffer.byteLength(hint) + 1
+      }
+    }
     if (showStats && (partial || explain)) {
-      const line = `COVERAGE unresolved=${unresolved} remaining=${queue.length} checks=${permissions} ${Object.entries(
+      const line = `COVERAGE unresolved=${unresolved} queued=${queue.length} checks=${permissions} ${Object.entries(
         diagnostics,
       )
         .map(([k, v]) => `${k}=${v}`)
@@ -2290,11 +2349,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 
     const bodyLines: string[] = []
     if (prefixLine) bodyLines.push(prefixLine)
-    let peekRemaining = peekLines > 0 && format !== "pointer" ? Math.max(0, bytes - (postReserve - 1)) : 0
+    let peekRemaining = contextLines > 0 ? Math.max(0, bytes - (postReserve - 1)) : 0
     let peekStopped = false
     for (let i = 0; i < coordRows.length; i++) {
       bodyLines.push(coordRows[i])
-      if (peekStopped || peekLines <= 0 || peekRemaining <= 0) continue
+      if (peekStopped || contextLines <= 0 || peekRemaining <= 0) continue
       const hit = selected[i].hit
       if (hit.line && !fileLines.has(hit.file) && mappedFiles.has(hit.file)) {
         const stamp = mappedFiles.get(hit.file)!
@@ -2310,7 +2369,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       const srcLines = hit.line ? fileLines.get(hit.file) : undefined
       if (!srcLines || !hit.line) continue
       const baseLine = lineOffsets.get(hit.file) ?? 0
-      const snippets = buildPeekLines(srcLines, hit.line - baseLine, peekLines, baseLine)
+      const snippets = buildPeekLines(srcLines, hit.line - baseLine, contextLines, baseLine)
       for (const snip of snippets) {
         const cost = Buffer.byteLength(snip, "utf8") + 1
         if (cost <= peekRemaining) {
@@ -2374,7 +2433,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             lines.shift()
           }
           const updatedStop = computeStop(selected.length)
-          const updatedStopLine = `STOP ${updatedStop} ${used}/${steps}${omitted ? " clipped" : ""}`
+          const updatedStopLine = status(updatedStop, selected.length, unemitted.length)
           const sIdx = lines.indexOf(stopLine)
           if (sIdx >= 0) {
             lines[sIdx] = updatedStopLine
@@ -2427,6 +2486,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       ? JSON.stringify({ stop: "partial", hits: [], hint: "capacity: narrow scope or use shards" })
       : "STOP partial\nHINT capacity: narrow scope or use shards"
   }
+}
+
+function supportingFile(file: string) {
+  return Number(TEST_FILE.test(file) || /(?:^|[/.])bench(?:mark)?s?(?:[/.]|$)/i.test(file))
 }
 
 function diversify(hits: Hit[], single: boolean, limit: number) {

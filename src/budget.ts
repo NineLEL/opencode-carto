@@ -21,6 +21,7 @@ export function resolvePreset(preset?: BudgetPreset): { steps: number; bytes: nu
 
 export interface CursorMeta {
   originalQuestion?: string
+  suggestDefinitions?: boolean
   checkStale?: boolean
   shard?: boolean
   to?: string

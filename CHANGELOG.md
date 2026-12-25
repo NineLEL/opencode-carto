@@ -4,6 +4,13 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.0] - 2026-12-26
+
+### Changed
+
+- Natural-language definition misses suggest up to three nearby names and locations separately from hits. Equally ranked definitions prefer implementation files over benchmarks and tests.
+- Pages distinguish traversal steps from returned results and report known remaining matches. Text responses favor context for a single definition and compact locations for broad searches.
+
 ## [5.3.0] - 2026-12-26
 
 ### Added
