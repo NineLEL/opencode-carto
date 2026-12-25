@@ -1,0 +1,224 @@
+name: Native Build & Core Smoke
+
+on:
+  workflow_call:
+    inputs:
+      cache_prefix:
+        description: "Cache key prefix for Rust and Zig build caches"
+        required: false
+        type: string
+        default: "native"
+      artifact_retention_days:
+        description: "Number of days to retain built native .node artifacts"
+        required: false
+        type: number
+        default: 1
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    timeout-minutes: 25
+    env:
+      CARGO_NET_RETRY: "5"
+      CARGO_HTTP_TIMEOUT: "60"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            key: linux-x64-gnu
+            zigbuild: true
+            targets: x86_64-unknown-linux-gnu
+            builds: x86_64-unknown-linux-gnu.2.17:carto.linux-x64-gnu.node
+          - os: ubuntu-latest
+            key: linux-arm64-gnu
+            zigbuild: true
+            targets: aarch64-unknown-linux-gnu
+            builds: aarch64-unknown-linux-gnu.2.17:carto.linux-arm64-gnu.node
+          - os: ubuntu-latest
+            key: linux-x64-musl
+            zigbuild: true
+            targets: x86_64-unknown-linux-musl
+            builds: x86_64-unknown-linux-musl:carto.linux-x64-musl.node
+          - os: ubuntu-latest
+            key: linux-arm64-musl
+            zigbuild: true
+            targets: aarch64-unknown-linux-musl
+            builds: aarch64-unknown-linux-musl:carto.linux-arm64-musl.node
+          - os: ubuntu-latest
+            key: darwin-arm64
+            zigbuild: true
+            targets: aarch64-apple-darwin
+            builds: aarch64-apple-darwin:carto.darwin-arm64.node
+          - os: ubuntu-latest
+            key: darwin-x64
+            zigbuild: true
+            targets: x86_64-apple-darwin
+            builds: x86_64-apple-darwin:carto.darwin-x64.node
+          - os: windows-latest
+            key: win32
+            zigbuild: false
+            targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+            builds: x86_64-pc-windows-msvc:carto.win32-x64-msvc.node,aarch64-pc-windows-msvc:carto.win32-arm64-msvc.node
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ inputs.cache_prefix }}-${{ matrix.key }}
+      - if: matrix.zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          cache-key: ${{ inputs.cache_prefix }}-${{ matrix.key }}
+      - if: matrix.zigbuild
+        uses: taiki-e/install-action@cargo-zigbuild
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build native addon(s) (${{ matrix.key }})
+        shell: bash
+        env:
+          CARTO_USE_ZIGBUILD: ${{ matrix.zigbuild && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          retry() {
+            local max="$1"; shift
+            local delay=5
+            local attempt=1
+            until "$@"; do
+              if [ "$attempt" -ge "$max" ]; then
+                echo "Command failed after ${max} attempts: $*" >&2
+                return 1
+              fi
+              echo "Attempt ${attempt}/${max} failed; retrying in ${delay}s..." >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          IFS=',' read -ra ITEMS <<< "${{ matrix.builds }}"
+          for item in "${ITEMS[@]}"; do
+            target="${item%%:*}"
+            name="${item##*:}"
+            echo "Building $name ($target)..."
+            retry 2 node scripts/build-native.mjs --target "$target" --name "$name"
+          done
+      - name: Verify native binary architecture and format (${{ matrix.key }})
+        run: node scripts/verify-native.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carto-native-${{ matrix.key }}
+          path: native/carto.*.node
+          retention-days: ${{ inputs.artifact_retention_days }}
+
+  smoke-linux-x64:
+    needs: build-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-linux-x64-gnu
+          path: native
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-linux-x64-musl
+          path: native
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install JS dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            bun install --frozen-lockfile && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
+      - name: Build JS bundle without recompiling native addon
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: bun run build
+      - name: Smoke test Linux x64 glibc artifact (Node 22)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            node bench/smoke.mjs && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
+      - name: Run test suite on Linux x64 glibc artifact (Bun)
+        run: bun test
+      - name: Smoke test Linux x64 musl artifact in Alpine Docker (Node 22 & Bun)
+        shell: bash
+        run: |
+          set -euo pipefail
+          retry() {
+            local max="$1"; shift
+            local delay=5
+            local attempt=1
+            until "$@"; do
+              if [ "$attempt" -ge "$max" ]; then
+                return 1
+              fi
+              echo "Attempt ${attempt}/${max} failed; retrying in ${delay}s..." >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+          retry 3 docker run --rm -v "$PWD:/work:ro" -w /work node:22-alpine sh -eu -c "node scripts/smoke-alpine.mjs && node bench/smoke.mjs"
+          retry 3 docker run --rm -v "$PWD:/work:ro" -w /work oven/bun:alpine bun scripts/smoke-alpine.mjs
+
+  smoke-windows-x64:
+    needs: build-native
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: carto-native-win32
+          path: native
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install JS dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            bun install --frozen-lockfile && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
+      - name: Build JS bundle without recompiling native addon
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: bun run build
+      - name: Smoke test Windows x64 artifact (Node 22)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            node bench/smoke.mjs && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
+      - name: Run test suite on Windows x64 artifact (Bun)
+        run: bun test

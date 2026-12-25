@@ -136,12 +136,25 @@ test("isMuslLinux detects glibc vs musl across runtime report and filesystem fal
   ).toBe(false)
 })
 
-test("README and publish workflow cover all 8 prebuilt native binaries", async () => {
+test("README and GitHub Actions workflows cover all 8 prebuilt native binaries safely", async () => {
   const readme = await Bun.file(new URL("../README.md", import.meta.url)).text()
+  const pipelineYml = await Bun.file(new URL("../.github/workflows/native-pipeline.yml", import.meta.url)).text()
+  const ciYml = await Bun.file(new URL("../.github/workflows/ci.yml", import.meta.url)).text()
   const publishYml = await Bun.file(new URL("../.github/workflows/publish.yml", import.meta.url)).text()
+  const macosSmokeYml = await Bun.file(new URL("../.github/workflows/macos-smoke.yml", import.meta.url)).text()
+  const winArmSmokeYml = await Bun.file(new URL("../.github/workflows/windows-arm64-smoke.yml", import.meta.url)).text()
+
   for (const binary of PREBUILT_NATIVE_BINARIES) {
     expect(readme).toContain(binary)
-    expect(publishYml).toContain(binary)
+    expect(pipelineYml).toContain(binary)
   }
+  expect(ciYml).toContain("./.github/workflows/native-pipeline.yml")
+  expect(publishYml).toContain("./.github/workflows/native-pipeline.yml")
+  expect(pipelineYml).not.toContain("macos-latest")
   expect(publishYml).not.toContain("macos-latest")
+  expect(macosSmokeYml).toContain("carto-native-darwin-arm64")
+  expect(macosSmokeYml).toContain("carto-native-darwin-x64")
+  expect(macosSmokeYml).toContain("macos-queue-watch")
+  expect(winArmSmokeYml).toContain("windows-11-arm")
+  expect(winArmSmokeYml).toContain("windows-arm64-queue-watch")
 })

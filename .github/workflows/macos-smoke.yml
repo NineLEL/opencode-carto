@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Optional CI or Publish workflow run ID to download carto-native-darwin-arm64 from"
+        description: "Optional CI or Publish workflow run ID to download macOS native artifacts from"
         required: false
         type: string
 
@@ -26,7 +26,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: macos-latest
     continue-on-error: true
-    timeout-minutes: 10
+    timeout-minutes: 12
     permissions:
       contents: read
       actions: read
@@ -41,12 +41,17 @@ jobs:
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
           INPUT_RUN_ID: ${{ inputs.run_id }}
         run: |
+          set -euo pipefail
           RUN_ID="${WORKFLOW_RUN_ID:-$INPUT_RUN_ID}"
           if [ -z "$RUN_ID" ]; then
-            RUN_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+            for attempt in 1 2 3; do
+              RUN_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=1" --jq '.workflow_runs[0].id // empty') && break
+              [ "$attempt" -eq 3 ] && exit 1
+              sleep $((attempt * 5))
+            done
           fi
           if [ -z "$RUN_ID" ]; then
-            echo "No successful CI or Publish run found to download carto-native-darwin-arm64 from."
+            echo "No successful CI or Publish run found to download macOS native artifacts from."
             exit 1
           fi
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
@@ -57,23 +62,68 @@ jobs:
           path: native
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ steps.source.outputs.run_id }}
+      - name: Download cross-compiled darwin-x64 native artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: carto-native-darwin-x64
+          path: native
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ steps.source.outputs.run_id }}
       - uses: actions/setup-node@v6
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
-      - name: Verify downloaded darwin-arm64 native binary
-        run: node scripts/verify-native.mjs native/carto.darwin-arm64.node
-      - run: bun install --frozen-lockfile
+      - name: Verify downloaded macOS native binaries
+        run: node scripts/verify-native.mjs native/carto.darwin-arm64.node native/carto.darwin-x64.node
+      - name: Install JS dependencies
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            bun install --frozen-lockfile && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
       - name: Build JS bundle without recompiling native addon
         env:
           CARTO_SKIP_NATIVE_BUILD: "1"
         run: bun run build
       - name: Smoke test macOS arm64 artifact (Node 22)
-        run: node bench/smoke.mjs
+        run: |
+          set -euo pipefail
+          node -e 'if (process.platform !== "darwin" || process.arch !== "arm64") throw Error(`Expected darwin/arm64, got ${process.platform}/${process.arch}`)'
+          for attempt in 1 2 3; do
+            node bench/smoke.mjs && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
       - name: Run test suite on macOS arm64 artifact (Bun)
         run: bun test
+      - name: Smoke test macOS x64 artifact under Rosetta 2 (Node 22 x64)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            softwareupdate --install-rosetta --agree-to-license || true
+          fi
+          arch -x86_64 /usr/bin/true
+          NODE_VER="$(node -v)"
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors \
+            "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-darwin-x64.tar.gz" -o /tmp/node-x64.tar.gz
+          rm -rf /tmp/node-x64
+          mkdir -p /tmp/node-x64
+          tar -xzf /tmp/node-x64.tar.gz -C /tmp/node-x64 --strip-components=1
+          PATH="/tmp/node-x64/bin:$PATH" arch -x86_64 /tmp/node-x64/bin/node -e '
+            if (process.platform !== "darwin" || process.arch !== "x64") throw Error(`Expected darwin/x64, got ${process.platform}/${process.arch}`);
+            console.log("OK Rosetta runtime:", process.platform, process.arch, process.version);
+          '
+          for attempt in 1 2 3; do
+            PATH="/tmp/node-x64/bin:$PATH" arch -x86_64 /tmp/node-x64/bin/node bench/smoke.mjs && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
 
   macos-queue-watch:
     if: >-
@@ -86,7 +136,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Guard against congested macOS runner queues
+      - name: Guard against congested or unavailable macOS runners
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -95,21 +145,32 @@ jobs:
           INTERVAL=15
           ELAPSED=0
 
-          while [ "$ELAPSED" -lt "$MAX_WAIT" ]; do
-            JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs")
-            STATUS=$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "macos-smoke") | .status' | head -n 1)
-            echo "[${ELAPSED}s/${MAX_WAIT}s] macos-smoke status: ${STATUS:-unknown}"
+          fetch_jobs() {
+            for attempt in 1 2 3; do
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" && return 0
+              [ "$attempt" -eq 3 ] && return 1
+              sleep 3
+            done
+          }
 
-            if [ "$STATUS" = "in_progress" ] || [ "$STATUS" = "completed" ]; then
-              echo "macos-smoke is ${STATUS}; queue watch complete."
-              exit 0
+          while [ "$ELAPSED" -lt "$MAX_WAIT" ]; do
+            if JOBS_JSON=$(fetch_jobs); then
+              STATUS=$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "macos-smoke") | .status' | head -n 1)
+              echo "[${ELAPSED}s/${MAX_WAIT}s] macos-smoke status: ${STATUS:-unknown}"
+
+              if [ "$STATUS" = "in_progress" ] || [ "$STATUS" = "completed" ]; then
+                echo "macos-smoke is ${STATUS}; queue watch complete."
+                exit 0
+              fi
+            else
+              echo "[${ELAPSED}s/${MAX_WAIT}s] transient API error; continuing watch..."
             fi
 
             sleep "$INTERVAL"
             ELAPSED=$((ELAPSED + INTERVAL))
           done
 
-          JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs")
+          JOBS_JSON=$(fetch_jobs)
           STATUS=$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "macos-smoke") | .status' | head -n 1)
           OTHER_PENDING=$(echo "$JOBS_JSON" | jq -r '[.jobs[] | select(.name != "macos-smoke" and .name != "macos-queue-watch" and (.status == "queued" or .status == "in_progress"))] | length')
 

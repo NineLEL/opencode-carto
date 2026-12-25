@@ -1,0 +1,159 @@
+name: Windows ARM64 Smoke
+
+on:
+  workflow_run:
+    workflows: ["CI", "Publish"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Optional CI or Publish workflow run ID to download carto-native-win32 from"
+        required: false
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-arm64-smoke:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: windows-11-arm
+    continue-on-error: true
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Resolve source run ID
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${WORKFLOW_RUN_ID:-$INPUT_RUN_ID}"
+          if [ -z "$RUN_ID" ]; then
+            for attempt in 1 2 3; do
+              RUN_ID=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=1" --jq '.workflow_runs[0].id // empty') && break
+              [ "$attempt" -eq 3 ] && exit 1
+              sleep $((attempt * 5))
+            done
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "No successful CI or Publish run found to download carto-native-win32 from."
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+      - name: Download cross-compiled win32 native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: carto-native-win32
+          path: native
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ steps.source.outputs.run_id }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          architecture: arm64
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Verify ARM64 Node runtime and downloaded win32-arm64 PE binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'if (process.platform !== "win32" || process.arch !== "arm64") throw Error(`Expected win32/arm64, got ${process.platform}/${process.arch}`); console.log("OK Windows ARM64 Node:", process.version)'
+          node scripts/verify-native.mjs native/carto.win32-arm64-msvc.node
+      - name: Install JS dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            bun install --frozen-lockfile && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
+      - name: Build JS bundle without recompiling native addon
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: bun run build
+      - name: Smoke test Windows ARM64 artifact (Node 22 ARM64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            node bench/smoke.mjs && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 5))
+          done
+      - name: Run test suite on Windows ARM64 runner (Bun)
+        continue-on-error: true
+        run: bun test
+
+  windows-arm64-queue-watch:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 6
+    permissions:
+      actions: write
+    steps:
+      - name: Guard against congested or unavailable Windows ARM64 runners
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          MAX_WAIT=210
+          INTERVAL=15
+          ELAPSED=0
+
+          fetch_jobs() {
+            for attempt in 1 2 3; do
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs" && return 0
+              [ "$attempt" -eq 3 ] && return 1
+              sleep 3
+            done
+          }
+
+          while [ "$ELAPSED" -lt "$MAX_WAIT" ]; do
+            if JOBS_JSON=$(fetch_jobs); then
+              STATUS=$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "windows-arm64-smoke") | .status' | head -n 1)
+              echo "[${ELAPSED}s/${MAX_WAIT}s] windows-arm64-smoke status: ${STATUS:-unknown}"
+
+              if [ "$STATUS" = "in_progress" ] || [ "$STATUS" = "completed" ]; then
+                echo "windows-arm64-smoke is ${STATUS}; queue watch complete."
+                exit 0
+              fi
+            else
+              echo "[${ELAPSED}s/${MAX_WAIT}s] transient API error; continuing watch..."
+            fi
+
+            sleep "$INTERVAL"
+            ELAPSED=$((ELAPSED + INTERVAL))
+          done
+
+          JOBS_JSON=$(fetch_jobs)
+          STATUS=$(echo "$JOBS_JSON" | jq -r '.jobs[] | select(.name == "windows-arm64-smoke") | .status' | head -n 1)
+          OTHER_PENDING=$(echo "$JOBS_JSON" | jq -r '[.jobs[] | select(.name != "windows-arm64-smoke" and .name != "windows-arm64-queue-watch" and (.status == "queued" or .status == "in_progress"))] | length')
+
+          if [ "$STATUS" = "queued" ] && [ "${OTHER_PENDING:-0}" = "0" ]; then
+            echo "windows-arm64-smoke is still queued after ${MAX_WAIT}s with no required jobs pending; canceling congested/unavailable run."
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"
+          else
+            echo "Final check: windows-arm64-smoke status=${STATUS:-unknown}, other_pending=${OTHER_PENDING:-0}; leaving run active."
+          fi
