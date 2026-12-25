@@ -223,7 +223,9 @@ function platformBinaries(platform = process.platform, arch = process.arch): str
     return isMuslLinux() ? ["carto.linux-x64-musl.node", "carto.linux-x64-gnu.node"] : ["carto.linux-x64-gnu.node"]
   }
   if (platform === "linux" && arch === "arm64") {
-    return isMuslLinux() ? ["carto.linux-arm64-musl.node", "carto.linux-arm64-gnu.node"] : ["carto.linux-arm64-gnu.node"]
+    return isMuslLinux()
+      ? ["carto.linux-arm64-musl.node", "carto.linux-arm64-gnu.node"]
+      : ["carto.linux-arm64-gnu.node"]
   }
   if (platform === "darwin" && arch === "arm64") return ["carto.darwin-arm64.node"]
   if (platform === "darwin" && arch === "x64") return ["carto.darwin-x64.node"]

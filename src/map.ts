@@ -2462,7 +2462,10 @@ function extractComponentScripts(content: string): string | undefined {
           j++
         }
         if (openEnd < 0) break
-        const selfClosing = content.slice(lt + 7, openEnd).trimEnd().endsWith("/")
+        const selfClosing = content
+          .slice(lt + 7, openEnd)
+          .trimEnd()
+          .endsWith("/")
         if (selfClosing) {
           i = openEnd + 1
           continue
