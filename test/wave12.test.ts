@@ -134,7 +134,7 @@ test("unconfigured graph traversal handles >64 files in one page and per-session
       dirs: 0,
       files: 0,
       ignoreRules: [],
-      meta: { base: root, query: "q", session: "session-B" },
+      meta: { base: root, query: "q", depth: 1, wide: false, session: "session-B" },
     })
     for (let i = 0; i < 80; i++) {
       saveCursor({
@@ -148,7 +148,7 @@ test("unconfigured graph traversal handles >64 files in one page and per-session
         dirs: 0,
         files: 0,
         ignoreRules: [],
-        meta: { base: root, query: "q", session: "session-A" },
+        meta: { base: root, query: "q", depth: 1, wide: false, session: "session-A" },
       })
     }
     expect(peekCursor(bId)).toBeDefined()
