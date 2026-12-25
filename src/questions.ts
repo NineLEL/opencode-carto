@@ -23,7 +23,7 @@ export function ambiguity(files: GraphFile[], input: Query): string | undefined 
   const refs = cachedRefsFor(files)
   if (refs) {
     const fast = native.ambiguityCached(refs, input)
-    if (fast !== undefined) return fast ?? undefined
+    if (fast.hit) return fast.message ?? undefined
   }
   return native.ambiguity(files, input) ?? undefined
 }

@@ -13,6 +13,8 @@ export function semanticReport(
   signal: AbortSignal,
   targetFile?: string,
   expression?: string,
+  exportedOnly = false,
+  kinds?: Set<string>,
 ): GraphHit[] {
   signal.throwIfAborted()
   const edges: [string, string, string][] = []
@@ -29,5 +31,7 @@ export function semanticReport(
     depth,
     targetFile ?? null,
     expression ?? null,
+    exportedOnly,
+    kinds?.size ? [...kinds] : null,
   )
 }

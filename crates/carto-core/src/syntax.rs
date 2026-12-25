@@ -101,6 +101,35 @@ fn require_bindings(pattern: &BindingPattern<'_>, source: &str) -> Vec<ImportBin
     }
 }
 
+fn collect_binding_spans(pattern: &BindingPattern<'_>, out: &mut HashSet<u32>) {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => {
+            out.insert(id.span.start);
+        }
+        BindingPattern::ObjectPattern(obj) => {
+            for prop in &obj.properties {
+                collect_binding_spans(&prop.value, out);
+            }
+            if let Some(rest) = &obj.rest {
+                collect_binding_spans(&rest.argument, out);
+            }
+        }
+        BindingPattern::ArrayPattern(arr) => {
+            for elem in &arr.elements {
+                if let Some(bp) = elem.as_binding_pattern() {
+                    collect_binding_spans(bp, out);
+                }
+            }
+            if let Some(rest) = &arr.rest {
+                collect_binding_spans(&rest.argument, out);
+            }
+        }
+        BindingPattern::AssignmentPattern(ap) => {
+            collect_binding_spans(&ap.left, out);
+        }
+    }
+}
+
 #[derive(Clone)]
 enum MemberObj {
     This,
@@ -131,6 +160,8 @@ struct SyntaxCollector<'a> {
     /// Maps declaration start byte offset -> symbol index in `graph.symbols`
     /// and also tracks `SymbolId` when resolved via `oxc_semantic`.
     def_spans: HashMap<u32, usize>,
+    /// Start byte offsets of VariableDeclarators / BindingIdentifiers initialized by require() or import().
+    require_decl_spans: HashSet<u32>,
     names: HashSet<String>,
     aliases: HashMap<String, Vec<String>>,
     pending: Vec<PendingCall>,
@@ -845,11 +876,42 @@ impl<'a> SyntaxCollector<'a> {
         for elem in &c.body.body {
             match elem {
                 ClassElement::MethodDefinition(m) => {
-                    self.visit_method_def(m, owner, &effective_name)
+                    self.visit_method_def(m, owner, &effective_name, exported)
                 }
                 ClassElement::PropertyDefinition(p) => {
                     if let Some(val) = &p.value {
-                        self.visit_expr(val, owner, None);
+                        if is_callable_expr(val) {
+                            let is_public = matches!(
+                                p.accessibility,
+                                Some(oxc_ast::ast::TSAccessibility::Public)
+                            ) || (exported
+                                && !matches!(
+                                    p.accessibility,
+                                    Some(
+                                        oxc_ast::ast::TSAccessibility::Private
+                                            | oxc_ast::ast::TSAccessibility::Protected
+                                    )
+                                ));
+                            let name = property_key_text(&p.key, self.source);
+                            let next_owner = self.declare(
+                                name,
+                                "method",
+                                true,
+                                p.span,
+                                p.span,
+                                is_public,
+                                false,
+                                false,
+                                Some(p.r#static),
+                                owner,
+                                p.span.start,
+                            );
+                            self.method_stack.push((effective_name.clone(), p.r#static));
+                            self.visit_expr(val, &next_owner, None);
+                            self.method_stack.pop();
+                        } else {
+                            self.visit_expr(val, owner, None);
+                        }
                     }
                 }
                 ClassElement::StaticBlock(sb) => {
@@ -863,11 +925,24 @@ impl<'a> SyntaxCollector<'a> {
         self.class_stack.pop();
     }
 
-    fn visit_method_def(&mut self, m: &MethodDefinition<'a>, owner: &str, cls_name: &str) {
+    fn visit_method_def(
+        &mut self,
+        m: &MethodDefinition<'a>,
+        owner: &str,
+        cls_name: &str,
+        class_exported: bool,
+    ) {
         let is_public = matches!(
             m.accessibility,
             Some(oxc_ast::ast::TSAccessibility::Public)
-        );
+        ) || (class_exported
+            && !matches!(
+                m.accessibility,
+                Some(
+                    oxc_ast::ast::TSAccessibility::Private
+                        | oxc_ast::ast::TSAccessibility::Protected
+                )
+            ));
         let next_owner = if m.value.body.is_some()
             && !matches!(m.kind, oxc_ast::ast::MethodDefinitionKind::Constructor)
         {
@@ -1006,6 +1081,10 @@ impl<'a> SyntaxCollector<'a> {
             && id.name == "require"
             && let Some(Argument::StringLiteral(lit)) = arguments.first()
         {
+            if let Some(vd) = parent_var_decl {
+                self.require_decl_spans.insert(vd.span.start);
+                collect_binding_spans(&vd.id, &mut self.require_decl_spans);
+            }
             let bindings = parent_var_decl
                 .map(|vd| require_bindings(&vd.id, self.source))
                 .unwrap_or_default();
@@ -1079,24 +1158,22 @@ impl<'a> SyntaxCollector<'a> {
         for arg in arguments {
             match arg {
                 Argument::Identifier(id) => {
-                    if !is_new {
-                        self.pending.push(PendingCall {
-                            name: id.name.as_str().to_string(),
-                            token_start: id.span.start,
-                            ref_id: Some(id.reference_id()),
-                            owner: owner.to_string(),
-                            receiver: None,
-                            reference: true,
-                            construct: false,
-                            member_obj: None,
-                            enclosing_class: self.method_stack.last().cloned(),
-                        });
-                    }
+                    self.pending.push(PendingCall {
+                        name: id.name.as_str().to_string(),
+                        token_start: id.span.start,
+                        ref_id: Some(id.reference_id()),
+                        owner: owner.to_string(),
+                        receiver: None,
+                        reference: true,
+                        construct: false,
+                        member_obj: None,
+                        enclosing_class: self.method_stack.last().cloned(),
+                    });
                 }
                 Argument::SpreadElement(sp) => self.visit_expr(&sp.argument, owner, None),
                 other => {
                     if let Some(expr) = other.as_expression() {
-                        self.visit_expr(expr, owner, None);
+                        self.record_value_ref(expr, owner);
                     }
                 }
             }
@@ -1110,6 +1187,10 @@ impl<'a> SyntaxCollector<'a> {
         parent_var_decl: Option<&VariableDeclarator<'a>>,
     ) {
         if let Expression::StringLiteral(lit) = &imp.source {
+            if let Some(vd) = parent_var_decl {
+                self.require_decl_spans.insert(vd.span.start);
+                collect_binding_spans(&vd.id, &mut self.require_decl_spans);
+            }
             let bindings = parent_var_decl
                 .map(|vd| require_bindings(&vd.id, self.source))
                 .unwrap_or_default();
@@ -1126,6 +1207,103 @@ impl<'a> SyntaxCollector<'a> {
             });
         } else {
             self.visit_expr(&imp.source, owner, None);
+        }
+    }
+
+    fn record_value_ref(&mut self, expr: &Expression<'a>, owner: &str) {
+        if let Expression::Identifier(id) = unwrap_callee(expr) {
+            self.pending.push(PendingCall {
+                name: id.name.as_str().to_string(),
+                token_start: id.span.start,
+                ref_id: Some(id.reference_id()),
+                owner: owner.to_string(),
+                receiver: None,
+                reference: true,
+                construct: false,
+                member_obj: None,
+                enclosing_class: self.method_stack.last().cloned(),
+            });
+        } else {
+            self.visit_expr(expr, owner, None);
+        }
+    }
+
+    fn visit_assignment_target(
+        &mut self,
+        target: &oxc_ast::ast::AssignmentTarget<'a>,
+        owner: &str,
+    ) {
+        match target {
+            oxc_ast::ast::AssignmentTarget::ComputedMemberExpression(m) => {
+                self.visit_expr(&m.object, owner, None);
+                self.visit_expr(&m.expression, owner, None);
+            }
+            oxc_ast::ast::AssignmentTarget::StaticMemberExpression(m) => {
+                self.visit_expr(&m.object, owner, None);
+            }
+            oxc_ast::ast::AssignmentTarget::PrivateFieldExpression(m) => {
+                self.visit_expr(&m.object, owner, None);
+            }
+            _ => {}
+        }
+    }
+
+    fn visit_jsx_element(&mut self, el: &oxc_ast::ast::JSXElement<'a>, owner: &str) {
+        match &el.opening_element.name {
+            oxc_ast::ast::JSXElementName::IdentifierReference(id) => {
+                self.pending.push(PendingCall {
+                    name: id.name.as_str().to_string(),
+                    token_start: id.span.start,
+                    ref_id: Some(id.reference_id()),
+                    owner: owner.to_string(),
+                    receiver: None,
+                    reference: false,
+                    construct: false,
+                    member_obj: None,
+                    enclosing_class: self.method_stack.last().cloned(),
+                });
+            }
+            oxc_ast::ast::JSXElementName::MemberExpression(mem) => {
+                let (recv, member_obj) = match &mem.object {
+                    oxc_ast::ast::JSXMemberExpressionObject::IdentifierReference(id) => (
+                        id.name.as_str().to_string(),
+                        MemberObj::Ident(id.reference_id()),
+                    ),
+                    oxc_ast::ast::JSXMemberExpressionObject::ThisExpression(_) => {
+                        ("?".to_string(), MemberObj::This)
+                    }
+                    _ => ("?".to_string(), MemberObj::Other),
+                };
+                self.pending.push(PendingCall {
+                    name: mem.property.name.as_str().to_string(),
+                    token_start: mem.property.span.start,
+                    ref_id: None,
+                    owner: owner.to_string(),
+                    receiver: Some(recv),
+                    reference: false,
+                    construct: false,
+                    member_obj: Some(member_obj),
+                    enclosing_class: self.method_stack.last().cloned(),
+                });
+            }
+            _ => {}
+        }
+        for attr in &el.opening_element.attributes {
+            match attr {
+                oxc_ast::ast::JSXAttributeItem::Attribute(a) => {
+                    if let Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(c)) = &a.value
+                        && let Some(e) = c.expression.as_expression()
+                    {
+                        self.record_value_ref(e, owner);
+                    }
+                }
+                oxc_ast::ast::JSXAttributeItem::SpreadAttribute(sp) => {
+                    self.visit_expr(&sp.argument, owner, None);
+                }
+            }
+        }
+        for child in &el.children {
+            self.visit_jsx_child(child, owner);
         }
     }
 
@@ -1173,7 +1351,7 @@ impl<'a> SyntaxCollector<'a> {
                     }
                     other => {
                         if let Some(e) = other.as_expression() {
-                            self.visit_expr(e, owner, None);
+                            self.record_value_ref(e, owner);
                         }
                     }
                 }
@@ -1188,7 +1366,7 @@ impl<'a> SyntaxCollector<'a> {
             Expression::AwaitExpression(a) => self.visit_expr(&a.argument, owner, parent_var_decl),
             Expression::YieldExpression(y) => {
                 if let Some(arg) = &y.argument {
-                    self.visit_expr(arg, owner, None);
+                    self.record_value_ref(arg, owner);
                 }
             }
             Expression::UnaryExpression(u) => self.visit_expr(&u.argument, owner, None),
@@ -1202,12 +1380,13 @@ impl<'a> SyntaxCollector<'a> {
                 self.visit_expr(&l.right, owner, None);
             }
             Expression::AssignmentExpression(a) => {
-                self.visit_expr(&a.right, owner, None);
+                self.visit_assignment_target(&a.left, owner);
+                self.record_value_ref(&a.right, owner);
             }
             Expression::ConditionalExpression(c) => {
                 self.visit_expr(&c.test, owner, None);
-                self.visit_expr(&c.consequent, owner, None);
-                self.visit_expr(&c.alternate, owner, None);
+                self.record_value_ref(&c.consequent, owner);
+                self.record_value_ref(&c.alternate, owner);
             }
             Expression::SequenceExpression(s) => {
                 for e in &s.expressions {
@@ -1222,7 +1401,7 @@ impl<'a> SyntaxCollector<'a> {
                         }
                         other => {
                             if let Some(e) = other.as_expression() {
-                                self.visit_expr(e, owner, None);
+                                self.record_value_ref(e, owner);
                             }
                         }
                     }
@@ -1235,7 +1414,7 @@ impl<'a> SyntaxCollector<'a> {
                             if let Some(e) = p.key.as_expression() {
                                 self.visit_expr(e, owner, None);
                             }
-                            self.visit_expr(&p.value, owner, None);
+                            self.record_value_ref(&p.value, owner);
                         }
                         oxc_ast::ast::ObjectPropertyKind::MethodProperty(m) => {
                             if let Some(e) = m.key.as_expression() {
@@ -1291,20 +1470,7 @@ impl<'a> SyntaxCollector<'a> {
             Expression::TSInstantiationExpression(e) => {
                 self.visit_expr(&e.expression, owner, None)
             }
-            Expression::JSXElement(el) => {
-                for attr in &el.opening_element.attributes {
-                    if let oxc_ast::ast::JSXAttributeItem::Attribute(a) = attr
-                        && let Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(c)) =
-                            &a.value
-                        && let Some(e) = c.expression.as_expression()
-                    {
-                        self.visit_expr(e, owner, None);
-                    }
-                }
-                for child in &el.children {
-                    self.visit_jsx_child(child, owner);
-                }
-            }
+            Expression::JSXElement(el) => self.visit_jsx_element(el, owner),
             Expression::JSXFragment(fr) => {
                 for child in &fr.children {
                     self.visit_jsx_child(child, owner);
@@ -1318,23 +1484,10 @@ impl<'a> SyntaxCollector<'a> {
         match child {
             oxc_ast::ast::JSXChild::ExpressionContainer(c) => {
                 if let Some(e) = c.expression.as_expression() {
-                    self.visit_expr(e, owner, None);
+                    self.record_value_ref(e, owner);
                 }
             }
-            oxc_ast::ast::JSXChild::Element(el) => {
-                for attr in &el.opening_element.attributes {
-                    if let oxc_ast::ast::JSXAttributeItem::Attribute(a) = attr
-                        && let Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(c)) =
-                            &a.value
-                        && let Some(e) = c.expression.as_expression()
-                    {
-                        self.visit_expr(e, owner, None);
-                    }
-                }
-                for ch in &el.children {
-                    self.visit_jsx_child(ch, owner);
-                }
-            }
+            oxc_ast::ast::JSXChild::Element(el) => self.visit_jsx_element(el, owner),
             oxc_ast::ast::JSXChild::Fragment(fr) => {
                 for ch in &fr.children {
                     self.visit_jsx_child(ch, owner);
@@ -1376,6 +1529,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
             imports: Vec::new(),
         },
         def_spans: HashMap::new(),
+        require_decl_spans: HashSet::new(),
         names: HashSet::new(),
         aliases: HashMap::new(),
         pending: Vec::new(),
@@ -1441,14 +1595,16 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
                     | AstKind::ImportNamespaceSpecifier(_)
             );
             if !is_import_binding {
+                let from_require_span = collector.require_decl_spans.contains(&kind.span().start);
                 let (decl_line, _) = line_index.line_col_utf16(kind.span().start as usize);
-                let from_require = collector.graph.imports.iter().any(|imp| {
-                    imp.line == decl_line + 1
-                        && imp
-                            .bindings
-                            .as_ref()
-                            .is_some_and(|bs| bs.iter().any(|b| b.local == item.name))
-                });
+                let from_require = from_require_span
+                    || collector.graph.imports.iter().any(|imp| {
+                        imp.line == decl_line + 1
+                            && imp
+                                .bindings
+                                .as_ref()
+                                .is_some_and(|bs| bs.iter().any(|b| b.local == item.name))
+                    });
                 if !from_require {
                     continue;
                 }
@@ -1637,5 +1793,41 @@ export class Child extends Parent {
         let res3 = parse_typescript("src/index.ts", obj_method);
         let run_call = res3.graph.calls.iter().find(|c| c.name == "run").unwrap();
         assert_eq!(run_call.owner, "execute");
+    }
+
+    #[test]
+    fn captures_jsx_value_refs_arrow_fields_and_multiline_require() {
+        let tsx = r#"
+import { Button, onSave, helper, fallback } from './ui'
+export class Widget {
+  handle = () => {
+    helper()
+  }
+}
+export function App(flag: boolean) {
+  const map = { cb: onSave }
+  const arr = [fallback]
+  const pick = flag ? onSave : fallback
+  return <Button onClick={onSave} {...map} />
+}
+"#;
+        let res = parse_typescript("App.tsx", tsx);
+        assert!(res.graph.symbols.iter().any(|s| s.name == "Widget.handle" && s.exported));
+        assert!(res.graph.calls.iter().any(|c| c.name == "helper" && c.owner == "Widget.handle"));
+        assert!(res.graph.calls.iter().any(|c| c.name == "Button" && c.owner == "App"));
+        assert!(res
+            .graph
+            .calls
+            .iter()
+            .any(|c| c.name == "onSave" && c.reference == Some(true)));
+        assert!(res
+            .graph
+            .calls
+            .iter()
+            .any(|c| c.name == "fallback" && c.reference == Some(true)));
+
+        let cjs = "const {\n  save,\n} = require('./api')\nfunction run() {\n  save()\n}\n";
+        let res_cjs = parse_typescript("main.js", cjs);
+        assert!(res_cjs.graph.calls.iter().any(|c| c.name == "save" && c.owner == "run"));
     }
 }

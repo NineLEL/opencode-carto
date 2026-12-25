@@ -38,6 +38,13 @@ export type Parsed = { decls: [number, DeclInfo][]; graph: GraphFile }
 const index = new Map<string, Parsed>()
 const rustKeys = new WeakMap<GraphFile, string>()
 
+export function hydrateCachedGraph(key: string, graph: GraphFile, limit: number): void {
+  if (!native.touchCachedFile(key)) {
+    native.cacheGraphFile(key, graph, limit)
+  }
+  rustKeys.set(graph, key)
+}
+
 export function linkCachedGraph(target: GraphFile, source: GraphFile): void {
   const key = rustKeys.get(source)
   if (key) rustKeys.set(target, key)
@@ -59,6 +66,9 @@ export function parseFile(key: string, file: string, lines: string[], content: s
   if (cached) {
     index.delete(key)
     index.set(key, cached)
+    if (!native.touchCachedFile(key)) {
+      native.cacheGraphFile(key, cached.graph, limit)
+    }
     return { ...cached, reused: true, incomplete: false }
   }
   const raw = native.parseFileCached(key, file, lines, content, cache, limit)

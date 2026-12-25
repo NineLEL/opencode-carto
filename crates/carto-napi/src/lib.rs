@@ -327,6 +327,63 @@ pub fn analyze_cached(
         .map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
+#[napi(object)]
+pub struct NapiAmbiguityResult {
+    pub hit: bool,
+    pub message: Option<String>,
+}
+
+#[napi]
+pub fn cache_graph_file(key: String, graph: Value, limit: u32) -> napi::Result<()> {
+    let gf: GraphFile =
+        serde_json::from_value(graph).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    store::insert_graph_cached(&key, gf, limit as usize);
+    Ok(())
+}
+
+#[napi]
+pub fn touch_cached_file(key: String) -> bool {
+    store::touch_cached(&key)
+}
+
+#[napi]
+pub struct NativePathFilter {
+    inner: glob::PathFilter,
+}
+
+#[napi]
+impl NativePathFilter {
+    #[napi(constructor)]
+    pub fn new(
+        include_patterns: Vec<String>,
+        exclude_patterns: Vec<String>,
+        exts: Vec<String>,
+        explicit_scope: Option<String>,
+    ) -> Self {
+        Self {
+            inner: glob::PathFilter::new(&include_patterns, &exclude_patterns, &exts, explicit_scope),
+        }
+    }
+
+    #[napi]
+    pub fn add_ignore_rule(&mut self, rule: Value) -> napi::Result<()> {
+        let parsed: IgnoreRule =
+            serde_json::from_value(rule).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+        self.inner.add_ignore_rule(parsed);
+        Ok(())
+    }
+
+    #[napi]
+    pub fn is_ignored(&self, rel_path: String, directory: bool) -> bool {
+        self.inner.is_ignored(&rel_path, directory)
+    }
+
+    #[napi]
+    pub fn is_eligible(&self, rel_path: String, directory: bool) -> bool {
+        self.inner.is_eligible(&rel_path, directory)
+    }
+}
+
 #[napi]
 #[allow(clippy::too_many_arguments)]
 pub fn semantic_report_edges(
@@ -337,6 +394,8 @@ pub fn semantic_report_edges(
     depth: u32,
     target_file: Option<String>,
     expression: Option<String>,
+    exported_only: Option<bool>,
+    kinds: Option<Vec<String>>,
 ) -> napi::Result<Value> {
     let pairs: Vec<(String, String)> = windows
         .into_iter()
@@ -363,7 +422,8 @@ pub fn semantic_report_edges(
             }
         })
         .collect();
-    let hits = semantic::semantic_report_edges(
+    let kind_set: HashSet<String> = kinds.unwrap_or_default().into_iter().collect();
+    let hits = semantic::semantic_report_edges_filtered(
         &pairs,
         &triples,
         &mode,
@@ -371,6 +431,8 @@ pub fn semantic_report_edges(
         depth,
         target_file.as_deref(),
         expression.as_deref(),
+        exported_only.unwrap_or(false),
+        &kind_set,
     );
     serde_json::to_value(hits).map_err(|e| napi::Error::from_reason(e.to_string()))
 }
@@ -418,7 +480,7 @@ pub fn ambiguity(files: Value, input: Value) -> napi::Result<Option<String>> {
 pub fn ambiguity_cached(
     refs: Vec<NapiCachedFileRef>,
     input: Value,
-) -> napi::Result<Option<Value>> {
+) -> napi::Result<NapiAmbiguityResult> {
     let core_refs: Vec<CachedFileRef> = refs
         .into_iter()
         .map(|r| CachedFileRef {
@@ -429,13 +491,13 @@ pub fn ambiguity_cached(
         .collect();
     let req: AmbiguityInput =
         serde_json::from_value(input).map_err(|e| napi::Error::from_reason(e.to_string()))?;
-    let Some(res) = store::ambiguity_cached(&core_refs, &req) else {
-        return Ok(None);
-    };
-    Ok(Some(match res {
-        Some(s) => Value::String(s),
-        None => Value::Null,
-    }))
+    match store::ambiguity_cached(&core_refs, &req) {
+        Some(message) => Ok(NapiAmbiguityResult { hit: true, message }),
+        None => Ok(NapiAmbiguityResult {
+            hit: false,
+            message: None,
+        }),
+    }
 }
 
 #[napi]
@@ -617,6 +679,11 @@ pub fn resolve_package_export_choices(
 #[napi]
 pub fn is_safe_name(name: String) -> bool {
     map_helpers::is_safe_name(&name)
+}
+
+#[napi]
+pub fn is_default_ignored_dir(rel_path: String, explicit_scope: Option<String>) -> bool {
+    map_helpers::is_default_ignored_dir(&rel_path, explicit_scope.as_deref())
 }
 
 #[napi]

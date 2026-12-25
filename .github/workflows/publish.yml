@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build-native:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -24,16 +24,31 @@ jobs:
             key: linux-x64
             targets: x86_64-unknown-linux-gnu
             builds: x86_64-unknown-linux-gnu:carto.linux-x64-gnu.node
+          - os: ubuntu-24.04-arm
+            key: linux-arm64
+            targets: aarch64-unknown-linux-gnu
+            builds: aarch64-unknown-linux-gnu:carto.linux-arm64-gnu.node
           - os: windows-latest
             key: win32-x64
             targets: x86_64-pc-windows-msvc
             builds: x86_64-pc-windows-msvc:carto.win32-x64-msvc.node
+          - os: macos-latest
+            key: darwin-arm64
+            targets: aarch64-apple-darwin
+            builds: aarch64-apple-darwin:carto.darwin-arm64.node
+          - os: macos-latest
+            key: darwin-x64
+            targets: x86_64-apple-darwin
+            builds: x86_64-apple-darwin:carto.darwin-x64.node
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.key }}
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -53,12 +68,13 @@ jobs:
           path: native/carto.*.node
 
   publish:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     needs: build-native
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -87,6 +103,7 @@ jobs:
       - name: Preview package tarball
         run: npm pack --dry-run
       - name: Publish to npm with provenance
+        if: github.ref_type == 'tag'
         run: npm publish --provenance
       - name: Create GitHub Release
         if: github.ref_type == 'tag'

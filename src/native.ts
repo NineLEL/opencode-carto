@@ -122,6 +122,18 @@ export interface CartoNative {
     toFile: string | null,
     ranges: Record<string, [number, number][]> | null,
   ): GraphHit[] | null
+  cacheGraphFile(key: string, graph: GraphFile, limit: number): void
+  touchCachedFile(key: string): boolean
+  NativePathFilter: new (
+    includePatterns: string[],
+    excludePatterns: string[],
+    exts: string[],
+    explicitScope?: string | null,
+  ) => {
+    addIgnoreRule(rule: NativeIgnoreRule): void
+    isIgnored(relPath: string, directory: boolean): boolean
+    isEligible(relPath: string, directory: boolean): boolean
+  }
   semanticReportEdges(
     windows: [string, string][],
     edges: [string, string, string][],
@@ -130,13 +142,15 @@ export interface CartoNative {
     depth: number,
     targetFile?: string | null,
     expression?: string | null,
+    exportedOnly?: boolean | null,
+    kinds?: string[] | null,
   ): GraphHit[]
   guidance(mode?: string | null): string
   needsSymbol(input: Query): boolean
   interpret(input: Query): Query | null
   prepareQuery(input: Query, meta?: CursorMeta | null): Query | null
   ambiguity(files: GraphFile[], input: Query): string | null
-  ambiguityCached(refs: NativeCachedFileRef[], input: Query): string | null | undefined
+  ambiguityCached(refs: NativeCachedFileRef[], input: Query): { hit: boolean; message?: string }
   nextStep(stop: string, intent?: string | null): string | null
   hashContent(content: string): string
   computeStampId(
@@ -183,39 +197,63 @@ export interface CartoNative {
   parsePnpmWorkspace(yaml: string): string[]
   resolvePackageExportChoices(manifest: Record<string, unknown>, spec: string, pkgName: string): string[]
   isSafeName(name: string): boolean
+  isDefaultIgnoredDir(relPath: string, explicitScope?: string | null): boolean
   validateScope(raw?: string | null): string[] | null
   formatHit(hit: Record<string, unknown>, format?: string | null): string
   buildPeekLines(rawLines: string[], anchorLine: number, count: number, baseLine: number): string[]
   diversifyIndices(files: string[], single: boolean, limit: number): number[]
 }
 
-function platformBinary(platform = process.platform, arch = process.arch): string {
-  if (platform === "win32" && arch === "x64") return "carto.win32-x64-msvc.node"
-  if (platform === "win32" && arch === "arm64") return "carto.win32-arm64-msvc.node"
-  if (platform === "linux" && arch === "x64") return "carto.linux-x64-gnu.node"
-  if (platform === "linux" && arch === "arm64") return "carto.linux-arm64-gnu.node"
-  if (platform === "darwin" && arch === "arm64") return "carto.darwin-arm64.node"
-  if (platform === "darwin" && arch === "x64") return "carto.darwin-x64.node"
-  return "carto.node"
+function isMuslLinux(): boolean {
+  if (process.platform !== "linux") return false
+  if (existsSync("/etc/alpine-release")) return true
+  try {
+    const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
+    if (report?.header && !report.header.glibcVersionRuntime) return true
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+function platformBinaries(platform = process.platform, arch = process.arch): string[] {
+  if (platform === "win32" && arch === "x64") return ["carto.win32-x64-msvc.node"]
+  if (platform === "win32" && arch === "arm64") return ["carto.win32-arm64-msvc.node"]
+  if (platform === "linux" && arch === "x64") {
+    return isMuslLinux()
+      ? ["carto.linux-x64-musl.node", "carto.linux-x64-gnu.node"]
+      : ["carto.linux-x64-gnu.node"]
+  }
+  if (platform === "linux" && arch === "arm64") {
+    return isMuslLinux()
+      ? ["carto.linux-arm64-musl.node", "carto.linux-arm64-gnu.node"]
+      : ["carto.linux-arm64-gnu.node"]
+  }
+  if (platform === "darwin" && arch === "arm64") return ["carto.darwin-arm64.node"]
+  if (platform === "darwin" && arch === "x64") return ["carto.darwin-x64.node"]
+  return ["carto.node"]
 }
 
 function loadNative(): CartoNative {
   const require = createRequire(import.meta.url)
   const dir = dirname(fileURLToPath(import.meta.url))
-  const binary = platformBinary()
-  const candidates = [
-    join(dir, "..", "native", binary),
-    join(dir, "..", "native", "carto.node"),
-    join(dir, "native", binary),
-    join(dir, "native", "carto.node"),
-  ]
+  const binaries = platformBinaries()
+  const candidates: string[] = []
+  for (const binary of binaries) {
+    candidates.push(join(dir, "..", "native", binary), join(dir, "native", binary))
+  }
+  candidates.push(join(dir, "..", "native", "carto.node"), join(dir, "native", "carto.node"))
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
       return require(candidate) as CartoNative
     }
   }
+  const hasRustSource = existsSync(join(dir, "..", "Cargo.toml"))
+  const recovery = hasRustSource
+    ? 'Run "bun run build:native" to compile carto-napi from source.'
+    : "No prebuilt binary is bundled for this platform in this install. Upgrade to the latest opencode-carto release, build from source (https://github.com/NineLEL/opencode-carto), or pin opencode-carto@4.0.0 for pure-JS fallback."
   throw new Error(
-    `Missing native Rust addon for ${process.platform}/${process.arch} (checked: ${candidates.join(", ")}). Run "bun run build:native" to compile carto-napi.`,
+    `Missing native Rust addon for ${process.platform}/${process.arch} (checked: ${candidates.join(", ")}). ${recovery}`,
   )
 }
 

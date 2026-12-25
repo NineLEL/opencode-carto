@@ -6,11 +6,27 @@ import { fileURLToPath } from "node:url"
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const outDir = join(root, "native")
 
+function isMuslLinux() {
+  if (process.platform !== "linux") return false
+  if (existsSync("/etc/alpine-release")) return true
+  try {
+    const report = process.report?.getReport?.()
+    if (report?.header && !report.header.glibcVersionRuntime) return true
+  } catch {
+    // ignore
+  }
+  return false
+}
+
 function defaultName(platform = process.platform, arch = process.arch) {
   if (platform === "win32" && arch === "x64") return "carto.win32-x64-msvc.node"
   if (platform === "win32" && arch === "arm64") return "carto.win32-arm64-msvc.node"
-  if (platform === "linux" && arch === "x64") return "carto.linux-x64-gnu.node"
-  if (platform === "linux" && arch === "arm64") return "carto.linux-arm64-gnu.node"
+  if (platform === "linux" && arch === "x64") {
+    return isMuslLinux() ? "carto.linux-x64-musl.node" : "carto.linux-x64-gnu.node"
+  }
+  if (platform === "linux" && arch === "arm64") {
+    return isMuslLinux() ? "carto.linux-arm64-musl.node" : "carto.linux-arm64-gnu.node"
+  }
   if (platform === "darwin" && arch === "arm64") return "carto.darwin-arm64.node"
   if (platform === "darwin" && arch === "x64") return "carto.darwin-x64.node"
   return "carto.node"

@@ -199,6 +199,7 @@ pub fn module_report(
             }
             for sym in &f.symbols {
                 if !sym.exported
+                    || sym.name.contains('.')
                     || (!selected && !matches(&sym.name))
                     || names.is_some_and(|n| n.contains(&sym.name))
                     || (sym.default && names.is_some_and(|n| n.contains("default")))

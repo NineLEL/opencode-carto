@@ -20,6 +20,7 @@ struct SymKey(usize, SymbolId);
 enum ExportEntry {
     Local(SymKey),
     Reexport { target_file: usize, original: String },
+    Namespace(usize),
 }
 
 #[derive(Default)]
@@ -33,6 +34,8 @@ struct FileUnit<'a> {
     line_index: LineIndex<'a>,
     semantic: Semantic<'a>,
     exports: ExportTable,
+    /// Set of local SymbolIds that are exported from this file.
+    exported_syms: HashSet<SymbolId>,
     /// local SymbolId -> (target_file_idx, original_export_name)
     imports: HashMap<SymbolId, (usize, String)>,
     /// local namespace SymbolId -> target_file_idx
@@ -49,16 +52,57 @@ fn export_name_str<'a>(name: &'a ModuleExportName<'a>) -> &'a str {
     }
 }
 
+fn collect_pattern_exports(
+    pattern: &BindingPattern<'_>,
+    fi: usize,
+    table: &mut ExportTable,
+    exported_syms: &mut HashSet<SymbolId>,
+) {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => {
+            if let Some(sym) = id.symbol_id.get() {
+                exported_syms.insert(sym);
+                table
+                    .named
+                    .insert(id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
+            }
+        }
+        BindingPattern::ObjectPattern(obj) => {
+            for prop in &obj.properties {
+                collect_pattern_exports(&prop.value, fi, table, exported_syms);
+            }
+            if let Some(rest) = &obj.rest {
+                collect_pattern_exports(&rest.argument, fi, table, exported_syms);
+            }
+        }
+        BindingPattern::ArrayPattern(arr) => {
+            for elem in &arr.elements {
+                if let Some(bp) = elem.as_binding_pattern() {
+                    collect_pattern_exports(bp, fi, table, exported_syms);
+                }
+            }
+            if let Some(rest) = &arr.rest {
+                collect_pattern_exports(&rest.argument, fi, table, exported_syms);
+            }
+        }
+        BindingPattern::AssignmentPattern(ap) => {
+            collect_pattern_exports(&ap.left, fi, table, exported_syms);
+        }
+    }
+}
+
 fn collect_decl_exports(
     decl: &Declaration<'_>,
     fi: usize,
     table: &mut ExportTable,
+    exported_syms: &mut HashSet<SymbolId>,
 ) {
     match decl {
         Declaration::FunctionDeclaration(f) => {
             if let Some(id) = &f.id
                 && let Some(sym) = id.symbol_id.get()
             {
+                exported_syms.insert(sym);
                 table
                     .named
                     .insert(id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -68,6 +112,7 @@ fn collect_decl_exports(
             if let Some(id) = &c.id
                 && let Some(sym) = id.symbol_id.get()
             {
+                exported_syms.insert(sym);
                 table
                     .named
                     .insert(id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -75,6 +120,7 @@ fn collect_decl_exports(
         }
         Declaration::TSInterfaceDeclaration(i) => {
             if let Some(sym) = i.id.symbol_id.get() {
+                exported_syms.insert(sym);
                 table
                     .named
                     .insert(i.id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -82,6 +128,7 @@ fn collect_decl_exports(
         }
         Declaration::TSTypeAliasDeclaration(t) => {
             if let Some(sym) = t.id.symbol_id.get() {
+                exported_syms.insert(sym);
                 table
                     .named
                     .insert(t.id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -89,20 +136,23 @@ fn collect_decl_exports(
         }
         Declaration::TSEnumDeclaration(e) => {
             if let Some(sym) = e.id.symbol_id.get() {
+                exported_syms.insert(sym);
                 table
                     .named
                     .insert(e.id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
             }
         }
+        Declaration::TSNamespaceDeclaration(ns) => {
+            if let Some(sym) = ns.id.symbol_id.get() {
+                exported_syms.insert(sym);
+                table
+                    .named
+                    .insert(ns.id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
+            }
+        }
         Declaration::VariableDeclaration(v) => {
             for d in &v.declarations {
-                if let BindingPattern::BindingIdentifier(id) = &d.id
-                    && let Some(sym) = id.symbol_id.get()
-                {
-                    table
-                        .named
-                        .insert(id.name.as_str().to_string(), ExportEntry::Local(SymKey(fi, sym)));
-                }
+                collect_pattern_exports(&d.id, fi, table, exported_syms);
             }
         }
         _ => {}
@@ -170,10 +220,35 @@ pub fn semantic_report_edges(
     windows: &[(String, String)],
     edges: &[(String, String, String)],
     mode_str: &str,
+    matches: impl FnMut(&str) -> bool,
+    depth: u32,
+    target_file: Option<&str>,
+    expression: Option<&str>,
+) -> Vec<GraphHit> {
+    semantic_report_edges_filtered(
+        windows,
+        edges,
+        mode_str,
+        matches,
+        depth,
+        target_file,
+        expression,
+        false,
+        &HashSet::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn semantic_report_edges_filtered(
+    windows: &[(String, String)],
+    edges: &[(String, String, String)],
+    mode_str: &str,
     mut matches: impl FnMut(&str) -> bool,
     depth: u32,
     target_file: Option<&str>,
     expression: Option<&str>,
+    exported_only: bool,
+    kinds: &HashSet<String>,
 ) -> Vec<GraphHit> {
     let mode = match mode_str {
         "definitions" => Mode::Definitions,
@@ -224,6 +299,7 @@ pub fn semantic_report_edges(
         }
 
         let mut exports = ExportTable::default();
+        let mut exported_syms: HashSet<SymbolId> = HashSet::new();
         let mut imports: HashMap<SymbolId, (usize, String)> = HashMap::new();
         let mut namespaces: HashMap<SymbolId, usize> = HashMap::new();
 
@@ -259,13 +335,14 @@ pub fn semantic_report_edges(
                     }
                 }
                 Statement::ExportDeclaration(ed) => {
-                    collect_decl_exports(&ed.declaration, fi, &mut exports);
+                    collect_decl_exports(&ed.declaration, fi, &mut exports, &mut exported_syms);
                 }
                 Statement::ExportDefaultDeclaration(ed) => match &ed.declaration {
                     ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
                         if let Some(id) = &f.id
                             && let Some(sym) = id.symbol_id.get()
                         {
+                            exported_syms.insert(sym);
                             exports
                                 .named
                                 .insert("default".to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -275,6 +352,7 @@ pub fn semantic_report_edges(
                         if let Some(id) = &c.id
                             && let Some(sym) = id.symbol_id.get()
                         {
+                            exported_syms.insert(sym);
                             exports
                                 .named
                                 .insert("default".to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -282,6 +360,7 @@ pub fn semantic_report_edges(
                     }
                     ExportDefaultDeclarationKind::TSInterfaceDeclaration(i) => {
                         if let Some(sym) = i.id.symbol_id.get() {
+                            exported_syms.insert(sym);
                             exports
                                 .named
                                 .insert("default".to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -291,6 +370,7 @@ pub fn semantic_report_edges(
                         if let Some(Expression::Identifier(id)) = other.as_expression()
                             && let Some(sym) = scoping.get_reference(id.reference_id()).symbol_id()
                         {
+                            exported_syms.insert(sym);
                             exports
                                 .named
                                 .insert("default".to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -302,6 +382,7 @@ pub fn semantic_report_edges(
                         if let ModuleExportName::IdentifierReference(id) = &sp.local
                             && let Some(sym) = scoping.get_reference(id.reference_id()).symbol_id()
                         {
+                            exported_syms.insert(sym);
                             exports.named.insert(
                                 export_name_str(&sp.exported).to_string(),
                                 ExportEntry::Local(SymKey(fi, sym)),
@@ -325,16 +406,22 @@ pub fn semantic_report_edges(
                 }
                 Statement::ExportAllDeclaration(ea) => {
                     let spec = ea.source.value.as_str().unwrap_or("");
-                    if let Some(&tidx) = import_targets.get(&(file.as_str(), spec))
-                        && ea.exported.is_none()
-                    {
-                        exports.stars.push(tidx);
+                    if let Some(&tidx) = import_targets.get(&(file.as_str(), spec)) {
+                        if let Some(exported_ns) = &ea.exported {
+                            exports.named.insert(
+                                export_name_str(exported_ns).to_string(),
+                                ExportEntry::Namespace(tidx),
+                            );
+                        } else {
+                            exports.stars.push(tidx);
+                        }
                     }
                 }
                 Statement::TSExportAssignment(te) => {
                     if let Expression::Identifier(id) = &te.expression
                         && let Some(sym) = scoping.get_reference(id.reference_id()).symbol_id()
                     {
+                        exported_syms.insert(sym);
                         exports
                             .named
                             .insert("default".to_string(), ExportEntry::Local(SymKey(fi, sym)));
@@ -349,13 +436,14 @@ pub fn semantic_report_edges(
             line_index,
             semantic,
             exports,
+            exported_syms,
             imports,
             namespaces,
             sym_names,
         });
     }
 
-    // Resolve an export name in file `fi` to its defining SymKey.
+    // Resolve an export name in file `fi` to its defining SymKey, preserving ambiguity on `export *` collisions.
     fn resolve_export(
         units: &[FileUnit<'_>],
         fi: usize,
@@ -373,13 +461,46 @@ pub fn semantic_report_edges(
                     target_file,
                     original,
                 } => resolve_export(units, *target_file, original, seen),
+                ExportEntry::Namespace(_) => None,
             };
         }
         if name != "default" {
+            let mut found: Option<SymKey> = None;
             for &star_fi in &unit.exports.stars {
-                if let Some(found) = resolve_export(units, star_fi, name, seen) {
-                    return Some(found);
+                let mut branch_seen = seen.clone();
+                if let Some(candidate) = resolve_export(units, star_fi, name, &mut branch_seen) {
+                    if let Some(prev) = found
+                        && prev != candidate
+                    {
+                        return None;
+                    }
+                    found = Some(candidate);
                 }
+            }
+            return found;
+        }
+        None
+    }
+
+    // Resolve a namespace symbol (either `import * as ns` or imported `export * as ns`) to its target file index.
+    fn resolve_namespace(units: &[FileUnit<'_>], fi: usize, sym_id: SymbolId) -> Option<usize> {
+        if let Some(&ns_fi) = units[fi].namespaces.get(&sym_id) {
+            return Some(ns_fi);
+        }
+        let (mut cur_fi, mut cur_name) = units[fi].imports.get(&sym_id)?.clone();
+        let mut seen: HashSet<(usize, String)> = HashSet::new();
+        while seen.insert((cur_fi, cur_name.clone())) {
+            let unit = &units[cur_fi];
+            match unit.exports.named.get(&cur_name) {
+                Some(ExportEntry::Namespace(target_fi)) => return Some(*target_fi),
+                Some(ExportEntry::Reexport {
+                    target_file,
+                    original,
+                }) => {
+                    cur_fi = *target_file;
+                    cur_name = original.clone();
+                }
+                _ => return None,
             }
         }
         None
@@ -493,6 +614,35 @@ pub fn semantic_report_edges(
                             }
                         }
                     }
+                    AstKind::Class(c) => {
+                        if let Some(id) = &c.id
+                            && let Some(sym) = id.symbol_id.get()
+                        {
+                            let owner = canon(fi, sym);
+                            for elem in &c.body.body {
+                                if let ClassElement::MethodDefinition(m) = elem
+                                    && matches!(
+                                        m.kind,
+                                        oxc_ast::ast::MethodDefinitionKind::Constructor
+                                    )
+                                {
+                                    let params: Vec<SymKey> = m
+                                        .value
+                                        .params
+                                        .items
+                                        .iter()
+                                        .filter_map(|p| {
+                                            p.pattern
+                                                .get_binding_identifier()
+                                                .and_then(|pid| pid.symbol_id.get())
+                                                .map(|s| canon(fi, s))
+                                        })
+                                        .collect();
+                                    fn_params.insert(owner, params);
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -506,7 +656,8 @@ pub fn semantic_report_edges(
                       symbol: &str,
                       target: Option<String>,
                       hop: Option<u32>,
-                      conf: &str| {
+                      conf: &str,
+                      score_bonus: i32| {
         let unit = &units[fi];
         let (line, col) = unit.line_index.line_col_utf16(byte_pos as usize);
         let hop_str = hop.map(|h| format!("hop={h} ")).unwrap_or_default();
@@ -523,7 +674,7 @@ pub fn semantic_report_edges(
             target,
             hop,
             conf: conf.to_string(),
-            score: 100 - hop.unwrap_or(0) as i32,
+            score: 100 - hop.unwrap_or(0) as i32 + score_bonus,
             text: format!(
                 "{conf} {}:{} {hop_str}{symbol} {kind}{target_str}",
                 unit.file,
@@ -570,7 +721,7 @@ pub fn semantic_report_edges(
                 if let Expression::Identifier(obj) = unwrap_value_expr(&mem.object)
                     && let Some(obj_sym) =
                         units[fi].semantic.scoping().get_reference(obj.reference_id()).symbol_id()
-                    && let Some(&ns_fi) = units[fi].namespaces.get(&obj_sym)
+                    && let Some(ns_fi) = resolve_namespace(&units, fi, obj_sym)
                 {
                     let mut seen = HashSet::new();
                     return resolve_export(&units, ns_fi, mem.property.name.as_str(), &mut seen);
@@ -595,7 +746,7 @@ pub fn semantic_report_edges(
                 if let TSTypeName::IdentifierReference(left) = &q.left
                     && let Some(sym) =
                         units[fi].semantic.scoping().get_reference(left.reference_id()).symbol_id()
-                    && let Some(&ns_fi) = units[fi].namespaces.get(&sym)
+                    && let Some(ns_fi) = resolve_namespace(&units, fi, sym)
                 {
                     let mut seen = HashSet::new();
                     return resolve_export(&units, ns_fi, q.right.name.as_str(), &mut seen);
@@ -649,6 +800,81 @@ pub fn semantic_report_edges(
         }
     };
 
+    // Classify declaration kind and whether a BindingIdentifier is a parameter/catch or top-level decl.
+    let classify_binding = |fi: usize, node_id: NodeId| -> (&'static str, bool, bool) {
+        let nodes = units[fi].semantic.nodes();
+        let mut cur = nodes.parent_node(node_id);
+        let mut is_param = false;
+        let decl_kind = loop {
+            match cur.kind() {
+                AstKind::Function(_) => break "function",
+                AstKind::Class(_) => break "class",
+                AstKind::TSInterfaceDeclaration(_) => break "interface",
+                AstKind::TSTypeAliasDeclaration(_) => break "type",
+                AstKind::TSEnumDeclaration(_) => break "enum",
+                AstKind::TSNamespaceDeclaration(_) | AstKind::TSExternalModuleDeclaration(_) => {
+                    break "namespace";
+                }
+                AstKind::FormalParameter(_)
+                | AstKind::BindingRestElement(_)
+                | AstKind::CatchParameter(_) => {
+                    is_param = true;
+                    break "param";
+                }
+                AstKind::VariableDeclarator(vd) => {
+                    if vd.init.as_ref().is_some_and(|e| {
+                        matches!(
+                            e,
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
+                        )
+                    }) {
+                        break "function";
+                    }
+                    let gp = nodes.parent_node(cur.id());
+                    if let AstKind::VariableDeclaration(vdecl) = gp.kind() {
+                        break match vdecl.kind {
+                            oxc_ast::ast::VariableDeclarationKind::Let => "let",
+                            oxc_ast::ast::VariableDeclarationKind::Var => "var",
+                            _ => "const",
+                        };
+                    }
+                    break "const";
+                }
+                AstKind::ObjectPattern(_)
+                | AstKind::BindingProperty(_)
+                | AstKind::ArrayPattern(_)
+                | AstKind::AssignmentPattern(_) => {
+                    let p = nodes.parent_node(cur.id());
+                    if p.id() == cur.id() {
+                        break "const";
+                    }
+                    cur = p;
+                }
+                _ => break "const",
+            }
+        };
+        // Check top-level: walk up past VariableDeclarator/VariableDeclaration/ExportDeclaration
+        let mut top = cur;
+        for _ in 0..4 {
+            let p = nodes.parent_node(top.id());
+            if matches!(p.kind(), AstKind::Program(_)) {
+                return (decl_kind, is_param, true);
+            }
+            if matches!(
+                p.kind(),
+                AstKind::VariableDeclaration(_)
+                    | AstKind::ExportDeclaration(_)
+                    | AstKind::ExportDefaultDeclaration(_)
+            ) {
+                top = p;
+                continue;
+            }
+            break;
+        }
+        (decl_kind, is_param, false)
+    };
+
     for (fi, unit) in units.iter().enumerate() {
         let nodes = unit.semantic.nodes();
         for node in nodes.iter() {
@@ -678,6 +904,7 @@ pub fn semantic_report_edges(
                                 Some(sym_label(canonical_sym)),
                                 None,
                                 "R",
+                                0,
                             );
                         }
                         continue;
@@ -686,7 +913,29 @@ pub fn semantic_report_edges(
                         && selected(canonical_sym)
                         && target_file.is_none_or(|tf| tf == unit.file)
                     {
-                        record(fi, id.span.start, "definition", id.name.as_str(), None, None, "R");
+                        let (decl_kind, is_param, is_top_level) = classify_binding(fi, node.id());
+                        let is_exported = unit.exported_syms.contains(&sym_id);
+                        if is_param && !kinds.contains("param") {
+                            continue;
+                        }
+                        if exported_only && !is_exported {
+                            continue;
+                        }
+                        if !kinds.is_empty() && !kinds.contains(decl_kind) {
+                            continue;
+                        }
+                        let bonus = if is_exported { 10 } else { 0 }
+                            + if is_top_level { 5 } else { 0 };
+                        record(
+                            fi,
+                            id.span.start,
+                            "definition",
+                            id.name.as_str(),
+                            None,
+                            None,
+                            "R",
+                            bonus,
+                        );
                     }
                     if mode == Mode::Flow {
                         let owner = enclosing_owner(fi, node.id());
@@ -707,6 +956,10 @@ pub fn semantic_report_edges(
                     let Some(canonical_sym) = resolve_ref(fi, id.reference_id()) else {
                         continue;
                     };
+                    // Never emit a resolved usage pointing at an unresolved or ambiguous import binding.
+                    if units[canonical_sym.0].imports.contains_key(&canonical_sym.1) {
+                        continue;
+                    }
                     if !selected(canonical_sym) {
                         continue;
                     }
@@ -742,7 +995,61 @@ pub fn semantic_report_edges(
                         Some(sym_label(canonical_sym)),
                         None,
                         "R",
+                        0,
                     );
+                }
+                AstKind::ExportFromDeclaration(ef) => {
+                    if mode != Mode::Usages {
+                        continue;
+                    }
+                    let spec = ef.source.value.as_str().unwrap_or("");
+                    if let Some(&tidx) = import_targets.get(&(unit.file.as_str(), spec)) {
+                        for sp in &ef.specifiers {
+                            let orig = export_name_str(&sp.local);
+                            let mut seen = HashSet::new();
+                            if let Some(target_sym) = resolve_export(&units, tidx, orig, &mut seen)
+                                && selected(target_sym)
+                            {
+                                record(
+                                    fi,
+                                    sp.span.start,
+                                    "exports",
+                                    export_name_str(&sp.exported),
+                                    Some(sym_label(target_sym)),
+                                    None,
+                                    "R",
+                                    0,
+                                );
+                            }
+                        }
+                    }
+                }
+                AstKind::TSQualifiedName(q) => {
+                    if mode != Mode::Usages {
+                        continue;
+                    }
+                    if let TSTypeName::IdentifierReference(left) = &q.left
+                        && let Some(sym) =
+                            unit.semantic.scoping().get_reference(left.reference_id()).symbol_id()
+                        && let Some(ns_fi) = resolve_namespace(&units, fi, sym)
+                    {
+                        let mut seen = HashSet::new();
+                        if let Some(target_sym) =
+                            resolve_export(&units, ns_fi, q.right.name.as_str(), &mut seen)
+                            && selected(target_sym)
+                        {
+                            record(
+                                fi,
+                                q.right.span.start,
+                                "type",
+                                q.right.name.as_str(),
+                                Some(sym_label(target_sym)),
+                                None,
+                                "R",
+                                0,
+                            );
+                        }
+                    }
                 }
                 AstKind::StaticMemberExpression(mem) => {
                     if mode != Mode::Usages {
@@ -751,7 +1058,7 @@ pub fn semantic_report_edges(
                     if let Expression::Identifier(obj) = unwrap_value_expr(&mem.object)
                         && let Some(obj_sym) =
                             unit.semantic.scoping().get_reference(obj.reference_id()).symbol_id()
-                        && let Some(&ns_fi) = unit.namespaces.get(&obj_sym)
+                        && let Some(ns_fi) = resolve_namespace(&units, fi, obj_sym)
                     {
                         let mut seen = HashSet::new();
                         if let Some(target_sym) =
@@ -785,6 +1092,7 @@ pub fn semantic_report_edges(
                                 Some(sym_label(target_sym)),
                                 None,
                                 "R",
+                                0,
                             );
                         }
                     }
@@ -988,6 +1296,7 @@ pub fn semantic_report_edges(
                         Some(to_label),
                         Some(hop),
                         conf,
+                        0,
                     );
                     if seen.insert(edge.to) {
                         next.push(edge.to);
@@ -1075,5 +1384,78 @@ mod tests {
             .filter_map(|h| h.target.as_deref().and_then(|t| t.rsplit(':').next()))
             .collect();
         assert_eq!(flow_targets, vec!["message", "msg", "value", "copy"]);
+    }
+
+    #[test]
+    fn semantic_handles_star_ambiguity_namespaces_and_definition_filters() {
+        let (windows, files) = make_files(
+            &[
+                ("a.ts", "export function dup() { return 1 }\n"),
+                ("b.ts", "export function dup() { return 2 }\n"),
+                ("barrel.ts", "export * from './a'\nexport * from './b'\nexport * as ns from './a'\n"),
+                (
+                    "consumer.ts",
+                    "import { dup, ns } from './barrel'\nfunction local(dup: number) { return dup }\nexport function callIt() { dup(); return ns.dup() }\n",
+                ),
+            ],
+            &[
+                ("barrel.ts", "./a", "a.ts"),
+                ("barrel.ts", "./b", "b.ts"),
+                ("consumer.ts", "./barrel", "barrel.ts"),
+            ],
+        );
+
+        let edges: Vec<(String, String, String)> = files
+            .iter()
+            .flat_map(|f| {
+                f.imports
+                    .iter()
+                    .filter_map(|imp| imp.target.as_ref().map(|t| (f.file.clone(), imp.specifier.clone(), t.clone())))
+            })
+            .collect();
+
+        // Ambiguous `export *` must NOT resolve to a.ts:dup, while `ns.dup()` resolves to a.ts:dup!
+        let uses = semantic_report_edges_filtered(
+            &windows,
+            &edges,
+            "usages",
+            |s| s == "dup",
+            2,
+            Some("a.ts"),
+            None,
+            false,
+            &HashSet::new(),
+        );
+        assert!(uses.iter().any(|h| h.file == "consumer.ts" && h.kind == "calls"));
+        assert_eq!(uses.iter().filter(|h| h.file == "consumer.ts" && h.kind == "calls").count(), 1);
+
+        // Definitions excludes parameters by default and respects exported_only + kinds
+        let defs_default = semantic_report_edges_filtered(
+            &windows,
+            &edges,
+            "definitions",
+            |s| s == "dup",
+            1,
+            None,
+            None,
+            false,
+            &HashSet::new(),
+        );
+        assert!(!defs_default.iter().any(|h| h.file == "consumer.ts"));
+        assert_eq!(defs_default.len(), 2);
+
+        let defs_exported_fn = semantic_report_edges_filtered(
+            &windows,
+            &edges,
+            "definitions",
+            |s| s == "local" || s == "callIt",
+            1,
+            None,
+            None,
+            true,
+            &HashSet::from(["function".to_string()]),
+        );
+        assert_eq!(defs_exported_fn.len(), 1);
+        assert_eq!(defs_exported_fn[0].symbol, "callIt");
     }
 }

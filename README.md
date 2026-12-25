@@ -40,7 +40,7 @@ bun add opencode-carto
 npm install opencode-carto
 ```
 
-Prebuilt native `.node` binaries are bundled for **Windows x64** and **Linux x64** (no local Rust toolchain required).
+Prebuilt native `.node` binaries are bundled for **Windows x64**, **Linux x64/arm64**, and **macOS arm64/x64** (no local Rust toolchain required).
 
 ### 2. Enable in `opencode.json`
 
@@ -230,7 +230,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `depth` | `integer` (1–8) | `3` (`1` for `callers`/`callees`) | Maximum graph traversal hops. |
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations, `2` declarations + imports + call hints. |
 | `preset` | `"tiny" \| "quick" \| "normal" \| "deep" \| "full" \| "auto"` | `"normal"` | Controls default `steps`, `bytes`, and row cap (`"auto"` enables adaptive sizing). |
-| `steps` | `integer` (1–64) | `64` for unconfigured graph queries, else preset | Candidate files/directories visited per page. Explicit `steps` overrides `preset`. |
+| `steps` | `integer` (1–64 discovery; 1–512 graph) | `512` for unconfigured graph queries, else preset | Candidate files/directories visited per page. Explicit `steps` overrides `preset`. |
 | `bytes` | `integer` (128–2048) | preset (`768` default) | Strict UTF-8 response byte ceiling including all footers. |
 | `match` | `"auto" \| "exact" \| "prefix" \| "fuzzy"` | `"auto"` (`"exact"` for inferred symbol questions) | Identifier matching strategy. |
 | `strict` | `boolean` | `false` | Require all effective query terms to match within a field (disables question inference). |
@@ -303,12 +303,12 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | --- | ---: | ---: | ---: | --- |
 | `tiny` | 10 | 384 | 6 | Quick sanity checks under very tight context |
 | `quick` | 18 | 576 | 10 | Focused single-directory lookups |
-| `normal` *(default)* | 24 *(64 for unconfigured graph queries)* | 768 | 12 | Everyday navigation & targeted caller lookups |
+| `normal` *(default)* | 24 *(512 for unconfigured graph queries)* | 768 | 12 | Everyday navigation & targeted caller lookups |
 | `deep` | 48 | 1536 | 24 | Multi-hop traces, module health, broader scopes |
 | `full` | 64 | 2048 | 32 | Maximum single-page coverage and JSON dumps |
 | `auto` | adaptive | adaptive | adaptive | Starts conservative and expands on ambiguity |
 
-Unconfigured graph queries (`callers`, `trace`, `path`, `definitions`, `usages`, etc.) default to `64` traversal steps while keeping the `768`-byte response budget so relationships can resolve on page 1. Pass `preset: "normal"` explicitly (or in `.carto.json`) to restore the 24-step traversal cap.
+Unconfigured graph queries (`callers`, `trace`, `path`, `definitions`, `usages`, etc.) default to up to `512` traversal steps (with a 2.5s wall-clock safety bound) while keeping the `768`-byte response budget so relationships resolve on page 1 even in medium repositories. Pass `preset: "normal"` explicitly (or in `.carto.json`) to restore the 24-step traversal cap.
 
 ---
 
@@ -441,6 +441,7 @@ Restore your previous `opencode.json`, pin `opencode-carto@4.0.0` (or `opencode-
 
 | `opencode-carto` | `@opencode/plugin` | Runtime & Platforms |
 | --- | --- | --- |
+| `5.2.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64/arm64, macOS arm64/x64; Git security hardening, expanded AST/semantic accuracy, 512-step graph traversal) |
 | `5.1.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64; adds Roblox Luau `.luau` and Godot GDScript `.gd`) |
 | `5.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64; build from source via `bun run build:native` on other targets) |
 | `4.0.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (pure JS + `typescript@6.0.3`) |
@@ -454,7 +455,7 @@ Restore your previous `opencode.json`, pin `opencode-carto@4.0.0` (or `opencode-
 
 ## Troubleshooting
 
-- **Missing native addon error (`Missing native Rust addon for <platform>/<arch>`):** Prebuilt binaries in `5.0.0` cover `win32/x64` and `linux/x64`. On macOS or ARM64, ensure Rust stable is installed and run `bun run build:native` inside the package directory (or pin `opencode-carto@4.0.0` for pure-JS fallback).
+- **Missing native addon error (`Missing native Rust addon for <platform>/<arch>`):** Prebuilt binaries in `5.2.0` cover `win32/x64`, `linux/x64`, `linux/arm64`, `darwin/arm64`, and `darwin/x64`. On other targets (such as Linux musl or Windows ARM64), build from source with Rust stable via `bun run build:native` or pin `opencode-carto@4.0.0` for the pure-JS fallback.
 - **Tool not visible in OpenCode:** Confirm `opencode-carto` appears once in `opencode.json`'s `plugins` array and run `/reload`.
 - **`Carto tool name already in use`:** Another plugin or duplicate local checkout already registered `carto`. Keep only one entry.
 - **Empty results:** Try `intent: "definitions"` for JS/TS without `scope`, or `intent: "usages"` / `references` when searching for callbacks or constructors (`new Foo()`).

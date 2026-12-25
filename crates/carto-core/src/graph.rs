@@ -159,6 +159,64 @@ pub fn analyze(
         res
     };
 
+    let resolve_class_export = |file: &str, export_name: &str| -> Option<(&GraphFile, &crate::scan::ClassInfo)> {
+        let mut pending: Vec<(String, String)> = vec![(file.to_string(), export_name.to_string())];
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut found: Option<(&GraphFile, &crate::scan::ClassInfo)> = None;
+        while let Some((cur_file, cur_name)) = pending.pop() {
+            let key = id(&cur_file, &cur_name);
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(f) = by_file.get(cur_file.as_str()).copied() else {
+                continue;
+            };
+            if let Some(cls) = f
+                .classes
+                .as_ref()
+                .and_then(|list| list.iter().find(|item| item.exports.iter().any(|e| e == &cur_name)))
+            {
+                if let Some((prev_f, prev_c)) = found
+                    && (prev_f.file != f.file || prev_c.name != cls.name)
+                {
+                    return None;
+                }
+                found = Some((f, cls));
+                continue;
+            }
+            let start = pending.len();
+            for imp in &f.imports {
+                if imp.reexport != Some(true) || imp.type_only == Some(true) {
+                    continue;
+                }
+                if let Some(binding) = imp.bindings.as_ref().and_then(|bs| {
+                    bs.iter()
+                        .find(|b| b.type_only != Some(true) && b.local == cur_name)
+                }) {
+                    pending.truncate(start);
+                    let Some(target) = imp.target.as_deref() else {
+                        return None;
+                    };
+                    if binding.original == "*" {
+                        return None;
+                    }
+                    pending.push((target.to_string(), binding.original.clone()));
+                    break;
+                }
+                if cur_name != "default"
+                    && let Some(target) = imp.target.as_deref()
+                    && imp.bindings.as_ref().is_some_and(|bs| {
+                        bs.iter()
+                            .any(|b| b.type_only != Some(true) && b.local == "*")
+                    })
+                {
+                    pending.push((target.to_string(), cur_name.clone()));
+                }
+            }
+        }
+        found
+    };
+
     let method_owner = |source: &GraphFile,
                         mut name: String,
                         method: &str,
@@ -194,12 +252,10 @@ pub fn analyze(
                 if original == "*" {
                     return None;
                 }
-                let target = imp.target.as_deref().and_then(|t| by_file.get(t).copied())?;
-                file = target;
-                cls = file
-                    .classes
-                    .as_ref()
-                    .and_then(|list| list.iter().find(|item| item.exports.iter().any(|e| e == original)));
+                let target_path = imp.target.as_deref()?;
+                let (resolved_file, resolved_cls) = resolve_class_export(target_path, original)?;
+                file = resolved_file;
+                cls = Some(resolved_cls);
             }
             let cls = cls?;
             let member = id(&file.file, &format!("{}.{method}", cls.name));

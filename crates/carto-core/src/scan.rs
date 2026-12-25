@@ -322,8 +322,54 @@ pub fn concept_score(terms: &[String], name: &str, lines: &[String], line: usize
     score
 }
 
+fn is_rust_char_literal(source: &str, i: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.get(i) != Some(&b'\'') {
+        return None;
+    }
+    let next = *bytes.get(i + 1)?;
+    if next == b'\n' || next == b'\r' || next == b'\'' {
+        return None;
+    }
+    if next == b'\\' {
+        // Escaped char literal: '\n', '\'', '\\', '\x7f', '\u{1F600}'
+        let mut j = i + 2;
+        if j >= bytes.len() || bytes[j] == b'\n' {
+            return None;
+        }
+        let esc = bytes[j];
+        if esc == b'x' {
+            j += 3;
+        } else if esc == b'u' && bytes.get(j + 1) == Some(&b'{') {
+            j += 2;
+            while j < bytes.len() && bytes[j] != b'}' && bytes[j] != b'\n' && j - i <= 14 {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'}') {
+                return None;
+            }
+            j += 1;
+        } else {
+            let c = source[j..].chars().next()?;
+            j += c.len_utf8();
+        }
+        if bytes.get(j) == Some(&b'\'') {
+            return Some(j + 1 - i);
+        }
+        return None;
+    }
+    let c = source[i + 1..].chars().next()?;
+    let end = i + 1 + c.len_utf8();
+    if bytes.get(end) == Some(&b'\'') {
+        Some(end + 1 - i)
+    } else {
+        None
+    }
+}
+
 pub fn strip_comments_and_strings(source: &str, file_path: &str) -> Vec<String> {
     let is_lua = is_lua_like(file_path);
+    let is_rs = file_path.ends_with(".rs");
     let use_hash = re!(r"(?i)\.(?:py|rb|exs?|sh|toml|yml|yaml|r|gd)$").is_match(file_path);
     let use_slash =
         re!(r"(?i)\.(?:[cm]?[jt]sx?|go|rs|java|kt|php|c|cpp|h|hpp|cs|swift)$").is_match(file_path)
@@ -480,6 +526,174 @@ pub fn strip_comments_and_strings(source: &str, file_path: &str) -> Vec<String> 
                 }
                 i += c.len_utf8();
             }
+            continue;
+        }
+        if is_rs && ch == b'\'' {
+            if let Some(len) = is_rust_char_literal(source, i) {
+                cur.push('\'');
+                let inner = &source[i + 1..i + len];
+                for c in inner.chars() {
+                    for _ in 0..c.len_utf16() {
+                        cur.push(' ');
+                    }
+                }
+                i += len;
+                continue;
+            }
+            // Rust lifetime ('a, 'static, '_): preserve verbatim
+            cur.push('\'');
+            i += 1;
+            continue;
+        }
+        if ch == b'"' || ch == b'\'' || ch == b'`' {
+            quote = Some(ch);
+            cur.push(ch as char);
+            i += 1;
+            continue;
+        }
+        let c = source[i..].chars().next().unwrap();
+        cur.push(c);
+        i += c.len_utf8();
+    }
+    out.push(cur);
+    out
+}
+
+/// Masks block comments, line comments, and triple-quoted docstrings while preserving
+/// normal single/double-quoted strings so import extractors keep string paths without
+/// matching commented-out imports.
+fn strip_comments_keep_strings(raw_lines: &[String], file_path: &str) -> Vec<String> {
+    let source = raw_lines.join("\n");
+    let is_lua = is_lua_like(file_path);
+    let is_rs = file_path.ends_with(".rs");
+    let use_hash = re!(r"(?i)\.(?:py|rb|exs?|sh|toml|yml|yaml|r|gd)$").is_match(file_path);
+    let use_slash =
+        re!(r"(?i)\.(?:[cm]?[jt]sx?|go|rs|java|kt|php|c|cpp|h|hpp|cs|swift)$").is_match(file_path)
+            || (!use_hash && !is_lua);
+
+    let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut cur = String::new();
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut in_block = false;
+    let mut lua_long_eq: Option<usize> = None;
+    let mut quote: Option<u8> = None;
+    let mut triple: Option<&'static [u8; 3]> = None;
+
+    while i < bytes.len() {
+        let ch = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if ch == b'\n' {
+            out.push(std::mem::take(&mut cur));
+            if matches!(quote, Some(b'\'' | b'"')) || (is_lua && quote == Some(b'`')) {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(eq) = lua_long_eq {
+            if let Some(len) = lua_long_bracket_close(bytes, i, eq) {
+                lua_long_eq = None;
+                i += len;
+            } else {
+                let c = source[i..].chars().next().unwrap();
+                i += c.len_utf8();
+            }
+            continue;
+        }
+        if in_block {
+            if ch == b'*' && next == Some(b'/') {
+                in_block = false;
+                i += 2;
+            } else {
+                let c = source[i..].chars().next().unwrap();
+                i += c.len_utf8();
+            }
+            continue;
+        }
+        if triple.is_some()
+            || (quote.is_none()
+                && use_hash
+                && (bytes[i..].starts_with(b"\"\"\"") || bytes[i..].starts_with(b"'''")))
+        {
+            if triple.is_none() {
+                triple = if bytes[i..].starts_with(b"\"\"\"") {
+                    Some(b"\"\"\"")
+                } else {
+                    Some(b"'''")
+                };
+                i += 3;
+            } else if let Some(t) = triple
+                && bytes[i..].starts_with(t)
+            {
+                triple = None;
+                i += 3;
+            } else {
+                let c = source[i..].chars().next().unwrap();
+                i += c.len_utf8();
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == b'\\' && next.is_some() && next != Some(b'\n') {
+                cur.push('\\');
+                let c = source[i + 1..].chars().next().unwrap();
+                cur.push(c);
+                i += 1 + c.len_utf8();
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+            let c = source[i..].chars().next().unwrap();
+            cur.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        if is_lua && ch == b'-' && next == Some(b'-') {
+            if let Some((eq, len)) = lua_long_bracket_open(bytes, i + 2) {
+                lua_long_eq = Some(eq);
+                i += 2 + len;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if is_lua
+            && ch == b'['
+            && let Some((eq, len)) = lua_long_bracket_open(bytes, i)
+        {
+            lua_long_eq = Some(eq);
+            i += len;
+            continue;
+        }
+        if use_slash && ch == b'/' && next == Some(b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if use_slash && ch == b'/' && next == Some(b'*') {
+            in_block = true;
+            i += 2;
+            continue;
+        }
+        if use_hash && ch == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if is_rs && ch == b'\'' {
+            if let Some(len) = is_rust_char_literal(&source, i) {
+                cur.push_str(&source[i..i + len]);
+                i += len;
+                continue;
+            }
+            cur.push('\'');
+            i += 1;
             continue;
         }
         if ch == b'"' || ch == b'\'' || ch == b'`' {
@@ -1009,11 +1223,10 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
     let mut pending_text = String::new();
     let mut pending_reexport = false;
 
-    for (i, raw_line) in raw_lines.iter().enumerate() {
+    let clean_lines = strip_comments_keep_strings(raw_lines, file_path);
+    for (i, raw_line) in clean_lines.iter().enumerate() {
         let line = slice_utf16(raw_line.trim(), 512);
-        if line.is_empty()
-            || (!is_lua && !is_gd && (line.starts_with("//") || line.starts_with("/*") || line.starts_with('*')))
-        {
+        if line.is_empty() {
             continue;
         }
         let line_no = (i + 1) as u32;
@@ -1944,5 +2157,36 @@ func _ready() -> void:
                 && c.owner == "take_damage"
                 && c.receiver.as_deref() == Some("super")
         }));
+    }
+
+    #[test]
+    fn rust_lifetimes_are_not_corrupted_as_char_literals() {
+        let src = "pub fn borrow<'a>(input: &'a str, label: &'static str) -> &'a str {\n    let ch = 'x';\n    let esc = '\\n';\n    helper(input, label)\n}\n";
+        let lines: Vec<String> = src.lines().map(String::from).collect();
+        let parsed = parse_non_ts_file("src/lib.rs", &lines, src);
+        assert!(parsed
+            .decls
+            .iter()
+            .any(|d| d.decl.name == "borrow" && d.decl.exported));
+        assert!(parsed
+            .graph
+            .calls
+            .iter()
+            .any(|c| c.name == "helper" && c.owner == "borrow"));
+    }
+
+    #[test]
+    fn multiline_comments_do_not_produce_fake_imports() {
+        let py = "\"\"\"\nimport fake_doc_mod\nfrom fake_pkg import ghost\n\"\"\"\nimport real_mod\n";
+        let py_lines: Vec<String> = py.lines().map(String::from).collect();
+        let py_imports = extract_imports(&py_lines, "app.py");
+        let py_specs: Vec<&str> = py_imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(py_specs, vec!["real_mod"]);
+
+        let rs = "/*\nuse crate::fake_mod::Ghost;\n*/\nuse crate::real_mod::Real;\n";
+        let rs_lines: Vec<String> = rs.lines().map(String::from).collect();
+        let rs_imports = extract_imports(&rs_lines, "src/main.rs");
+        let rs_specs: Vec<&str> = rs_imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(rs_specs, vec!["crate::real_mod::Real"]);
     }
 }

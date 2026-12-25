@@ -10,7 +10,7 @@ type ToolEditor = Editor<Plugin.Context["tool"]["transform"]>
 type AgentEditor = Editor<Plugin.Context["agent"]["transform"]>
 type Request = { agent: string; options: { maxTokens?: number }; tools: Record<string, unknown> }
 
-function fixture(guidance?: string, existing = false) {
+function fixture(guidance?: string, existing = false, extraAllowedTools?: string[]) {
   const agent = Agent.Info.default(Agent.ID.make("carto")) as Agent.Info
   const disposed: string[] = []
   const registration = (id: string) => ({
@@ -22,7 +22,7 @@ function fixture(guidance?: string, existing = false) {
   let tool!: NonNullable<ReturnType<ToolEditor["get"]>>
   const checks: string[] = []
   const ctx = {
-    options: { guidance },
+    options: { guidance, extraAllowedTools },
     location: { directory: process.cwd() },
     permission: {
       assert: async ({ action }: { action: string }) => {
@@ -96,9 +96,6 @@ test("registers a read-only child, runs the permission-checked tool and cleans u
     "read",
     "glob",
     "grep",
-    "aft_outline",
-    "aft_zoom",
-    "aft_callgraph",
   ])
   expect(f.tool.name).toBe("carto")
   const props = (f.tool.input as { properties: Record<string, unknown> }).properties
@@ -128,9 +125,16 @@ test("registers a read-only child, runs the permission-checked tool and cleans u
   expect(f.disposed).toEqual(["context", "agent", "tool"])
 }, 30000)
 
-test("limits only Carto and preserves tighter token budgets", async () => {
-  const f = fixture()
+test("limits only Carto, supports extraAllowedTools, and preserves reasoning maxTokens", async () => {
+  const f = fixture(undefined, false, ["custom_reader"])
   await plugin.setup(f.ctx)
+  expect(f.agent.permissions.filter((p) => p.effect === "allow").map((p) => p.action)).toEqual([
+    "carto",
+    "read",
+    "glob",
+    "grep",
+    "custom_reader",
+  ])
   for (const [agent, before, after] of [
     ["carto", 1024, 512],
     ["carto", 64, 64],
@@ -139,14 +143,23 @@ test("limits only Carto and preserves tighter token budgets", async () => {
     const request: Request & { messages: string[] } = {
       agent,
       options: { maxTokens: before },
-      tools: { carto: {}, edit: {}, shell: {}, subagent: {} },
+      tools: { carto: {}, custom_reader: {}, edit: {}, shell: {}, subagent: {} },
       messages: ["unchanged"],
     }
     f.hook(request)
     expect(request.options.maxTokens).toBe(after)
-    expect(Object.keys(request.tools)).toEqual(agent === "carto" ? ["carto"] : ["carto", "edit", "shell", "subagent"])
+    expect(Object.keys(request.tools)).toEqual(
+      agent === "carto" ? ["carto", "custom_reader"] : ["carto", "custom_reader", "edit", "shell", "subagent"],
+    )
     expect(request.messages).toEqual(["unchanged"])
   }
+  const thinkingReq = {
+    agent: "carto",
+    options: { maxTokens: 4096, thinking: { budgetTokens: 2048 } },
+    tools: { carto: {}, edit: {} },
+  } as unknown as Request
+  f.hook(thinkingReq)
+  expect(thinkingReq.options.maxTokens).toBe(4096)
 })
 
 test("navigation guidance is optional, scoped to available tools and idempotent", async () => {

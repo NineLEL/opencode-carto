@@ -12,15 +12,43 @@ macro_rules! re {
 }
 
 pub fn is_safe_name(name: &str) -> bool {
-    let ignored = re!(r"(?i)^(node_modules|vendor|dist|build|coverage|target|__pycache__|out|generated)$");
-    if ignored.is_match(name) {
+    let blocked = re!(r"(?i)^(node_modules|__pycache__)$");
+    if blocked.is_match(name) {
         return false;
     }
     if name.chars().count() > 240 {
         return false;
     }
-    re!(r"^(?:\.(?:github|opencode|config)|[\p{L}\p{N}\p{So}_@()\[\]+-][\p{L}\p{N}\p{So}\p{M}_.@()\[\]+ -]*)$")
+    re!(r"^(?:\.(?:github|opencode|config)|[\p{L}\p{N}\p{So}_$@()\[\]+-][\p{L}\p{N}\p{So}\p{M}_$.@()\[\]+ -]*)$")
         .is_match(name)
+}
+
+/// Returns true if a directory should be skipped by default during traversal when not
+/// explicitly targeted by `explicit_scope`.
+pub fn is_default_ignored_dir(rel_path: &str, explicit_scope: Option<&str>) -> bool {
+    let norm = normalize_posix(rel_path);
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(scope) = explicit_scope {
+        let s = normalize_posix(scope);
+        let s = s.trim_end_matches('/');
+        if !s.is_empty()
+            && (trimmed == s
+                || trimmed.starts_with(&format!("{s}/"))
+                || s.starts_with(&format!("{trimmed}/")))
+        {
+            return false;
+        }
+    }
+    let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if re!(r"(?i)^(node_modules|__pycache__|dist|coverage)$").is_match(name) {
+        return true;
+    }
+    // Skip build/out/target/vendor/generated at repository root by default, while allowing
+    // nested source folders such as `src/build/` or `src/target/`.
+    !trimmed.contains('/') && re!(r"(?i)^(build|out|target|vendor|generated)$").is_match(name)
 }
 
 pub fn validate_scope(raw: Option<&str>) -> Option<Vec<String>> {
@@ -210,5 +238,22 @@ mod tests {
             out,
             vec!["  2| const a = 1", "  4| function target() {}", "  5| return a"]
         );
+    }
+
+    #[test]
+    fn allows_dollar_routes_and_nested_build_dirs() {
+        assert!(is_safe_name("$postId.tsx"));
+        assert!(is_safe_name("users.$id.tsx"));
+        assert!(is_safe_name("$lib"));
+        assert!(!is_safe_name("node_modules"));
+        assert!(!is_safe_name(".hidden"));
+
+        assert!(is_default_ignored_dir("build", None));
+        assert!(is_default_ignored_dir("target", None));
+        assert!(!is_default_ignored_dir("src/build", None));
+        assert!(!is_default_ignored_dir("src/target", None));
+        assert!(is_default_ignored_dir("packages/app/dist", None));
+        assert!(!is_default_ignored_dir("dist", Some("dist/bundle")));
+        assert!(!is_default_ignored_dir("dist/bundle", Some("dist/bundle")));
     }
 }

@@ -4,6 +4,33 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.2.0] - 2026-12-25
+
+### Security
+
+- **Git invocation hardening:** Prepended `--no-optional-locks -c core.fsmonitor=false -c core.untrackedCache=false -c diff.external= -c core.pager=cat -c protocol.file.allow=never` to all `git` subprocess calls so malicious repository `.git/config` hooks cannot execute arbitrary commands; switched `git log -S` to `-S<symbol>` to block flag injection on leading-hyphen symbols.
+- **Permission & path enforcement:** Added `.git` authorization checks before Git subprocesses, symlink/realpath verification on `changes` hits, and ancestor `.gitignore`/`.cartoignore` enforcement on `coChanged` and `stackFrames` paths.
+- **Least-privilege subagent:** Removed hardcoded third-party `aft_*` tool names from the `carto` subagent's default allowlist and prompt; added an explicit `extraAllowedTools` plugin option for opting in custom read-only tools.
+
+### Added
+
+- **Expanded prebuilt native platform matrix:** Publish workflow now builds prebuilt `.node` binaries for `darwin-arm64`, `darwin-x64`, and `linux-arm64` in addition to `linux-x64` and `win32-x64`, with Linux musl detection and clearer missing-binary guidance.
+- **Modern repo layout support:** Allowed `$`-prefixed route/directory names (`$postId.tsx`, `users.$id.tsx`, `$lib`), scoped default ignores for `build`/`out`/`target`/`vendor`/`generated` to repository root (allowing `src/build/`, `src/target/`, and explicit scopes), and expanded `intent: "config"` to discover `.eslintrc*`, `.prettierrc*`, `.babelrc*`, `.editorconfig`, `.npmrc`, `.nvmrc`, `.carto.json`, and `.github/workflows/*.ya?ml`.
+
+### Changed
+
+- **Decoupled graph traversal budget:** Unconfigured graph queries can now traverse up to `512` steps per page (with a 2.5s wall-clock safety bound) while keeping the `768`-byte response cap, avoiding multi-page empty waits on medium repositories; explicit `preset` or `steps` values remain respected, and discovery queries remain capped at `64` steps.
+- **Fair-share multi-session cursor eviction:** Replaced global FIFO cursor eviction with fair-share eviction targeting the session holding the most cursors when global limits are reached.
+- **Native path filtering & cache sync:** Added Rust-side `NativePathFilter` (eliminating per-file ignore/glob array marshaling across N-API), unlocked global regex matching outside mutexes, protected the global Rust `LruGraphStore` floor (`256..1024`), synced JS/factStore cache hits into Rust, and included `strict` in corridor cache keys.
+- **Reasoning-model compatibility & coverage clarity:** Preserved `maxTokens` when `thinking`/`thinkingBudget`/`reasoning` options are present on the `carto` subagent, reconciled `guidance` navigation hints with `concept` auto-routing, and reported `"oxc"` for semantic `coverage.resolution`.
+
+### Fixed
+
+- **Strict byte budgets & pagination:** Enforced the requested `bytes` ceiling on `stopEarly` responses, reserved `NEXT cursor=...` bytes before row selection, and prevented overflow trimming from dropping `NEXT` or desynchronizing `emitted`/`deferred` cursor sets.
+- **Cached ambiguity fallback:** Fixed `ambiguityCached` N-API return shape (`{ hit, message }`) so cache misses properly fall back to full ambiguity detection instead of silently returning `undefined`.
+- **Rust & multi-language scanning:** Fixed Rust lifetime syntax (`'a`, `'static`, `'_`) being corrupted as single-quoted string literals, and stripped comments/docstrings before non-TS import extraction so commented imports in Python, Luau, GDScript, and Rust no longer create phantom dependencies.
+- **JS/TS AST, semantic & Vue/Svelte accuracy:** Added JSX element calls, JSX spread/handler references, object/array/ternary/assignment/constructor-argument value references, arrow class fields, multiline destructured `require(...)` bindings, barrel-re-exported class inheritance, quote-aware Vue/Svelte `<script generic="...">` parsing (including semantic mode), `export *` ambiguity handling in `semantic.rs`, `export * as ns` / destructured / namespace exports, `exported`/`kind` filtering and parameter exclusion in `definitions`, and skipped class members in `unused-exports`.
+
 ## [5.1.0] - 2026-12-25
 
 ### Added

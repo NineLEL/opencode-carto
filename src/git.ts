@@ -4,10 +4,25 @@ import { native } from "./native"
 
 const git = promisify(execFile)
 
+const SAFE_GIT_ARGS = [
+  "--no-optional-locks",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.untrackedCache=false",
+  "-c",
+  "diff.external=",
+  "-c",
+  "core.pager=cat",
+  "-c",
+  "protocol.file.allow=never",
+]
+
 export async function symbolHistory(root: string, file: string, symbol: string, signal: AbortSignal) {
   const { stdout } = await git(
     "git",
     [
+      ...SAFE_GIT_ARGS,
       "--literal-pathspecs",
       "log",
       "--no-ext-diff",
@@ -16,8 +31,7 @@ export async function symbolHistory(root: string, file: string, symbol: string, 
       "--format=%h %cs",
       "-n",
       "32",
-      "-S",
-      symbol,
+      `-S${symbol}`,
       "--",
       file,
     ],
@@ -38,6 +52,7 @@ export async function changedRanges(root: string, files: string[], signal: Abort
       const { stdout } = await git(
         "git",
         [
+          ...SAFE_GIT_ARGS,
           "--literal-pathspecs",
           "diff",
           "--no-ext-diff",
@@ -72,7 +87,7 @@ export async function getChangedFiles(root: string, signal: AbortSignal, unavail
   return await new Promise<Set<string>>((resolve) => {
     const child = execFile(
       "git",
-      ["--no-optional-locks", "-c", "status.relativePaths=true", "status", "--short", "-z", "-uall", "--", "."],
+      [...SAFE_GIT_ARGS, "-c", "status.relativePaths=true", "status", "--short", "-z", "-uall", "--", "."],
       { cwd: root, timeout: 5000, maxBuffer: 4194304, windowsHide: true },
       (err, stdout) => {
         if (err) {
@@ -107,6 +122,7 @@ export async function getCoChangedFiles(
     const child = execFile(
       "git",
       [
+        ...SAFE_GIT_ARGS,
         "log",
         "--relative",
         "-z",

@@ -12,6 +12,8 @@ struct LruGraphStore {
     order: VecDeque<String>,
 }
 
+const GLOBAL_STORE_CAP: usize = 1024;
+
 impl LruGraphStore {
     fn new() -> Self {
         Self {
@@ -34,7 +36,8 @@ impl LruGraphStore {
     }
 
     fn insert(&mut self, key: String, val: Arc<ParseResult>, limit: usize) {
-        let cap = limit.clamp(1, 256);
+        // Never let a single repo's small maxEntries shrink the process-wide store below 256.
+        let cap = limit.clamp(256, GLOBAL_STORE_CAP);
         if self.entries.contains_key(&key) {
             self.touch(&key);
         } else {
@@ -62,6 +65,27 @@ pub struct CachedFileRef {
     pub key: String,
     pub file: String,
     pub targets: Vec<Option<String>>,
+}
+
+/// Insert an already-parsed `GraphFile` (e.g. hydrated from host `factStore`) into the
+/// Rust-resident LRU store so `analyze_cached` and `ambiguity_cached` can run natively.
+pub fn insert_graph_cached(key: &str, graph: GraphFile, limit: usize) {
+    if graph.calls.len() + graph.imports.len() + graph.symbols.len() > 4096 {
+        return;
+    }
+    let arc = Arc::new(ParseResult {
+        graph,
+        decls: Vec::new(),
+        incomplete: false,
+    });
+    let mut guard = global_store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(key.to_string(), arc, limit);
+}
+
+/// Returns true if `key` is currently resident in the Rust store and refreshes its LRU position.
+pub fn touch_cached(key: &str) -> bool {
+    let mut guard = global_store().lock().unwrap_or_else(|e| e.into_inner());
+    guard.get(key).is_some()
 }
 
 /// Parse a source file (TS/JS via oxc, other languages via Rust scanner) and retain it

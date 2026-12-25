@@ -123,6 +123,25 @@ export function makeCursorId(): string {
   return `c_${randomBytes(8).toString("hex")}`
 }
 
+function selectEvictionVictim(): string | undefined {
+  const counts = new Map<string, number>()
+  const oldestBySession = new Map<string, string>()
+  for (const [id, entry] of cursors) {
+    const bucket = entry.meta?.session ?? ""
+    counts.set(bucket, (counts.get(bucket) ?? 0) + 1)
+    if (!oldestBySession.has(bucket)) oldestBySession.set(bucket, id)
+  }
+  let topBucket = ""
+  let topCount = -1
+  for (const [bucket, count] of counts) {
+    if (count > topCount) {
+      topCount = count
+      topBucket = bucket
+    }
+  }
+  return oldestBySession.get(topBucket) ?? cursors.keys().next().value
+}
+
 export function saveCursor(state: CursorState): string {
   const size = cursorSize(state)
   if (size > MAX_FACTS) throw new CapacityError("Carto cursor capacity exceeded; narrow scope or use shards")
@@ -131,7 +150,7 @@ export function saveCursor(state: CursorState): string {
   sizes.set(state.id, size)
   retainedFacts += size
   while (cursors.size > MAX_CURSORS || (retainedFacts > MAX_FACTS && cursors.size > 1)) {
-    takeCursor(cursors.keys().next().value)
+    takeCursor(selectEvictionVictim())
   }
   return state.id
 }
