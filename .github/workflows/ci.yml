@@ -2,6 +2,10 @@ name: CI
 
 on: [push, pull_request]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -15,11 +19,23 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-check-${{ matrix.os }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
       - run: bun run release:verify
+      - name: Verify host native binary
+        run: node scripts/verify-native.mjs
+      - name: Cross-compile and verify Windows ARM64 native addon
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          node scripts/build-native.mjs --target aarch64-pc-windows-msvc --name carto.win32-arm64-msvc.node
+          node scripts/verify-native.mjs native/carto.win32-x64-msvc.node native/carto.win32-arm64-msvc.node
       - name: Test packed plugin with live OpenCode V2 hosts
         run: bun bench/installed.ts --live 2.6.2 2.6.7
       - run: bun run bench:reliability 1
@@ -27,6 +43,7 @@ jobs:
       - run: bun run bench:workload
       - if: runner.os == 'Linux'
         run: bun run bench:scale
+
   package:
     runs-on: ubuntu-latest
     strategy:
@@ -35,6 +52,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-package-node-${{ matrix.node }}
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
@@ -43,4 +63,72 @@ jobs:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
       - run: bun run build
+      - run: node scripts/verify-native.mjs
       - run: node bench/smoke.mjs
+
+  cross-native:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: linux-x64-gnu
+            rust_target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-unknown-linux-gnu.2.17
+            name: carto.linux-x64-gnu.node
+          - key: linux-arm64-gnu
+            rust_target: aarch64-unknown-linux-gnu
+            zig_target: aarch64-unknown-linux-gnu.2.17
+            name: carto.linux-arm64-gnu.node
+          - key: linux-x64-musl
+            rust_target: x86_64-unknown-linux-musl
+            zig_target: x86_64-unknown-linux-musl
+            name: carto.linux-x64-musl.node
+          - key: linux-arm64-musl
+            rust_target: aarch64-unknown-linux-musl
+            zig_target: aarch64-unknown-linux-musl
+            name: carto.linux-arm64-musl.node
+          - key: darwin-arm64
+            rust_target: aarch64-apple-darwin
+            zig_target: aarch64-apple-darwin
+            name: carto.darwin-arm64.node
+          - key: darwin-x64
+            rust_target: x86_64-apple-darwin
+            zig_target: x86_64-apple-darwin
+            name: carto.darwin-x64.node
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-cross-${{ matrix.key }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          cache-key: ci-cross-${{ matrix.key }}
+      - uses: taiki-e/install-action@cargo-zigbuild
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Cross-compile ${{ matrix.name }} with cargo-zigbuild
+        run: node scripts/build-native.mjs --zigbuild --target "${{ matrix.zig_target }}" --name "${{ matrix.name }}"
+      - name: Verify ${{ matrix.name }} architecture and format
+        run: node scripts/verify-native.mjs "native/${{ matrix.name }}"
+      - name: Setup Bun for Alpine musl smoke test
+        if: matrix.key == 'linux-x64-musl'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Build JS bundle for Alpine musl smoke test
+        if: matrix.key == 'linux-x64-musl'
+        env:
+          CARTO_SKIP_NATIVE_BUILD: "1"
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Smoke test musl native addon in Alpine Docker (Node 22 & Bun)
+        if: matrix.key == 'linux-x64-musl'
+        run: |
+          docker run --rm -v "$PWD:/work:ro" -w /work node:22-alpine node scripts/smoke-alpine.mjs
+          docker run --rm -v "$PWD:/work:ro" -w /work oven/bun:alpine bun scripts/smoke-alpine.mjs

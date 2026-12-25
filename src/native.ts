@@ -1,5 +1,5 @@
 import { createRequire } from "node:module"
-import { existsSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { DeclInfo, ImportInfo } from "./scan"
@@ -204,26 +204,83 @@ export interface CartoNative {
   diversifyIndices(files: string[], single: boolean, limit: number): number[]
 }
 
-function isMuslLinux(): boolean {
-  if (process.platform !== "linux") return false
-  if (existsSync("/etc/alpine-release")) return true
+export const PREBUILT_NATIVE_BINARIES = [
+  "carto.win32-x64-msvc.node",
+  "carto.win32-arm64-msvc.node",
+  "carto.linux-x64-gnu.node",
+  "carto.linux-arm64-gnu.node",
+  "carto.linux-x64-musl.node",
+  "carto.linux-arm64-musl.node",
+  "carto.darwin-arm64.node",
+  "carto.darwin-x64.node",
+] as const
+
+export interface LibcProbe {
+  platform?: NodeJS.Platform
+  arch?: string
+  getReport?: () => { header?: { glibcVersionRuntime?: string }; sharedObjects?: string[] } | undefined
+  fileExists?: (path: string) => boolean
+  readFile?: (path: string) => string
+  listDir?: (path: string) => string[]
+}
+
+export function isMuslLinux(probe: LibcProbe = {}): boolean {
+  const platform = probe.platform ?? process.platform
+  if (platform !== "linux") return false
+  const arch = probe.arch ?? process.arch
+  const fileExists = probe.fileExists ?? existsSync
+  const readFile = probe.readFile ?? ((path: string) => readFileSync(path, "utf8"))
+  const listDir = probe.listDir ?? readdirSync
+  const getReport =
+    probe.getReport ??
+    (() =>
+      process.report?.getReport?.() as
+        { header?: { glibcVersionRuntime?: string }; sharedObjects?: string[] } | undefined)
+
   try {
-    const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined
+    const report = getReport()
+    if (report?.header?.glibcVersionRuntime) return false
+    if (
+      Array.isArray(report?.sharedObjects) &&
+      report.sharedObjects.some((entry) => entry.includes("libc.musl-") || entry.includes("ld-musl-"))
+    ) {
+      return true
+    }
     if (report?.header && !report.header.glibcVersionRuntime) return true
+  } catch {
+    // Fall through to filesystem libc checks
+  }
+
+  if (fileExists("/etc/alpine-release")) return true
+  const ldMuslArch = arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : arch
+  if (fileExists(`/lib/ld-musl-${ldMuslArch}.so.1`)) return true
+  try {
+    if (listDir("/lib").some((entry) => entry.startsWith("ld-musl-"))) return true
+  } catch {
+    // ignore
+  }
+  try {
+    if (readFile("/usr/bin/ldd").includes("musl")) return true
   } catch {
     // ignore
   }
   return false
 }
 
-function platformBinaries(platform = process.platform, arch = process.arch): string[] {
+export function platformBinaries(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  musl?: boolean,
+): string[] {
   if (platform === "win32" && arch === "x64") return ["carto.win32-x64-msvc.node"]
   if (platform === "win32" && arch === "arm64") return ["carto.win32-arm64-msvc.node"]
   if (platform === "linux" && arch === "x64") {
-    return isMuslLinux() ? ["carto.linux-x64-musl.node", "carto.linux-x64-gnu.node"] : ["carto.linux-x64-gnu.node"]
+    return (musl ?? isMuslLinux({ platform, arch }))
+      ? ["carto.linux-x64-musl.node", "carto.linux-x64-gnu.node"]
+      : ["carto.linux-x64-gnu.node"]
   }
   if (platform === "linux" && arch === "arm64") {
-    return isMuslLinux()
+    return (musl ?? isMuslLinux({ platform, arch }))
       ? ["carto.linux-arm64-musl.node", "carto.linux-arm64-gnu.node"]
       : ["carto.linux-arm64-gnu.node"]
   }
@@ -237,21 +294,34 @@ function loadNative(): CartoNative {
   const dir = dirname(fileURLToPath(import.meta.url))
   const binaries = platformBinaries()
   const candidates: string[] = []
-  for (const binary of binaries) {
-    candidates.push(join(dir, "..", "native", binary), join(dir, "native", binary))
+  const addCandidate = (candidate: string) => {
+    if (!candidates.includes(candidate)) candidates.push(candidate)
   }
-  candidates.push(join(dir, "..", "native", "carto.node"), join(dir, "native", "carto.node"))
+  for (const binary of binaries) {
+    addCandidate(join(dir, "..", "native", binary))
+    addCandidate(join(dir, "native", binary))
+  }
+  addCandidate(join(dir, "..", "native", "carto.node"))
+  addCandidate(join(dir, "native", "carto.node"))
+  const loadErrors: string[] = []
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
-      return require(candidate) as CartoNative
+      try {
+        return require(candidate) as CartoNative
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        loadErrors.push(`${candidate}: ${message}`)
+      }
     }
   }
   const hasRustSource = existsSync(join(dir, "..", "Cargo.toml"))
   const recovery = hasRustSource
     ? 'Run "bun run build:native" to compile carto-napi from source.'
     : "No prebuilt binary is bundled for this platform in this install. Upgrade to the latest opencode-carto release, build from source (https://github.com/NineLEL/opencode-carto), or pin opencode-carto@4.0.0 for pure-JS fallback."
+  const libc = process.platform === "linux" ? (isMuslLinux() ? " (musl)" : " (gnu)") : ""
+  const errorDetail = loadErrors.length ? `; load errors: ${loadErrors.join(" | ")}` : ""
   throw new Error(
-    `Missing native Rust addon for ${process.platform}/${process.arch} (checked: ${candidates.join(", ")}). ${recovery}`,
+    `Missing native Rust addon for ${process.platform}/${process.arch}${libc} (checked: ${candidates.join(", ")}${errorDetail}). ${recovery}`,
   )
 }
 

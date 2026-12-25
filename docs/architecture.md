@@ -81,5 +81,5 @@ Exposes `carto-core` functions to Bun and Node.js (`napi = "3.18"`, `napi8` ABI)
 ## Native Packaging Strategy
 
 - **Local development:** `bun run build:native` compiles `crates/carto-napi` in release mode and writes `native/carto.<platform>.node`.
-- **CI & npm publishing:** `.github/workflows/publish.yml` compiles platform `.node` binaries in a native OS matrix, downloads them into `native/`, verifies the package with `CARTO_SKIP_NATIVE_BUILD=1 bun run release:verify`, and publishes the unified `opencode-carto` tarball with npm Sigstore provenance.
-- **Runtime resolution (`src/native.ts`):** Resolves `native/carto.<platform>.node` first, falling back to `native/carto.node` for custom local builds.
+- **CI & npm publishing:** `.github/workflows/publish.yml` cross-compiles all 6 Linux (`x64`/`arm64`, `gnu` & `musl`) and macOS (`arm64`/`x64`) `.node` binaries on `ubuntu-latest` with Zig + `cargo-zigbuild`, compiles Windows `x64` and `arm64` on `windows-latest`, verifies every artifact's format and architecture (`scripts/verify-native.mjs`), runs Alpine Docker smoke tests (`node:22-alpine` & `oven/bun:alpine`), verifies the package with `CARTO_SKIP_NATIVE_BUILD=1 bun run release:verify`, and publishes the unified `opencode-carto` tarball with npm Sigstore provenance.
+- **Runtime resolution (`src/native.ts`):** Detects Linux `glibc` vs `musl` and resolves the matching `native/carto.<platform>.node` target first, falling back to `native/carto.node` for custom local builds.

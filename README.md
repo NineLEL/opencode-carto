@@ -40,7 +40,7 @@ bun add opencode-carto
 npm install opencode-carto
 ```
 
-Prebuilt native `.node` binaries are bundled for **Windows x64**, **Linux x64/arm64**, and **macOS arm64/x64** (no local Rust toolchain required).
+Prebuilt native `.node` binaries are bundled for **Windows x64/arm64**, **Linux x64/arm64 (glibc & musl)**, and **macOS arm64/x64** (no local Rust toolchain required).
 
 ### 2. Enable in `opencode.json`
 
@@ -448,6 +448,7 @@ Restore your previous `opencode.json`, pin `opencode-carto@4.0.0` (or `opencode-
 
 | `opencode-carto` | `@opencode/plugin` | Runtime & Platforms |
 | --- | --- | --- |
+| `5.4.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries for all 8 targets: `win32-x64`, `win32-arm64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`, `darwin-arm64`, `darwin-x64`; definition miss suggestions, ranking & pagination improvements) |
 | `5.3.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64/arm64, macOS arm64/x64; agent adoption hooks, bundled `carto-navigation` skill, bare-call inline peek, expanded NL question parsing) |
 | `5.2.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64/arm64, macOS arm64/x64; Git security hardening, expanded AST/semantic accuracy, 512-step graph traversal) |
 | `5.1.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (prebuilt native Rust binaries: Windows x64, Linux x64; adds Roblox Luau `.luau` and Godot GDScript `.gd`) |
@@ -459,11 +460,24 @@ Restore your previous `opencode.json`, pin `opencode-carto@4.0.0` (or `opencode-
 | `2.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 | `1.0.x` | `2.6.x` | Node 20+ / Bun 1.4+ |
 
+### Supported Prebuilt Native Platforms
+
+| Platform | Rust Target Triple | Bundled Binary |
+| --- | --- | --- |
+| Windows x64 (`win32-x64`) | `x86_64-pc-windows-msvc` | `native/carto.win32-x64-msvc.node` |
+| Windows ARM64 (`win32-arm64`) | `aarch64-pc-windows-msvc` | `native/carto.win32-arm64-msvc.node` |
+| Linux x64 glibc (`linux-x64-gnu`) | `x86_64-unknown-linux-gnu` | `native/carto.linux-x64-gnu.node` |
+| Linux ARM64 glibc (`linux-arm64-gnu`) | `aarch64-unknown-linux-gnu` | `native/carto.linux-arm64-gnu.node` |
+| Linux x64 musl / Alpine (`linux-x64-musl`) | `x86_64-unknown-linux-musl` | `native/carto.linux-x64-musl.node` |
+| Linux ARM64 musl / Alpine (`linux-arm64-musl`) | `aarch64-unknown-linux-musl` | `native/carto.linux-arm64-musl.node` |
+| macOS Apple Silicon (`darwin-arm64`) | `aarch64-apple-darwin` | `native/carto.darwin-arm64.node` |
+| macOS Intel (`darwin-x64`) | `x86_64-apple-darwin` | `native/carto.darwin-x64.node` |
+
 ---
 
 ## Troubleshooting
 
-- **Missing native addon error (`Missing native Rust addon for <platform>/<arch>`):** Prebuilt binaries in `5.3.0` cover `win32/x64`, `linux/x64`, `linux/arm64`, `darwin/arm64`, and `darwin/x64`. On other targets (such as Linux musl or Windows ARM64), build from source with Rust stable via `bun run build:native` or pin `opencode-carto@4.0.0` for the pure-JS fallback.
+- **Missing native addon error (`Missing native Rust addon for <platform>/<arch>`):** Prebuilt binaries cover all 8 platforms: `win32-x64`, `win32-arm64`, `linux-x64-gnu`, `linux-arm64-gnu`, `linux-x64-musl`, `linux-arm64-musl`, `darwin-arm64`, and `darwin-x64`. On other targets (such as FreeBSD or 32-bit architectures), build from source with Rust stable via `bun run build:native` or pin `opencode-carto@4.0.0` for the pure-JS fallback.
 - **Tool not visible in OpenCode:** Confirm `opencode-carto` appears once in `opencode.json`'s `plugins` array and run `/reload`.
 - **`Carto tool name already in use`:** Another plugin or duplicate local checkout already registered `carto`. Keep only one entry.
 - **Empty results:** Try `intent: "definitions"` for JS/TS without `scope`, or `intent: "usages"` / `references` when searching for callbacks or constructors (`new Foo()`).

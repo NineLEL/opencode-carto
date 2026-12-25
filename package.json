@@ -41,6 +41,8 @@
     "bench:accuracy": "bun bench/accuracy.ts",
     "bench:heldout": "bun bench/heldout.ts",
     "build:native": "node scripts/build-native.mjs",
+    "build:native:zig": "node scripts/build-native.mjs --zigbuild",
+    "verify:native": "node scripts/verify-native.mjs",
     "test:rust": "cargo test --workspace",
     "build": "bun run build:native && bun -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && bun build ./src/index.ts --target=node --minify-whitespace --external @opencode/plugin --outdir ./dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",

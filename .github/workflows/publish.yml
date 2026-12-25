@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: publish
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -21,25 +21,40 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            key: linux-x64
+            key: linux-x64-gnu
+            zigbuild: true
             targets: x86_64-unknown-linux-gnu
-            builds: x86_64-unknown-linux-gnu:carto.linux-x64-gnu.node
-          - os: ubuntu-24.04-arm
-            key: linux-arm64
+            builds: x86_64-unknown-linux-gnu.2.17:carto.linux-x64-gnu.node
+          - os: ubuntu-latest
+            key: linux-arm64-gnu
+            zigbuild: true
             targets: aarch64-unknown-linux-gnu
-            builds: aarch64-unknown-linux-gnu:carto.linux-arm64-gnu.node
-          - os: windows-latest
-            key: win32-x64
-            targets: x86_64-pc-windows-msvc
-            builds: x86_64-pc-windows-msvc:carto.win32-x64-msvc.node
-          - os: macos-latest
+            builds: aarch64-unknown-linux-gnu.2.17:carto.linux-arm64-gnu.node
+          - os: ubuntu-latest
+            key: linux-x64-musl
+            zigbuild: true
+            targets: x86_64-unknown-linux-musl
+            builds: x86_64-unknown-linux-musl:carto.linux-x64-musl.node
+          - os: ubuntu-latest
+            key: linux-arm64-musl
+            zigbuild: true
+            targets: aarch64-unknown-linux-musl
+            builds: aarch64-unknown-linux-musl:carto.linux-arm64-musl.node
+          - os: ubuntu-latest
             key: darwin-arm64
+            zigbuild: true
             targets: aarch64-apple-darwin
             builds: aarch64-apple-darwin:carto.darwin-arm64.node
-          - os: macos-latest
+          - os: ubuntu-latest
             key: darwin-x64
+            zigbuild: true
             targets: x86_64-apple-darwin
             builds: x86_64-apple-darwin:carto.darwin-x64.node
+          - os: windows-latest
+            key: win32
+            zigbuild: false
+            targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+            builds: x86_64-pc-windows-msvc:carto.win32-x64-msvc.node,aarch64-pc-windows-msvc:carto.win32-arm64-msvc.node
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -49,19 +64,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.key }}
+      - if: matrix.zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          cache-key: ${{ matrix.key }}
+      - if: matrix.zigbuild
+        uses: taiki-e/install-action@cargo-zigbuild
       - uses: actions/setup-node@v6
         with:
           node-version: 24
       - name: Build native addon(s) (${{ matrix.key }})
         shell: bash
         run: |
+          ZIG_FLAG=""
+          if [ "${{ matrix.zigbuild }}" = "true" ]; then
+            ZIG_FLAG="--zigbuild"
+          fi
           IFS=',' read -ra ITEMS <<< "${{ matrix.builds }}"
           for item in "${ITEMS[@]}"; do
             target="${item%%:*}"
             name="${item##*:}"
             echo "Building $name ($target)..."
-            node scripts/build-native.mjs --target "$target" --name "$name"
+            node scripts/build-native.mjs $ZIG_FLAG --target "$target" --name "$name"
           done
+      - name: Verify native binary architecture and format (${{ matrix.key }})
+        run: node scripts/verify-native.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: carto-native-${{ matrix.key }}
@@ -89,8 +116,10 @@ jobs:
           pattern: carto-native-*
           merge-multiple: true
           path: native
-      - name: Verify downloaded native binaries
-        run: ls -lh native/
+      - name: Verify all 8 prebuilt native binaries
+        run: |
+          ls -lh native/
+          node scripts/verify-native.mjs --all
       - run: bun install --frozen-lockfile
       - name: Verify release package with prebuilt native binaries
         env:
@@ -100,6 +129,10 @@ jobs:
           bun run bench:scale
           bun run bench:workload
           bun run bench
+      - name: Smoke test musl native addon in Alpine Docker (Node 22 & Bun)
+        run: |
+          docker run --rm -v "$PWD:/work:ro" -w /work node:22-alpine node scripts/smoke-alpine.mjs
+          docker run --rm -v "$PWD:/work:ro" -w /work oven/bun:alpine bun scripts/smoke-alpine.mjs
       - name: Preview package tarball
         run: npm pack --dry-run
       - name: Publish to npm with provenance
