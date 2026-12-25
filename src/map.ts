@@ -2263,8 +2263,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       nextCursorId = makeCursorId()
       const nextParts = [`NEXT cursor=${nextCursorId}`]
       if (scopePath) nextParts.push(`scope=${scopePath}`)
-      nextLine =
-        postReserve + Buffer.byteLength(nextParts.join(" ")) + 1 <= bytes ? nextParts.join(" ") : nextParts[0]
+      nextLine = postReserve + Buffer.byteLength(nextParts.join(" ")) + 1 <= bytes ? nextParts.join(" ") : nextParts[0]
       const c = Buffer.byteLength(nextLine, "utf8") + 1
       while (postReserve + c > bytes && footerExtras.length) postReserve -= Buffer.byteLength(footerExtras.pop()!) + 1
       while (postReserve + c > bytes && fittedStale.length) postReserve -= Buffer.byteLength(fittedStale.pop()!) + 1
