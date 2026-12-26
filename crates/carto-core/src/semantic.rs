@@ -946,6 +946,13 @@ pub fn semantic_report_edges_filtered(
                         };
                         if is_root {
                             add_root(canonical_sym);
+                            if expression.is_none()
+                                && let Some(params) = fn_params.get(&canonical_sym)
+                            {
+                                for &param in params {
+                                    add_root(param);
+                                }
+                            }
                         }
                     }
                 }

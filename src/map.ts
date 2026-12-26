@@ -2409,6 +2409,12 @@ async function mapFull(
     automatic &&
     (intent === "architecture" ||
       intent === "routes" ||
+      intent === "config" ||
+      intent === "exports" ||
+      intent === "dependencies" ||
+      intent === "related" ||
+      intent === "debug" ||
+      intent === "extend" ||
       (targeted && (intent === "concept" || includeList.length || excludeList.length || terms.length > 1)))
   while (queue.length) {
     if (
@@ -2427,7 +2433,11 @@ async function mapFull(
         steps >= ceilingSteps &&
         steps < 512 &&
         ((intent === "architecture" && all) ||
-          (!hits.some((h) => h.kind === "decl" || h.kind === "architecture" || h.kind === "routes") &&
+          (intent === "routes" && !hits.some((h) => h.kind === "routes" && !h.symbol?.startsWith("react hook "))) ||
+          (intent !== "routes" &&
+            !hits.some(
+              (h) => h.kind === "decl" || h.kind === "architecture" || h.kind === "import" || h.kind === "config",
+            ) &&
             ![...conceptCandidates.values()].some((c) => c.included)))
       ) {
         steps = Math.min(512, steps + 64)
@@ -3717,9 +3727,11 @@ async function mapFull(
     signal.throwIfAborted()
   }
 
-  if (intent === "architecture" && !queue.length && !singleFile && all) {
+  if (intent === "architecture" && !singleFile && all && !resumed) {
     const subsystems = new Map<string, number>()
-    for (const rel of visited) {
+    const seenPaths = new Set<string>(visited)
+    for (const item of queue) seenPaths.add(item.path)
+    for (const rel of seenPaths) {
       const segs = rel.split("/")
       if (segs.length >= 3 && /^(?:src|lib|app|packages|apps|cmd)$/i.test(segs[0])) {
         const sub = `${segs[0]}/${segs[1]}`

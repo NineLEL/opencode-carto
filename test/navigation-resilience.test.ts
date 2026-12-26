@@ -602,6 +602,39 @@ test("self-named listing intents walk the full graph and intent no_matches hints
     expect(flow).toContain("STOP no_matches")
     expect(flow).not.toContain("match:'prefix'")
     expect(flow).toContain("value flow")
+
+    // flow without explicit expression traces parameter data flow automatically
+    await put(
+      root,
+      "src/lib/lyrics.ts",
+      "export function send(v: string) { return v }\nexport function startSyncedLyrics(track: string) { const clean = track; return send(clean) }\n",
+    )
+    const flowHit = await map(
+      root,
+      { intent: "flow", query: "startSyncedLyrics" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(flowHit).toContain("STOP complete")
+    expect(flowHit).toContain("assigned to")
+    expect(flowHit).toContain("passed to")
+
+    // routes detects member/named receivers (this.app.get, apiRouter.post) and scans past react hooks
+    await put(root, "src/a-hook.ts", "export function useHaptics() { return true }\n")
+    await put(
+      root,
+      "src/z-server.ts",
+      "export function register(apiRouter: any) { apiRouter.get('/api/health', () => {}) }\n",
+    )
+    const routes = await map(
+      root,
+      { intent: "routes", query: "routes" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(routes).toContain("route GET /api/health")
   } finally {
     await rm(root, { recursive: true, force: true })
   }

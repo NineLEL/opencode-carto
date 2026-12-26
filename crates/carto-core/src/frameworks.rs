@@ -29,7 +29,13 @@ macro_rules! re {
 }
 
 fn is_http_receiver(s: &str) -> bool {
-    matches!(s, "app" | "router" | "fastify" | "server" | "api" | "hono")
+    matches!(
+        s,
+        "app" | "router" | "fastify" | "server" | "api" | "hono" | "routes" | "express"
+    ) || s.ends_with("App")
+        || s.ends_with("Router")
+        || s.ends_with("Server")
+        || s.ends_with("Routes")
 }
 
 fn is_http_method(s: &str) -> bool {
@@ -95,8 +101,13 @@ impl<'a> Visit<'a> for FrameworkVisitor<'a> {
             Mode::Routes => {
                 if let Expression::StaticMemberExpression(member) = &node.callee {
                     let method = member.property.name.as_str();
-                    if let Expression::Identifier(recv) = &member.object
-                        && is_http_receiver(recv.name.as_str())
+                    let recv_name = match &member.object {
+                        Expression::Identifier(recv) => Some(recv.name.as_str()),
+                        Expression::StaticMemberExpression(inner) => Some(inner.property.name.as_str()),
+                        _ => None,
+                    };
+                    if let Some(recv) = recv_name
+                        && is_http_receiver(recv)
                         && is_http_method(method)
                         && let Some(arg) = node.arguments.first()
                     {
