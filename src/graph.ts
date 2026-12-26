@@ -31,6 +31,7 @@ type Call = {
 }
 export type GraphFile = {
   providers?: [string, string][]
+  instances?: [string, string][]
   classes?: { name: string; parent?: string; exports: string[]; contracts?: string[]; interface?: boolean }[]
   defaultClass?: string
   file: string

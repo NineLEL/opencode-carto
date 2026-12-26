@@ -221,6 +221,60 @@ pub fn analyze(
         found
     };
 
+    let resolve_instance_export = |file: &str, export_name: &str| -> Option<(&GraphFile, &str)> {
+        let mut pending: Vec<(String, String)> = vec![(file.to_string(), export_name.to_string())];
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut found: Option<(&GraphFile, &str)> = None;
+        while let Some((cur_file, cur_name)) = pending.pop() {
+            let key = id(&cur_file, &cur_name);
+            if !seen.insert(key) {
+                continue;
+            }
+            let Some(f) = by_file.get(cur_file.as_str()).copied() else {
+                continue;
+            };
+            if let Some((_, cls_name)) = f.instances.iter().find(|(exp, _)| exp == &cur_name) {
+                if let Some((prev_f, prev_c)) = found
+                    && (prev_f.file != f.file || prev_c != cls_name.as_str())
+                {
+                    return None;
+                }
+                found = Some((f, cls_name.as_str()));
+                continue;
+            }
+            let start = pending.len();
+            for imp in &f.imports {
+                if imp.reexport != Some(true) || imp.type_only == Some(true) {
+                    continue;
+                }
+                if let Some(binding) = imp.bindings.as_ref().and_then(|bs| {
+                    bs.iter()
+                        .find(|b| b.type_only != Some(true) && b.local == cur_name)
+                }) {
+                    pending.truncate(start);
+                    let Some(target) = imp.target.as_deref() else {
+                        return None;
+                    };
+                    if binding.original == "*" {
+                        return None;
+                    }
+                    pending.push((target.to_string(), binding.original.clone()));
+                    break;
+                }
+                if cur_name != "default"
+                    && let Some(target) = imp.target.as_deref()
+                    && imp.bindings.as_ref().is_some_and(|bs| {
+                        bs.iter()
+                            .any(|b| b.type_only != Some(true) && b.local == "*")
+                    })
+                {
+                    pending.push((target.to_string(), cur_name.clone()));
+                }
+            }
+        }
+        found
+    };
+
     let resolve_class = |source: &GraphFile, name: &str, typed: bool| {
             let mut file = by_file.get(source.file.as_str()).copied()?;
             let mut cls = file
@@ -339,24 +393,77 @@ pub fn analyze(
                 && (c.local.is_none() || c.annotated == Some(true))
                 && (c.class_name.is_some() || binding.map(|(_, o)| o) != Some("*"))
             {
-                let (source, target_cls) = if let Some(factory) = &c.factory {
-                    let Some((Some(path), orig)) = bindings.get(factory.as_str()) else { continue };
-                    let Some(key) = follow(path, orig) else { continue };
-                    let Some((sym, path)) = nodes.get(&key) else { continue };
-                    let Some(name) = sym.return_type.as_deref() else { continue };
-                    (by_file[path], name)
-                } else {
-                    (f, c.class_name.as_deref().or(c.receiver.as_deref()).unwrap_or(""))
-                };
-                let is_static = c.static_access.unwrap_or(c.class_name.is_none() && c.factory.is_none());
+                let (mut source, mut target_cls): (&GraphFile, String) =
+                    if let Some(factory) = &c.factory {
+                        if let Some((cls_local, method_name)) = factory.split_once('.') {
+                            let Some((member, owner_cls, res_file)) =
+                                method_owner(f, cls_local, method_name, true, false)
+                            else {
+                                continue;
+                            };
+                            let ret = nodes.get(&member).and_then(|(s, _)| s.return_type.clone());
+                            let Some(name) = ret.or_else(|| {
+                                (method_name == "getInstance").then_some(owner_cls)
+                            }) else {
+                                continue;
+                            };
+                            (by_file[res_file.as_str()], name)
+                        } else {
+                            let Some((Some(path), orig)) = bindings.get(factory.as_str()) else {
+                                continue;
+                            };
+                            let Some(key) = follow(path, orig) else {
+                                continue;
+                            };
+                            let Some((sym, path)) = nodes.get(&key) else {
+                                continue;
+                            };
+                            let Some(name) = sym.return_type.clone() else {
+                                continue;
+                            };
+                            (by_file[path], name)
+                        }
+                    } else {
+                        (
+                            f,
+                            c.class_name
+                                .as_deref()
+                                .or(c.receiver.as_deref())
+                                .unwrap_or("")
+                                .to_string(),
+                        )
+                    };
+                let mut is_static =
+                    c.static_access.unwrap_or(c.class_name.is_none() && c.factory.is_none());
                 let typed = c.annotated == Some(true);
-                let Some(declared) = method_owner(source, target_cls, &c.name, is_static, typed)
-                else {
-                    continue;
+                let declared = match method_owner(source, &target_cls, &c.name, is_static, typed) {
+                    Some(hit) => hit,
+                    None if is_static && c.class_name.is_none() && c.factory.is_none() => {
+                        let inst = if let Some((Some(tgt), orig)) = binding {
+                            resolve_instance_export(tgt, orig)
+                        } else {
+                            f.instances
+                                .iter()
+                                .find(|(exp, _)| exp == &target_cls)
+                                .map(|(_, cls)| (f, cls.as_str()))
+                        };
+                        let Some((inst_file, inst_cls)) = inst else {
+                            continue;
+                        };
+                        let Some(hit) = method_owner(inst_file, inst_cls, &c.name, false, false)
+                        else {
+                            continue;
+                        };
+                        source = inst_file;
+                        target_cls = inst_cls.to_string();
+                        is_static = false;
+                        hit
+                    }
+                    None => continue,
                 };
                 let mut targets = vec![(declared, typed.then_some("declared"))];
                 if typed && !is_static && intent != "references"
-                    && let Some((file, cls)) = resolve_class(source, target_cls, true)
+                    && let Some((file, cls)) = resolve_class(source, &target_cls, true)
                 {
                     for (child_file, child) in dispatch.candidates(file, cls) {
                         if let Some(candidate) = method_owner(child_file, &child.name, &c.name, false, false)

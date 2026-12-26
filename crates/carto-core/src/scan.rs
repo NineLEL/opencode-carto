@@ -117,6 +117,8 @@ pub struct ClassInfo {
 pub struct GraphFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub classes: Option<Vec<ClassInfo>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2089,6 +2091,7 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
         decls,
         graph: GraphFile {
             providers: Vec::new(),
+            instances: Vec::new(),
             classes: None,
             default_class: None,
             file: file.to_string(),

@@ -16,12 +16,16 @@ pub(super) struct Receivers<'s, 'a> {
     semantic: &'s Semantic<'a>,
     fields: HashMap<(String, bool, String), String>,
     methods: HashMap<(String, bool), usize>,
+    static_returns: HashMap<(String, String), String>,
 }
 
 impl<'s, 'a> Receivers<'s, 'a> {
     pub(super) fn new(
         semantic: &'s Semantic<'a>,
         defs: &HashMap<u32, usize>,
+        aliases: &HashMap<String, Vec<String>>,
+        top_level_decls: &[usize],
+        decls: &[crate::scan::DeclEntry],
         graph: &mut GraphFile,
     ) -> Self {
         let mut this = Self {
@@ -29,6 +33,7 @@ impl<'s, 'a> Receivers<'s, 'a> {
             semantic,
             fields: HashMap::new(),
             methods: HashMap::new(),
+            static_returns: HashMap::new(),
         };
         for (idx, sym) in graph.symbols.iter().enumerate() {
             if let Some(is_static) = sym.static_member {
@@ -38,6 +43,14 @@ impl<'s, 'a> Receivers<'s, 'a> {
                     .or_insert(idx);
             }
         }
+        let exported_top: std::collections::HashSet<&str> = top_level_decls
+            .iter()
+            .filter_map(|&idx| {
+                let d = &decls[idx].decl;
+                d.exported.then_some(d.name.as_str())
+            })
+            .collect();
+        let mut top_instances: Vec<(String, String)> = Vec::new();
         for node in semantic.nodes().iter() {
             match node.kind() {
                 AstKind::CallExpression(call) if this.events.len() < 1024 => {
@@ -92,6 +105,21 @@ impl<'s, 'a> Receivers<'s, 'a> {
                                     }
                                 }
                             }
+                            ClassElement::MethodDefinition(m) => {
+                                if let Some(idx) = defs.get(&m.span.start) {
+                                    let ret = this.annotation(m.value.return_type.as_deref());
+                                    if m.r#static
+                                        && let Some(ref ret_cls) = ret
+                                        && let PropertyKey::StaticIdentifier(method_id) = &m.key
+                                    {
+                                        this.static_returns.insert(
+                                            (id.name.to_string(), method_id.name.to_string()),
+                                            ret_cls.clone(),
+                                        );
+                                    }
+                                    graph.symbols[*idx].return_type = ret;
+                                }
+                            }
                             ClassElement::PropertyDefinition(p) => {
                                 if let PropertyKey::StaticIdentifier(field) = &p.key
                                     && let Some(name) =
@@ -112,6 +140,13 @@ impl<'s, 'a> Receivers<'s, 'a> {
                         graph.symbols[*idx].return_type = this.annotation(f.return_type.as_deref());
                     }
                 }
+                AstKind::ExportDefaultDeclaration(ed) if graph.instances.len() < 256 => {
+                    if let Some(expr) = ed.declaration.as_expression()
+                        && let Some(cls) = this.instance_expr(expr)
+                    {
+                        graph.instances.push(("default".to_string(), cls));
+                    }
+                }
                 AstKind::VariableDeclarator(v) => {
                     if graph.providers.len() < 256
                         && let Some(Expression::NewExpression(n)) = &v.init
@@ -122,11 +157,41 @@ impl<'s, 'a> Receivers<'s, 'a> {
                     {
                         graph.providers.push((token, implementation));
                     }
+                    if let BindingPattern::BindingIdentifier(var_id) = &v.id
+                        && let Some(sym) = var_id.symbol_id.get()
+                        && this.module_name(sym).is_some()
+                        && !semantic.scoping().symbol_is_mutated(sym)
+                        && let Some(cls) = v
+                            .init
+                            .as_ref()
+                            .and_then(|init| this.instance_expr(init))
+                            .or_else(|| this.annotation(v.type_annotation.as_deref()))
+                    {
+                        top_instances.push((var_id.name.to_string(), cls));
+                    }
                     if let Some(idx) = defs.get(&v.span.start) {
                         graph.symbols[*idx].return_type = this.function_result(v);
                     }
                 }
                 _ => {}
+            }
+        }
+        for (var_name, cls) in top_instances {
+            if graph.instances.len() >= 256 {
+                break;
+            }
+            if exported_top.contains(var_name.as_str()) {
+                graph.instances.push((var_name.clone(), cls.clone()));
+            }
+            if let Some(als) = aliases.get(&var_name) {
+                for alias in als {
+                    if graph.instances.len() >= 256 {
+                        break;
+                    }
+                    if !graph.instances.iter().any(|(k, _)| k == alias) {
+                        graph.instances.push((alias.clone(), cls.clone()));
+                    }
+                }
             }
         }
         this
@@ -184,6 +249,59 @@ impl<'s, 'a> Receivers<'s, 'a> {
         }
     }
 
+    fn instance_expr(&self, expr: &Expression<'_>) -> Option<String> {
+        match unwrap_callee(expr) {
+            Expression::NewExpression(n) => {
+                let Expression::Identifier(id) = unwrap_callee(&n.callee) else {
+                    return None;
+                };
+                let Target::Instance(cls, _) = self.constructed(id.reference_id())? else {
+                    return None;
+                };
+                Some(cls)
+            }
+            Expression::CallExpression(c) => match unwrap_callee(&c.callee) {
+                Expression::StaticMemberExpression(mem) => {
+                    let Expression::Identifier(id) = unwrap_callee(&mem.object) else {
+                        return None;
+                    };
+                    match self.static_factory(id.reference_id(), mem.property.name.as_str())? {
+                        Target::Instance(cls, _) => Some(cls),
+                        Target::Factory(spec) if mem.property.name.as_str() == "getInstance" => {
+                            spec.split('.').next().map(|s| s.to_string())
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn static_factory(&self, class_ref: ReferenceId, method: &str) -> Option<Target> {
+        let sym = self.symbol(class_ref)?;
+        match self.declaration(sym) {
+            AstKind::Class(_) => {
+                let cls = self.module_name(sym)?;
+                if let Some(ret) = self.static_returns.get(&(cls.clone(), method.to_string())) {
+                    return Some(Target::Instance(ret.clone(), true));
+                }
+                if method == "getInstance"
+                    && self.methods.contains_key(&(format!("{cls}.{method}"), true))
+                {
+                    return Some(Target::Instance(cls, false));
+                }
+                None
+            }
+            AstKind::ImportSpecifier(_) | AstKind::ImportDefaultSpecifier(_) => {
+                let cls = self.module_name(sym)?;
+                Some(Target::Factory(format!("{cls}.{method}")))
+            }
+            _ => None,
+        }
+    }
+
     fn factory(&self, reference: ReferenceId) -> Option<Target> {
         let sym = self.symbol(reference)?;
         let name = match self.declaration(sym) {
@@ -224,6 +342,7 @@ impl<'s, 'a> Receivers<'s, 'a> {
         let mut reference = match obj {
             MemberObj::NewIdent(r) => return self.constructed(r),
             MemberObj::Factory(r) => return self.factory(r),
+            MemberObj::StaticFactory(r, method) => return self.static_factory(r, &method),
             MemberObj::Field(field) => {
                 let (class, is_static) = enclosing?;
                 return Some(Target::Instance(
@@ -253,15 +372,24 @@ impl<'s, 'a> Receivers<'s, 'a> {
                             };
                             return self.constructed(id.reference_id());
                         }
-                        Expression::CallExpression(c) => {
-                            let Expression::Identifier(id) = unwrap_callee(&c.callee) else {
-                                return None;
-                            };
-                            if id.name == "require" {
-                                return Some(Target::Static);
+                        Expression::CallExpression(c) => match unwrap_callee(&c.callee) {
+                            Expression::Identifier(id) => {
+                                if id.name == "require" {
+                                    return Some(Target::Static);
+                                }
+                                return self.factory(id.reference_id());
                             }
-                            return self.factory(id.reference_id());
-                        }
+                            Expression::StaticMemberExpression(mem) => {
+                                let Expression::Identifier(id) = unwrap_callee(&mem.object) else {
+                                    return None;
+                                };
+                                return self.static_factory(
+                                    id.reference_id(),
+                                    mem.property.name.as_str(),
+                                );
+                            }
+                            _ => return None,
+                        },
                         _ => return None,
                     }
                 }

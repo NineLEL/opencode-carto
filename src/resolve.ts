@@ -88,13 +88,6 @@ export async function resolveModule(
   if (specifier.startsWith("./") || specifier.startsWith("../")) {
     const dir = dirname(join(base, fromFile))
     candidates.push(join(dir, specifier))
-    // Support TS ESM ".js" -> ".ts" mapping
-    if (/\.[cm]?js$/i.test(specifier)) {
-      const bare = specifier.replace(/\.[cm]?js$/i, "")
-      if (specifier.endsWith(".mjs")) candidates.push(join(dir, bare + ".mts"))
-      if (specifier.endsWith(".cjs")) candidates.push(join(dir, bare + ".cts"))
-      candidates.push(join(dir, bare + ".ts"), join(dir, bare + ".tsx"))
-    }
   } else if (tsPaths) {
     for (const entry of tsPaths.paths) {
       const star = entry.pattern.indexOf("*")
@@ -116,8 +109,22 @@ export async function resolveModule(
     }
   }
   for (const abs of candidates) {
-    for (const ext of PROBE_EXTS) {
-      const hit = await probeFile(base, abs + ext, allow, confirmed)
+    const exact = await probeFile(base, abs, allow, confirmed)
+    if (exact) return exact
+    // Support TS ESM ".js" -> ".ts" mapping before probing suffixed or index paths.
+    if (/\.[cm]?js$/i.test(abs)) {
+      const bare = abs.replace(/\.[cm]?js$/i, "")
+      const remaps: string[] = []
+      if (abs.endsWith(".mjs")) remaps.push(bare + ".mts")
+      if (abs.endsWith(".cjs")) remaps.push(bare + ".cts")
+      remaps.push(bare + ".ts", bare + ".tsx")
+      for (const remapped of remaps) {
+        const hit = await probeFile(base, remapped, allow, confirmed)
+        if (hit) return hit
+      }
+    }
+    for (let i = 1; i < PROBE_EXTS.length; i++) {
+      const hit = await probeFile(base, abs + PROBE_EXTS[i], allow, confirmed)
       if (hit) return hit
     }
     for (const idx of INDEX_FILES) {

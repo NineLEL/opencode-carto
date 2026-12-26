@@ -13,19 +13,33 @@ export function prepareQuery(input: Query, meta?: CursorMeta): Query {
     const parsed = interpret({ query: input.query })
     if (parsed.intent === input.intent && (!input.to || !parsed.to || input.to === parsed.to)) {
       input = { ...parsed, ...input, query: parsed.query }
-    } else if (input.intent === "path" && parsed.intent === "callers" && (!input.to || input.to === parsed.query)) {
-      // A caller question supplies a destination only. Preserve every incoming
-      // site rather than guessing which caller the user meant as the source.
+    } else if (
+      input.intent === "path" &&
+      (parsed.intent === "callers" || parsed.intent === "trace") &&
+      (!input.to || input.to === parsed.query)
+    ) {
+      // A caller or trace question supplies a destination only. Preserve incoming
+      // sites rather than guessing which caller the user meant as the source.
       input = {
         ...input,
-        intent: "callers",
+        intent: parsed.intent,
         query: parsed.query,
         match: input.match ?? "exact",
         targetFile: input.toFile ?? input.targetFile,
       }
-    } else if (input.intent === "module-path") {
+    } else if (input.intent === "path" || input.intent === "module-path") {
       const pair = /^\s*(?:from\s+)?(\S+)\s*(?:→|->|\s+to\s+)\s*(\S+)\s*$/i.exec(input.query)
-      if (pair && !input.to && !input.toFile) input = { ...input, query: pair[1], toFile: pair[2] }
+      if (pair) {
+        const from = pair[1].replace(/^`|`$/g, "").replace(/\(\)$/, "")
+        const dest = pair[2].replace(/^`|`$/g, "").replace(/\(\)$/, "")
+        if (input.intent === "module-path") {
+          if ((!input.to || input.to === dest) && (!input.toFile || input.toFile === dest)) {
+            input = { ...input, query: from, ...(input.to || input.toFile ? {} : { toFile: dest }) }
+          }
+        } else if (!input.to || input.to === dest) {
+          input = { ...input, query: from, to: input.to ?? dest }
+        }
+      }
     }
   }
   return native.prepareQuery(input, meta ?? null) ?? input

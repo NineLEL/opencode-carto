@@ -348,6 +348,102 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         meta?.intent === "impact" ||
         meta?.intent === "dependents" ||
         relationshipIntent(meta?.intent)
+      let verifyDir: ((absDir: string, relDir: string) => Promise<string | undefined>) | undefined
+      const getVerifyDir = () => {
+        if (verifyDir) return verifyDir
+        const rawIntent = input.intent ?? (meta?.intent as Intent | undefined) ?? "understand"
+        const dirIntent: Intent = rawIntent !== "exact" && validIntents.has(rawIntent) ? rawIntent : "understand"
+        const rawDirExt = input.ext ?? meta?.ext
+        const dirExts = new Set(
+          (rawDirExt?.length ? rawDirExt : (config.languages ?? []))
+            .map((e) => e.trim().replace(/^\./, "").toLowerCase())
+            .filter((e) => /^[a-z0-9]{1,12}$/.test(e)),
+        )
+        const dirIncludes = (input.include ?? meta?.include ?? []).slice(0, 12)
+        const dirExcludes = [...(config.exclude ?? []), ...(input.exclude ?? meta?.exclude ?? [])].slice(0, 24)
+        const dirScope = (validateScope(input.scope ?? meta?.scope) ?? []).join("/")
+        const dirFilter = new native.NativePathFilter(dirIncludes, dirExcludes, [...dirExts], dirScope || null)
+        for (const rule of resumed.ignoreRules ?? []) {
+          dirFilter.addIgnoreRule({
+            pattern: rule.pattern,
+            dirOnly: rule.dirOnly,
+            negate: rule.negate,
+            prefix: rule.prefix,
+          })
+        }
+        const dirSubtree = (pattern: string) => /^\/?([\w.@$-]+(?:\/[\w.@$-]+)*)\/\*\*$/.exec(pattern)?.[1]
+        const dirRoots = dirIncludes.map(dirSubtree)
+        const dirExcludedTrees = new Set(dirExcludes.map(dirSubtree))
+        const dirEligible = (p: string, d: boolean) => {
+          if (d && dirExcludedTrees.has(p)) return false
+          if (
+            d &&
+            dirRoots.length &&
+            !dirRoots.some((r) => !r || r === p || r.startsWith(p + "/") || p.startsWith(r + "/"))
+          )
+            return false
+          return dirFilter.isEligible(p, d)
+        }
+        const dirKinds = new Set((input.kind ?? meta?.kind ?? []).map((k) => k.trim().toLowerCase()).filter(Boolean))
+        const dirExported = Boolean(input.exported ?? meta?.exported) || dirIntent === "exports"
+        const dirDiscovery =
+          dirIntent === "understand" ||
+          dirIntent === "extend" ||
+          dirIntent === "debug" ||
+          dirIntent === "test" ||
+          dirIntent === "concept"
+        const dirZoom = input.zoom ?? meta?.zoom ?? 1
+        const dirOpts = {
+          intent: dirIntent,
+          eligible: dirEligible,
+          layout: dirZoom === 0 && (dirDiscovery || dirIntent === "architecture"),
+          semantic: semanticIntents.includes(dirIntent as (typeof semanticIntents)[number]),
+          context: dirIntent === "context",
+          relationships: relationshipIntent(dirIntent) && !dirKinds.size && !dirExported,
+        }
+        verifyDir = (absDir, relDir) => dirEligibleSignature(absDir, relDir, dirOpts)
+        return verifyDir
+      }
+      const snapshotBatch: [string, PathSnapshot][] = []
+      const verifySnapshotBatch = async () => {
+        if (options?.checkMany)
+          await authorizeGroup(
+            "glob",
+            snapshotBatch.map(([path]) => path),
+          )
+        const current = await Promise.all(
+          snapshotBatch.map(([path, saved]) => snapshot(path, saved.entries !== undefined)),
+        )
+        signal.throwIfAborted()
+        for (let i = 0; i < snapshotBatch.length; i++) {
+          const [path, saved] = snapshotBatch[i]
+          const now = current[i]
+          const unchanged =
+            now.entries === saved.entries &&
+            now.mtimeMs === saved.mtimeMs &&
+            now.size === saved.size &&
+            (saved.ctimeMs === undefined || now.ctimeMs === saved.ctimeMs)
+          if (unchanged) continue
+          if (
+            !deepCheck &&
+            saved.entries === undefined &&
+            saved.eligible !== undefined &&
+            saved.dirPath !== undefined &&
+            now.mtimeMs !== -1
+          ) {
+            const sig = await getVerifyDir()(path, saved.dirPath)
+            signal.throwIfAborted()
+            if (sig === saved.eligible) {
+              saved.mtimeMs = now.mtimeMs
+              saved.size = now.size
+              saved.ctimeMs = now.ctimeMs
+              continue
+            }
+          }
+          return false
+        }
+        return true
+      }
       for (const [path, saved] of resumed.snapshots ?? []) {
         // Completed discovery rows are immutable. Recheck retained results and
         // directory membership; a graph must revalidate every contributing file.
@@ -359,15 +455,14 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           resumed.stamps?.get(normalizePosix(relative(base, path)))?.absPath === path
         )
           continue
-        const current = await snapshotPath(path, saved.entries !== undefined)
-        if (
-          current.entries !== saved.entries ||
-          current.mtimeMs !== saved.mtimeMs ||
-          current.size !== saved.size ||
-          (saved.ctimeMs !== undefined && current.ctimeMs !== saved.ctimeMs)
-        )
-          return stopEarly("stale_cursor")
+        if (!options?.checkMany) await authorize("glob", path)
+        snapshotBatch.push([path, saved])
+        if (snapshotBatch.length === 16 || saved.entries !== undefined) {
+          if (!(await verifySnapshotBatch())) return stopEarly("stale_cursor")
+          snapshotBatch.length = 0
+        }
       }
+      if (snapshotBatch.length && !(await verifySnapshotBatch())) return stopEarly("stale_cursor")
       const reads = new Set(resumed.graph?.map((f) => f.file))
       for (const file of resumed.windows?.keys() ?? []) reads.add(file)
       if (graphPage) for (const path of resumed.stamps?.keys() ?? []) reads.add(path)
@@ -1207,14 +1302,17 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       }
       let count = 0
       const children: { name: string; directory: boolean; file: boolean }[] = []
+      const keptEligible: [string, boolean][] = []
       const offset = item.offset ?? 0
       const batch = 2048
+      let dirSplit = false
       for await (const child of await opendir(full)) {
         signal.throwIfAborted()
         if (++count <= offset) continue
         if (count > offset + batch) {
           out.push({ ...item, offset: offset + batch, score: Number.MIN_SAFE_INTEGER, priority: 0 })
           produced++
+          dirSplit = true
           note("directory_batches")
           break
         }
@@ -1237,6 +1335,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           continue
         }
         if (!directory && child.file && metadata(path)) {
+          keptEligible.push([child.name, false])
           produced++
           continue
         }
@@ -1250,6 +1349,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           note("non_js_ts")
           continue
         }
+        keptEligible.push([child.name, directory])
         const changedBoost = changedFiles.has(path) ? 20 : 0
         const coCount = !directory ? (coChanged.get(path) ?? 0) : 0
         const coBoost = coCount > 0 ? Math.min(30, coCount * 10) : 0
@@ -1309,6 +1409,14 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         if (directory || !layout) {
           out.push({ path, directory, score: priority, priority: prioritize(path, directory) })
           produced++
+        }
+      }
+      if (!item.offset && !dirPartial && !dirSplit && !deepCheck) {
+        const dirSnap = negSnapshots.get(full)
+        if (dirSnap) {
+          keptEligible.sort(([a], [b]) => compare(a, b))
+          dirSnap.dirPath = item.path
+          dirSnap.eligible = hashContent(JSON.stringify(keptEligible))
         }
       }
       if (cacheEnabled && !resumed && recordHits && !dirPartial && produced === 0 && !useGraph) {
@@ -1588,11 +1696,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const expandGraph = automatic && graphBudget
     const warm =
       automatic && useGraph && cacheEnabled && !sampled && !store && !usePersistent && !deepCheck && !input.since
-        ? graphSnapshot(
-            base,
-            options?.session,
-            JSON.stringify([scopePath, config, includeList, excludeList, [...exts], readLimit]),
-          )
+        ? graphSnapshot(base, options?.session)
         : undefined
     // A prior page already validated its own file identities. Keep its syntax
     // records available to other intents even when the graph needs a cursor.
@@ -2244,6 +2348,14 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       // Keep permission requests sequential. Batch only the authorized metadata
       // reads; directory listings for deep checks stay bounded to one at a time.
       const batch: [string, PathSnapshot][] = []
+      const dirOpts = {
+        intent,
+        eligible,
+        layout,
+        semantic: Boolean(semantic),
+        context,
+        relationships,
+      }
       const unchanged = async () => {
         if (options?.checkMany)
           await authorizeGroup(
@@ -2252,15 +2364,34 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           )
         const current = await Promise.all(batch.map(([path, saved]) => snapshot(path, saved.entries !== undefined)))
         signal.throwIfAborted()
-        return current.every((now, i) => {
-          const saved = batch[i][1]
-          return (
+        for (let i = 0; i < batch.length; i++) {
+          const [path, saved] = batch[i]
+          const now = current[i]
+          const same =
             now.entries === saved.entries &&
             now.mtimeMs === saved.mtimeMs &&
             now.size === saved.size &&
             (saved.ctimeMs === undefined || now.ctimeMs === saved.ctimeMs)
-          )
-        })
+          if (same) continue
+          if (
+            !deepCheck &&
+            saved.entries === undefined &&
+            saved.eligible !== undefined &&
+            saved.dirPath !== undefined &&
+            now.mtimeMs !== -1
+          ) {
+            const sig = await dirEligibleSignature(path, saved.dirPath, dirOpts)
+            signal.throwIfAborted()
+            if (sig === saved.eligible) {
+              saved.mtimeMs = now.mtimeMs
+              saved.size = now.size
+              saved.ctimeMs = now.ctimeMs
+              continue
+            }
+          }
+          return false
+        }
+        return true
       }
       for (const [path, saved] of negSnapshots) {
         if (!options?.checkMany) await authorize("glob", path)
@@ -2271,9 +2402,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
       }
       if (batch.length && !(await unchanged())) return stopEarly("stale_cursor")
-      if (!partial && !retry.size && !resumed) warm?.publish()
+      if (!partial && !retry.size && !resumed) warm?.publish(false)
     }
-    if (queue.length || resumed || partial) warm?.publish()
+    if (queue.length || resumed || partial) warm?.publish(true)
     let clarification =
       resumed?.ambiguity ??
       (!queue.length && graph.length && matchMode === "exact"
@@ -2402,19 +2533,34 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       }
       const endpoint = (raw: string) => {
         const path = normalizePosix(raw.trim()).replace(/^\.\//, "")
+        if (!path) return undefined
         if (graph.some((f) => f.file === path)) return path
         const stem = (file: string) => file.replace(/\.[cm]?[jt]sx?$/i, "")
-        const candidates = graph.filter(
-          (f) => f.file.endsWith("/" + path) || stem(f.file) === stem(path) || stem(f.file).endsWith("/" + stem(path)),
-        )
-        if (candidates.length > 1) clarification = "Ambiguous module; use repository-relative paths"
+        const match = (file: string, target: string) =>
+          file === target ||
+          file.endsWith("/" + target) ||
+          stem(file) === stem(target) ||
+          stem(file).endsWith("/" + stem(target))
+        let candidates = graph.filter((f) => match(f.file, path))
+        if (!candidates.length) {
+          const lower = path.toLowerCase()
+          candidates = graph.filter((f) => match(f.file.toLowerCase(), lower))
+        }
+        if (candidates.length > 1) {
+          const primary = candidates.filter((f) => !supportingFile(f.file))
+          if (primary.length === 1) return primary[0].file
+          clarification = `Ambiguous module (${candidates
+            .slice(0, 3)
+            .map((c) => c.file)
+            .join(", ")}); use repository-relative paths`
+        }
         return candidates.length === 1 ? candidates[0].file : undefined
       }
       const fromFile = intent === "module-path" ? endpoint(cursorMeta.targetFile ?? input.query) : undefined
       const endFile = intent === "module-path" ? endpoint(cursorMeta.toFile ?? cursorMeta.to ?? "") : undefined
       const listCycles =
         intent === "cycles" &&
-        /^(?:(?:find|show|list) )?(?:all )?(?:(?:import|module|dependency) )?(?:cycles?|circular dependencies|circular imports|all)\??$/i.test(
+        /^(?:(?:find|show|list|check|detect) )?(?:all )?(?:(?:import|module|dependency) )?(?:cycles?|circular(?: (?:dependencies|imports))?|all)\??$/i.test(
           input.query.trim(),
         )
       if (intent === "cycles") {
@@ -2443,97 +2589,141 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         clarification =
           !fromFile || !endFile
             ? "Module endpoint missing from scanned files; check paths and filters"
-            : `No static import path within ${depth} hops; check dynamic loading and aliases`
+            : `No static import path from ${fromFile} to ${endFile} within ${depth} hops; check dynamic loading and aliases`
       for (const edge of edges) hits.push(edge)
       if (intent === "path" && !edges.length && !clarification && !retry.size && !wildcard && cursorMeta.to) {
         const start = input.query.trim()
         const destination = cursorMeta.to
         const accepts = (file: GraphFile) => !cursorMeta.targetFile || file.file === cursorMeta.targetFile
+        const acceptsTo = (file: GraphFile) => !cursorMeta.toFile || file.file === cursorMeta.toFile
+        const fileStem = (file: string) =>
+          file
+            .split("/")
+            .at(-1)
+            ?.replace(/\.[cm]?[jt]sx?$/i, "") ?? ""
+        const pickUnique = (list: GraphFile[]) => {
+          if (list.length <= 1) return list
+          const primary = list.filter((f) => !supportingFile(f.file))
+          return primary.length === 1 ? primary : list
+        }
+        const matchFilesByStem = (name: string, filter: (f: GraphFile) => boolean) => {
+          const norm = normalizePosix(name).replace(/^\.\//, "")
+          const baseName = fileStem(norm)
+          if (!baseName) return []
+          let found = graph.filter((f) => filter(f) && (f.file === norm || fileStem(f.file) === baseName))
+          if (!found.length) {
+            const lower = baseName.toLowerCase()
+            found = graph.filter((f) => filter(f) && fileStem(f.file).toLowerCase() === lower)
+          }
+          return pickUnique(found)
+        }
         const named = graph.some(
           (f) => accepts(f) && f.calls.some((c) => c.owner === start || c.owner.endsWith(`.${start}`)),
         )
-        // Discord-style event modules often export execute() from messageCreate.ts.
-        // A filename is a hint only. Require a real path from the handler.
-        const handlers = named
-          ? []
-          : graph.filter(
-              (f) =>
-                accepts(f) &&
-                f.file
-                  .split("/")
-                  .at(-1)
-                  ?.replace(/\.[cm]?[jt]sx?$/i, "") === start &&
-                f.calls.some((c) => /(?:^|\.)execute$/.test(c.owner)),
-            )
+        // Event/command modules often name the file after the event (messageCreate.ts)
+        // and export execute(), run(), default, or top-level listener calls.
+        const handlers = matchFilesByStem(start, (f) => accepts(f) && f.calls.length > 0)
         const origin = handlers.length === 1 ? handlers[0].file : undefined
-        const classes = graph.filter(
-          (f) =>
-            (!cursorMeta.toFile || f.file === cursorMeta.toFile) &&
-            f.classes?.some((c) => c.name === destination && !c.interface),
+        const originHasExecute = origin ? handlers[0].calls.some((c) => /(?:^|\.)execute$/.test(c.owner)) : false
+        let classes = pickUnique(
+          graph.filter((f) => acceptsTo(f) && f.classes?.some((c) => c.name === destination && !c.interface)),
         )
+        if (!classes.length) {
+          const lower = destination.toLowerCase()
+          classes = pickUnique(
+            graph.filter((f) => acceptsTo(f) && f.classes?.some((c) => c.name.toLowerCase() === lower && !c.interface)),
+          )
+        }
+        const destClassName =
+          classes.length === 1
+            ? (classes[0].classes?.find((c) => c.name.toLowerCase() === destination.toLowerCase() && !c.interface)
+                ?.name ?? destination)
+            : destination
+        const destFiles = classes.length ? classes : matchFilesByStem(destination, acceptsTo)
+        const destFile = destFiles.length === 1 ? destFiles[0].file : undefined
         const methods =
           classes.length === 1
             ? classes[0].symbols
-                .filter((s) => s.name.startsWith(destination + ".") && s.staticMember !== undefined)
+                .filter((s) => s.name.startsWith(destClassName + ".") && s.staticMember !== undefined)
                 .map((s) => s.name)
             : []
-        const goals = origin ? [destination] : []
-        const routes = goals
-          .map((to) =>
-            analyze(
-              graph,
-              "path",
-              origin ? (s) => s === "execute" : graphMatch,
-              depth,
-              changedFiles,
-              false,
-              origin ?? cursorMeta.targetFile,
-              kinds,
-              exportedOnly,
-              { to, toFile: to === destination ? cursorMeta.toFile : classes[0].file, signal },
-            ),
-          )
-          .filter((route) => route.length)
-          .sort((a, b) => a.length - b.length)
-        // Retain only a connected chain of calls to a method of the unique
-        // destination class. Receiver resolution may be heuristic at any hop.
-        if (!routes.length && (methods.length || origin)) {
-          const tree = analyze(
-            graph,
-            "call-tree",
-            origin ? (s) => s === "execute" : graphMatch,
-            depth,
-            changedFiles,
-            false,
-            origin ?? cursorMeta.targetFile,
-            kinds,
-            exportedOnly,
-            { signal },
-          )
-          const goals = new Set(methods.map((method) => `${classes[0].file}:${method}`))
-          if (origin)
-            for (const f of graph)
-              if (!cursorMeta.toFile || f.file === cursorMeta.toFile)
-                for (const s of f.symbols) if (s.name === destination) goals.add(`${f.file}:${s.name}`)
-          const reached = new Map<string, typeof tree>()
-          for (const edge of tree.sort((a, b) => (a.hop ?? 1) - (b.hop ?? 1))) {
-            if (!edge.target || !edge.hop) continue
-            const prefix = edge.hop === 1 ? [] : reached.get(`${edge.file}:${edge.symbol}`)
-            if (!prefix || prefix.length !== edge.hop - 1) continue
-            const path = [...prefix, edge]
-            if (goals.has(edge.target)) {
-              routes.push(path)
+        const originExported = origin
+          ? new Set(handlers[0].symbols.filter((s) => s.exported || s.default).map((s) => s.name))
+          : new Set<string>()
+        const originRoots = origin
+          ? originHasExecute
+            ? [(s: string) => s === "execute"]
+            : originExported.size
+              ? [(s: string) => originExported.has(s)]
+              : [(s: string) => s === "<module>"]
+          : []
+        const routes: ReturnType<typeof analyze>[] = []
+        if (origin) {
+          for (const rootMatch of originRoots) {
+            const found = analyze(graph, "path", rootMatch, depth, changedFiles, false, origin, kinds, exportedOnly, {
+              to: destination,
+              toFile: cursorMeta.toFile,
+              signal,
+            })
+            if (found.length) {
+              routes.push(found)
               break
             }
-            if (!reached.has(edge.target)) reached.set(edge.target, path)
+          }
+        }
+        // Retain only a connected chain of calls to a method, constructor, or
+        // exported symbol in the unique destination class/module. Receiver
+        // resolution may be heuristic at any hop.
+        if (!routes.length && (methods.length || origin || destFile)) {
+          const goals = new Set(methods.map((method) => `${classes[0].file}:${method}`))
+          if (classes.length === 1) goals.add(`${classes[0].file}:${destClassName}`)
+          if (destFile) {
+            for (const s of destFiles[0].symbols) {
+              if (s.exported || s.name === destination || s.name.startsWith(destClassName + "."))
+                goals.add(`${destFile}:${s.name}`)
+            }
+          }
+          if (origin)
+            for (const f of graph)
+              if (acceptsTo(f)) for (const s of f.symbols) if (s.name === destination) goals.add(`${f.file}:${s.name}`)
+          if (goals.size) {
+            const attempts: [(s: string) => boolean, string | undefined][] = []
+            if (named) attempts.push([graphMatch, cursorMeta.targetFile])
+            for (const rootMatch of originRoots) attempts.push([rootMatch, origin])
+            for (const [rootMatch, fromTarget] of attempts) {
+              const tree = analyze(
+                graph,
+                "call-tree",
+                rootMatch,
+                depth,
+                changedFiles,
+                false,
+                fromTarget,
+                kinds,
+                exportedOnly,
+                { signal },
+              )
+              const reached = new Map<string, typeof tree>()
+              for (const edge of tree.sort((a, b) => (a.hop ?? 1) - (b.hop ?? 1))) {
+                if (!edge.target || !edge.hop) continue
+                const prefix = edge.hop === 1 ? [] : reached.get(`${edge.file}:${edge.symbol}`)
+                if (!prefix || prefix.length !== edge.hop - 1) continue
+                const path = [...prefix, edge]
+                if (goals.has(edge.target)) {
+                  routes.push(path)
+                  break
+                }
+                if (!reached.has(edge.target)) reached.set(edge.target, path)
+              }
+              if (routes.length) break
+            }
           }
         }
         if (routes.length) {
           for (const edge of routes[0])
             hits.push({ ...edge, conf: "H", text: edge.text.replace(/^R /, "H ") + " (inferred endpoint)" })
           clarification = "Endpoint inferred from a handler file or class member; verify the named endpoints"
-        } else if (origin && classes.length === 1 && origin !== classes[0].file && !kinds.size && !exportedOnly) {
-          const end = classes[0].file
+        } else if (origin && destFile && origin !== destFile && !kinds.size && !exportedOnly) {
           const imports = analyze(
             graph,
             "module-path",
@@ -2544,14 +2734,14 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             origin,
             new Set(),
             false,
-            { to: end, toFile: end, signal },
+            { to: destFile, toFile: destFile, signal },
           )
           for (const edge of imports)
             hits.push({ ...edge, conf: "H", text: edge.text.replace(/^R /, "H ") + " (import only)" })
           clarification = imports.length
             ? "Import chain only; runtime calls unverified"
-            : "No static route between handler and class; check runtime registration or injected receivers"
-        } else if (classes.length || handlers.length)
+            : `No static route between ${origin} and ${destFile}; check runtime registration or injected receivers`
+        } else if (classes.length || handlers.length || destFiles.length)
           clarification =
             "No resolved path. Specify the handler and Class.method with targetFile/toFile, or trace the destination."
       }
@@ -2655,8 +2845,6 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       if (clarification) return clarification
       if (intent === "cycles" && !sorted.length && (stop === "partial" || stop === "no_matches"))
         return `${partial ? "Incomplete scan" : "No matching static value-import cycles"}: ${fileCount} files, ${diagnostics.value_edges ?? 0} local value edges, ${unresolved} unresolved imports. Type-only imports excluded.`
-      if (intent === "cycles" && stop === "no_matches")
-        return `No matching static value-import cycles in ${fileCount} files; ${unresolved} unresolved imports. Type-only imports excluded.`
       if (stop === "output")
         return bytes < 2048
           ? "Resume with the same query and cursor; increase bytes for more rows"
@@ -3102,23 +3290,95 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 // Share immutable, unresolved graph records between queries. Rebuild the file
 // list and import targets each time so additions, aliases and permissions apply.
 const graphs = new Map<string, Map<string, GraphFile>>()
-function graphSnapshot(base: string, session: string | undefined, filters: string) {
-  const id = JSON.stringify([base, session, filters])
+function graphSnapshot(base: string, session: string | undefined) {
+  const id = JSON.stringify([base, session])
   const prior = graphs.get(id)
   const next = new Map<string, GraphFile>()
+  const cost = (file: GraphFile) => file.symbols.length + file.calls.length + file.imports.length + 1
   let facts = 0
   return {
-    get: (key: string) => prior?.get(key),
+    get: (key: string) => next.get(key) ?? prior?.get(key),
     set(key: string, file: GraphFile) {
-      facts += file.symbols.length + file.calls.length + file.imports.length + 1
-      if (facts <= 50000 && next.size < 8192) next.set(key, file)
+      const c = cost(file)
+      if (next.has(key) || (facts + c <= 50000 && next.size < 8192)) {
+        if (!next.has(key)) facts += c
+        next.set(key, file)
+      }
     },
-    publish() {
+    publish(merge = false) {
+      const target = merge && prior ? new Map(prior) : new Map<string, GraphFile>()
+      let total = 0
+      if (merge && prior) {
+        for (const f of target.values()) total += cost(f)
+      }
+      for (const [k, f] of next) {
+        if (target.has(k)) {
+          total -= cost(target.get(k)!)
+          target.delete(k)
+        }
+        const c = cost(f)
+        target.set(k, f)
+        total += c
+        while ((total > 50000 || target.size > 8192) && target.size > 1) {
+          const oldest = target.keys().next().value!
+          total -= cost(target.get(oldest)!)
+          target.delete(oldest)
+        }
+      }
       graphs.delete(id)
-      graphs.set(id, next)
+      graphs.set(id, target)
       while (graphs.size > 4) graphs.delete(graphs.keys().next().value!)
     },
   }
+}
+
+async function dirEligibleSignature(
+  absDir: string,
+  relDir: string,
+  opts: {
+    intent: Intent
+    eligible: (path: string, dir: boolean) => boolean
+    layout: boolean
+    semantic: boolean
+    context: boolean
+    relationships: boolean
+  },
+): Promise<string | undefined> {
+  const entries = await readdir(absDir, { withFileTypes: true }).catch(() => undefined)
+  if (!entries) return undefined
+  const kept: [string, boolean][] = []
+  for (const child of entries) {
+    if (child.name === ".gitignore" || child.name === ".cartoignore") continue
+    if (
+      (!safe(child.name) &&
+        !(opts.intent === "config" && (CONFIG_FILE.test(child.name) || /^\.env(?:\.[\w-]+)?$/i.test(child.name)))) ||
+      child.isSymbolicLink()
+    )
+      continue
+    const directory = child.isDirectory()
+    const file = child.isFile()
+    const path = normalizePosix(relDir ? `${relDir}/${child.name}` : child.name)
+    if (!opts.eligible(path, directory)) continue
+    if (!directory) {
+      const isMeta =
+        file &&
+        ((opts.intent === "config" &&
+          (CONFIG_FILE.test(child.name) ||
+            /^\.env(?:\.[\w-]+)?$/i.test(child.name) ||
+            /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(path))) ||
+          (opts.intent === "architecture" && WORKSPACE_FILE.test(child.name)) ||
+          (manifest.test(child.name) && (opts.layout || opts.intent === "architecture" || opts.intent === "config")))
+      if (!isMeta) {
+        if (opts.intent === "config") continue
+        const schema = (opts.context || opts.relationships) && opts.intent !== "routes" && path.endsWith(".prisma")
+        if (!file || (!source.test(path) && !schema) || /\.(min|generated)\./i.test(path)) continue
+        if (opts.semantic && !isTypeScriptLike(path) && !/\.(?:vue|svelte)$/i.test(path)) continue
+      }
+    }
+    kept.push([child.name, directory])
+  }
+  kept.sort(([a], [b]) => compare(a, b))
+  return hashContent(JSON.stringify(kept))
 }
 
 function traversalPriority(query: string, targets: (string | undefined)[], intent: Intent) {

@@ -130,6 +130,7 @@ enum MemberObj {
     Super,
     NewIdent(oxc_syntax::reference::ReferenceId),
     Factory(oxc_syntax::reference::ReferenceId),
+    StaticFactory(oxc_syntax::reference::ReferenceId, String),
     Field(String),
     Ident(oxc_syntax::reference::ReferenceId),
     Other,
@@ -1068,6 +1069,13 @@ impl<'a> SyntaxCollector<'a> {
             }
             Expression::CallExpression(call) => match unwrap_callee(&call.callee) {
                 Expression::Identifier(id) => ("?".into(), MemberObj::Factory(id.reference_id())),
+                Expression::StaticMemberExpression(mem) => match unwrap_callee(&mem.object) {
+                    Expression::Identifier(id) => (
+                        "?".into(),
+                        MemberObj::StaticFactory(id.reference_id(), mem.property.name.to_string()),
+                    ),
+                    _ => ("?".into(), MemberObj::Other),
+                },
                 _ => ("?".into(), MemberObj::Other),
             },
             Expression::StaticMemberExpression(mem) if matches!(mem.object, Expression::ThisExpression(_)) => {
@@ -1451,7 +1459,27 @@ impl<'a> SyntaxCollector<'a> {
                             if let Some(e) = p.key.as_expression() {
                                 self.visit_expr(e, owner, None);
                             }
-                            self.record_value_ref(&p.value, owner);
+                            if matches!(p.key, PropertyKey::StaticIdentifier(_))
+                                && is_callable_expr(&p.value)
+                            {
+                                let name = property_key_text(&p.key, self.source);
+                                let next_owner = self.declare(
+                                    name,
+                                    "method",
+                                    true,
+                                    p.span,
+                                    p.span,
+                                    false,
+                                    false,
+                                    false,
+                                    None,
+                                    owner,
+                                    p.span.start,
+                                );
+                                self.visit_expr(&p.value, &next_owner, None);
+                            } else {
+                                self.record_value_ref(&p.value, owner);
+                            }
                         }
                         oxc_ast::ast::ObjectPropertyKind::MethodProperty(m) => {
                             if let Some(e) = m.key.as_expression() {
@@ -1559,6 +1587,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         top_level_decls: Vec::new(),
         graph: GraphFile {
             providers: Vec::new(),
+            instances: Vec::new(),
             classes: None,
             default_class: None,
             file: file.to_string(),
@@ -1610,7 +1639,14 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         (decl_node_id, collector.def_spans.get(&span_start).copied())
     };
 
-    let mut receivers = receivers::Receivers::new(&semantic, &collector.def_spans, &mut collector.graph);
+    let mut receivers = receivers::Receivers::new(
+        &semantic,
+        &collector.def_spans,
+        &collector.aliases,
+        &collector.top_level_decls,
+        &collector.decls,
+        &mut collector.graph,
+    );
     for item in collector.pending {
         let event = receivers.events.remove(&item.token_start);
         // A parameter can hide the imported JSX namespace in this scope.

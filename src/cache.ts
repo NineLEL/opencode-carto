@@ -33,6 +33,8 @@ export interface StampSnapshot {
 
 export interface PathSnapshot {
   entries?: string
+  eligible?: string
+  dirPath?: string
   ctimeMs?: number
   mtimeMs: number
   size: number
