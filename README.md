@@ -327,7 +327,7 @@ For diff review use `{ query: "*", intent: "changed-impact", baseRef: "main", fo
 | `full` | 64 | 2048 | 32 | Maximum single-page coverage and JSON dumps |
 | `auto` | adaptive | adaptive | adaptive | Starts conservative and expands on ambiguity |
 
-Unconfigured graph queries, including `impact`, start with 512 steps and can continue internally up to 8,192 candidates. Automatic traversal checks time after 64 steps between batches (8 seconds for graphs, 2.5 seconds for discovery). Explicit `steps` or a preset retains its limit. Follow `NEXT` with the same query and cursor when work remains. Compatible queries reuse content-keyed graph records within a session, rechecking access and resolving imports each time. A path miss can suggest a unique file's `execute` handler or an invoked class method. These inferred endpoints are labeled `H`.
+Unconfigured graph queries start with 512 steps and can continue to 16,384 candidates. Traversal checks time between batches after 64 steps (16 seconds for graphs, 2.5 seconds for discovery). Explicit steps and presets retain their limits. Resume `NEXT` with the original query. Compatible queries reuse graph records and recheck permissions and imports. Paths default to eight hops. Module endpoints accept unique path suffixes. Handler and class paths inferred from call trees are labeled `H`.
 
 Use `{ query: "*", preset: "quick" }` for a directory overview, or set `zoom: 1` for symbols. `intent: "exact"` is shorthand for `intent: "understand", match: "exact"`. For callers use `{query: "buildStarboardEmbed", intent: "callers", match: "exact"}`.
 
