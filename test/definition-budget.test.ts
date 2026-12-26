@@ -4,6 +4,53 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { map, type Query } from "../src/map"
 
+test("definition suggestions rank identifier boundaries with prefixes before taking three", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-rank-"))
+  try {
+    const files = {
+      "a.bench.ts": "export const cartoHits = 0",
+      "b.test.ts": "export const cartoStub = 0",
+      "lib.ts":
+        "export function loadCartoConfig() {}\nexport interface CartoConfig {}\nexport interface CartoNative {}",
+      "words.ts": "export const read_carto_config = 1\nexport class ParseCartoConfig {}\nconst discartography = 0",
+      "one.ts": "export interface WidgetOptions {}\nexport interface WidgetOptions {}",
+      "two.ts": "export interface WidgetOptions {}",
+    }
+    for (const [file, text] of Object.entries(files)) await writeFile(join(root, file), text)
+    const run = async (term: string, options: Partial<Query> = {}) => {
+      const raw = await map(
+        root,
+        { query: `Where is ${term} defined?`, format: "json", ...options },
+        async () => {},
+        new AbortController().signal,
+      )
+      expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(options.bytes ?? 768)
+      return JSON.parse(raw)
+    }
+    const page = await run("Carto")
+    expect(page.hits).toEqual([])
+    expect(page.suggestions).toEqual([
+      { symbol: "CartoConfig", file: "lib.ts", line: 2 },
+      { symbol: "CartoNative", file: "lib.ts", line: 3 },
+      { symbol: "loadCartoConfig", file: "lib.ts", line: 1 },
+    ])
+    expect((await run("Carto", { scope: "words.ts" })).suggestions).toEqual([
+      { symbol: "read_carto_config", file: "words.ts", line: 1 },
+      { symbol: "ParseCartoConfig", file: "words.ts", line: 2 },
+    ])
+    expect((await run("Carto", { scope: "a.bench.ts" })).suggestions[0].symbol).toBe("cartoHits")
+    expect((await run("CartoConfig", { kind: ["function"] })).suggestions[0].symbol).toBe("loadCartoConfig")
+    expect((await run("CartoConfig")).suggestions).toBeUndefined()
+    expect((await run("Widget")).suggestions).toEqual([
+      { symbol: "WidgetOptions", file: "one.ts", line: 1 },
+      { symbol: "WidgetOptions", file: "two.ts", line: 1 },
+    ])
+    expect((await run("Carto", { bytes: 128 })).suggestions).toEqual(page.suggestions.slice(0, 1))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("implicit definition misses suggest filtered names only on the last traversal page", async () => {
   const root = await mkdtemp(join(tmpdir(), "carto-def-"))
   try {

@@ -1978,17 +1978,30 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       ) {
         const term = input.query.toLowerCase()
         for (const mode of ["prefix", "fuzzy"] as const) {
-          const scoreName = (name: string) => scoreTerm(term, name, mode)
+          // Score once per name, not once per comparison. Include compound
+          // suffixes (loadCartoConfig for CartoConfig) in the prefix pass.
+          const scores = new Map<string, number>()
+          const scoreName = (name: string) => {
+            const known = scores.get(name)
+            if (known !== undefined) return known
+            const score = mode === "prefix" ? definitionPrefix(term, name) : scoreTerm(term, name, mode)
+            scores.set(name, score)
+            return score
+          }
           const candidates = report((name) => scoreName(name) > 0)
           candidates.sort(
             (a, b) =>
+              (mode === "prefix" ? supportingFile(a.file) - supportingFile(b.file) : 0) ||
               scoreName(b.symbol ?? "") - scoreName(a.symbol ?? "") ||
               supportingFile(a.file) - supportingFile(b.file) ||
               compare(a.file, b.file) ||
-              (a.line ?? 0) - (b.line ?? 0),
+              (a.line ?? 0) - (b.line ?? 0) ||
+              compare(a.symbol ?? "", b.symbol ?? ""),
           )
           for (const { symbol, file, line } of candidates) {
-            if (!symbol || !line || suggestions.some((s) => s.symbol === symbol)) continue
+            if (!symbol || !line) continue
+            // Collapse overloads and helper copies, not independent modules.
+            if (suggestions.some((s) => s.symbol === symbol && (s.file === file || supportingFile(file)))) continue
             suggestions.push({ symbol, file, line: line + (lineOffsets.get(file) ?? 0) })
             if (suggestions.length === 3) break
           }
@@ -2486,6 +2499,17 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       ? JSON.stringify({ stop: "partial", hits: [], hint: "capacity: narrow scope or use shards" })
       : "STOP partial\nHINT capacity: narrow scope or use shards"
   }
+}
+
+function definitionPrefix(term: string, name: string) {
+  const lower = name.toLowerCase()
+  if (lower.startsWith(term)) return 4
+  if (!lower.includes(term)) return 0
+  // lowerCamel, PascalCase, HTTPServer and snake_case word starts.
+  for (const boundary of name.matchAll(/(?<=[_$])|(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/gu)) {
+    if (lower.startsWith(term, boundary.index)) return 2
+  }
+  return scoreTerm(term, name, "prefix")
 }
 
 function supportingFile(file: string) {
