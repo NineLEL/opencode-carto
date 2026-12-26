@@ -123,10 +123,16 @@ test("resolves handler object-property execute, exported singletons, static fact
       symbol: "execute",
     })
 
-    // 4. module-path through TS ESM .js alias and arrow syntax + explicit to
+    // 4. module-path through TS ESM .js alias, arrow syntax, pair + full toFile, and from prefix
     for (const q of [
       { intent: "module-path", query: "src/index.ts", to: "WordForgeManager.ts" },
       { intent: "module-path", query: "src/index.ts → WordForgeManager.ts", to: "WordForgeManager.ts" },
+      {
+        intent: "module-path",
+        query: "src/index.ts to WordForgeManager.ts",
+        toFile: "src/managers/WordForgeManager.ts",
+      },
+      { intent: "module-path", query: "from src/index.ts", toFile: "src/managers/WordForgeManager.ts" },
     ] as const) {
       const mod = await run(q)
       expect(mod.stop).toBe("complete")
@@ -135,6 +141,14 @@ test("resolves handler object-property execute, exported singletons, static fact
         "src/managers/WordForgeManager.ts",
       ])
     }
+
+    const missingSrc = await run({
+      intent: "module-path",
+      query: "nonexistent",
+      toFile: "src/managers/WordForgeManager.ts",
+    })
+    expect(missingSrc.stop).toBe("no_matches")
+    expect(missingSrc.hint).toContain("Source module missing (nonexistent)")
 
     const noPath = await run({ intent: "module-path", query: "src/index.ts", to: "unconnected.ts" })
     expect(noPath.stop).toBe("no_matches")
@@ -206,6 +220,45 @@ test("cursors ignore non-eligible directory churn, catch eligible renames, batch
     await rename(join(root, "src/d.ts"), join(root, "src/d-renamed.ts"))
     const staleResume = await run({ query: "Who calls target?", cursor: staleStart.cursor })
     expect(staleResume.stop).toBe("stale_cursor")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("Who imports questions scan beyond 24 files on first pass and reuse warm graph records", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-importers-"))
+  try {
+    for (let i = 0; i < 40; i++) {
+      await put(root, `src/a${String(i).padStart(2, "0")}.ts`, `export const n${i} = ${i}`)
+    }
+    await put(root, "src/lib/wordForge/WordForgeManager.ts", "export class WordForgeManager {}")
+    await put(
+      root,
+      "src/zzz/bootstrap/gameManagers.ts",
+      "import { WordForgeManager } from '../../lib/wordForge/WordForgeManager.js'\nexport const mgr = new WordForgeManager()",
+    )
+    const run = async (q: Query) =>
+      JSON.parse(
+        await map(
+          root,
+          { format: "json", bytes: 2048, stats: true, ...q },
+          async () => {},
+          AbortSignal.timeout(10000),
+          {
+            session: "importers-warm",
+          },
+        ),
+      )
+    const res = await run({ query: "Who imports src/lib/wordForge/WordForgeManager.ts?" })
+    expect(res.stop).toBe("complete")
+    expect(res.hits[0]).toMatchObject({
+      file: "src/zzz/bootstrap/gameManagers.ts",
+      target: "src/lib/wordForge/WordForgeManager.ts",
+      conf: "R",
+    })
+    const second = await run({ query: "Who imports src/lib/wordForge/WordForgeManager.ts?" })
+    expect(second.stop).toBe("complete")
+    expect(second.coverage.diagnostics.graph_hits).toBeGreaterThanOrEqual(42)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -505,8 +505,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       effectiveIntentRaw !== "exact" && validIntents.has(effectiveIntentRaw) ? effectiveIntentRaw : "understand"
     const graphOnly = graphIntents.has(intent)
     const context = intent === "context"
-    const graphBudget =
-      graphOnly || intent === "impact" || (intent === "dependents" && (input.zoom ?? meta?.zoom) === 2)
+    const graphBudget = graphOnly || intent === "impact" || intent === "dependents"
     const automatic =
       rawPreset === undefined &&
       input.steps === undefined &&
@@ -1033,7 +1032,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         if (action === "read" && !negSnapshots.has(path)) negSnapshots.set(path, await snapshot(path))
       },
       signal,
-      useGraph ? confirmed : undefined,
+      useGraph || intent === "dependents" ? confirmed : undefined,
     )
     const targetFile = cursorMeta.targetFile ?? (singleFile ? scopePath : undefined)
     if (intent === "history" && !singleFile) return stopEarly("file_required")
@@ -1690,12 +1689,23 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
     const heads = new Map<string, ReturnType<typeof readHead>>()
     const batchHeads =
-      useGraph && !canUsePersistedMeta && reqOffset === 0 && sampleMode !== "tail" && readLimit <= WIDE_BYTES
+      (useGraph || intent === "dependents") &&
+      !canUsePersistedMeta &&
+      reqOffset === 0 &&
+      sampleMode !== "tail" &&
+      readLimit <= WIDE_BYTES
     // Continue in-place across empty batches. Re-entering map via a cursor
     // would reauthorize every earlier file and rebuild the module resolver.
     const expandGraph = automatic && graphBudget
     const warm =
-      automatic && useGraph && cacheEnabled && !sampled && !store && !usePersistent && !deepCheck && !input.since
+      automatic &&
+      (useGraph || intent === "dependents") &&
+      cacheEnabled &&
+      !sampled &&
+      !store &&
+      !usePersistent &&
+      !deepCheck &&
+      !input.since
         ? graphSnapshot(base, options?.session)
         : undefined
     // A prior page already validated its own file identities. Keep its syntax
@@ -2099,8 +2109,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         linkCachedGraph(fileGraph, parsed.graph)
         if (useGraph || relationships) {
           graph.push(fileGraph)
-          if (negSnapshots.has(full)) confirmed.add(full)
         }
+        if ((useGraph || relationships || intent === "dependents") && negSnapshots.has(full)) confirmed.add(full)
         const collectedDecls: PersistedDecl[] = []
 
         let docIndex = rankConcept ? addConceptDocs(conceptDocs, parsed.graph, rawLines, declLines) : -1
@@ -2342,7 +2352,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         hits.push(hit)
       }
     }
-    if (!queue.length && ((useGraph && graph.length) || (relationships && windows.size))) {
+    if (
+      !queue.length &&
+      ((useGraph && graph.length) || (intent === "dependents" && fileCount > 0) || (relationships && windows.size))
+    ) {
       // Recheck the contributing inputs after the last read. A changed input
       // invalidates the combined result even when a query fits on one page.
       // Keep permission requests sequential. Batch only the authorized metadata
@@ -2585,11 +2598,18 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
               exportedOnly,
               { to: endFile ?? cursorMeta.to, toFile: endFile ?? cursorMeta.toFile, signal, ranges },
             )
-      if (intent === "module-path" && !edges.length && !clarification)
+      if (intent === "module-path" && !edges.length && !clarification) {
+        const rawFrom = cursorMeta.targetFile ?? input.query
+        const rawTo = cursorMeta.toFile ?? cursorMeta.to ?? ""
         clarification =
-          !fromFile || !endFile
-            ? "Module endpoint missing from scanned files; check paths and filters"
-            : `No static import path from ${fromFile} to ${endFile} within ${depth} hops; check dynamic loading and aliases`
+          !fromFile && !endFile
+            ? `Module endpoints missing (${rawFrom}, ${rawTo}); pass source in query/targetFile and destination in toFile`
+            : !fromFile
+              ? `Source module missing (${rawFrom}); pass repository-relative source path in query or targetFile`
+              : !endFile
+                ? `Destination module missing (${rawTo}); pass repository-relative destination path in toFile`
+                : `No static import path from ${fromFile} to ${endFile} within ${depth} hops; check dynamic loading and aliases`
+      }
       for (const edge of edges) hits.push(edge)
       if (intent === "path" && !edges.length && !clarification && !retry.size && !wildcard && cursorMeta.to) {
         const start = input.query.trim()
