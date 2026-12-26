@@ -4,6 +4,12 @@
 
 `opencode-carto` registers a `carto` tool and read-only `carto` subagent inside OpenCode V2. Instead of burning context tokens on repeated `grep` + full-file `read` loops, Carto answers plain-English navigation questions with exact `file:line:col` coordinates, resolved import/call/type graphs, confidence tags (`D` / `R` / `H`), and strict UTF-8 byte budgets.
 
+**5.6.0:** Ask `Investigate submit` or use `{ query: "submit", intent: "context", to: "persist", toFile: "store.ts" }`. [Context](docs/context.md) combines the entry declaration, downstream calls, [HTTP](docs/http.md) and [Prisma](docs/prisma.md) links, and direct tests. Follow the cursor to finish a bounded scan. Test links indicate static relationships only.
+
+See [typed dispatch and events](docs/dispatch.md), [Vue, Svelte and JSX references](docs/template-references.md), [concept ranking](docs/roadmap-evaluation.md), and [scripted evaluation](docs/evaluation-560.md). Verify heuristic links in source. Use `targetFile` to disambiguate duplicate declarations. `lsp: true` enables optional provider discovery for callers and references. For Git review use `{ query: "*", intent: "changed-impact", baseRef: "HEAD~1" }`.
+
+To verify a local build, run `bun run release:check`, `bun bench/evaluate-roadmap.ts` and `bun bench/installed.ts`. The native binding must match the package version and platform.
+
 In **v5.0.0**, Carto's parsing, multi-file JS/TS semantic engine, graph traversal, scanning, globbing, hashing, and formatting run in native Rust (`oxc_parser` + `oxc_semantic` via N-API) — eliminating the `typescript` runtime dependency, cutting cold-start latency by **>8×**, and reducing peak memory by **~90 MiB**.
 
 ---
@@ -269,7 +275,8 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | Intent | Purpose |
 | --- | --- |
 | `understand` | Entry points, repository layout (`zoom: 0`), and key symbol declarations. |
-| `concept` | Ranks declarations using identifier tokens, nearby doc comments, and a built-in synonym table (no embeddings or network calls). |
+| `concept` | Ranks identifiers, calls, used imports, synonyms and documentation by local term rarity and graph proximity. |
+| `context` | Combines a ranked entry, downstream calls, HTTP and Prisma links, storage hints and direct tests. Use `to` for a resolved path. |
 | `definitions` | Native `oxc` JS/TS symbol definitions across the authorized source window. |
 | `usages` | Native `oxc` JS/TS references classified as `imports`, `exports`, `calls`, `constructs`, `reads`, `writes`, or `type`. |
 | `hierarchy` | JS/TS explicit `extends` and `implements` relationships in both directions. |

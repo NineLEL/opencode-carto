@@ -4,6 +4,18 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.6.0] - Unreleased
+
+### Added
+
+- Bounded context queries with call paths, framework and storage evidence, test links and explicit uncertainty.
+- Typed receiver, interface, provider, callback and event analysis; Vue, Svelte and JSX references; HTTP and Prisma relationships.
+- Optional LSP reference and incoming-call discovery, Git base comparisons, signature and hunk review, and scripted accuracy, latency and cache checks.
+
+### Changed
+
+- Rank concepts using normalized identifiers, local call and dependency evidence, term rarity and length. Refresh persisted syntax facts for the expanded graph schema.
+
 ## [5.5.0] - 2026-12-26
 
 ### Changed

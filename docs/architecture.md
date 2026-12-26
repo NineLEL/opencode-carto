@@ -49,7 +49,7 @@ All core logic lives in `crates/carto-core` with **no N-API dependency**, allowi
 | `glob.rs` | `.gitignore`/`.cartoignore` line parser, glob-to-regex compiler, and cached regex matcher (`OnceLock<Mutex<HashMap<String, Regex>>>`). |
 | `cache.rs` | Native SHA-256 (`sha2`) `hash_content`, deterministic `compute_stamp_id`, and persistent cache JSON schema validation & pruning. |
 | `config.rs` | `.carto.json` JSON parser, sanitizer, and numeric bound clamping. |
-| `facts.rs` | Host fact-store SHA-256 identity (`syntax-v4`), direct-mapped slot computation, checksum validation, and payload encoding. |
+| `facts.rs` | Host fact-store SHA-256 identity (`syntax-v5`), direct-mapped slot computation, checksum validation, and payload encoding. |
 | `git.rs` | Stack trace extractor and parsers for `git log -S`, `git diff --unified=0`, `git status -z`, and `git log --name-only` co-change logs. |
 | `resolve.rs` | JSONC `tsconfig.json`, `.luaurc`, and Rojo `default.project.json` parsers, companion file stem matcher, `pnpm-workspace.yaml` parser, and `package.json` `exports` resolver. |
 | `map_helpers.rs` | Unicode-safe path segment & scope validation, pointer hit formatter, control-character-safe peek snippet builder, and file/directory hit diversification. |

@@ -46,7 +46,7 @@ checksum = "175812e0be2bccb6abe50bb8d566126198344f707e304f45c648fd8f2cc0365e"
 
 [[package]]
 name = "carto-core"
-version = "5.5.0"
+version = "5.6.0"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "carto-napi"
-version = "5.5.0"
+version = "5.6.0"
 dependencies = [
  "carto-core",
  "napi",
