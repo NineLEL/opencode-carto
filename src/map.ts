@@ -377,10 +377,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         else if (hit.symbol !== "stack") reads.add(hit.file)
         if ((hit.kind === "http" || hit.kind === "prisma") && hit.target) reads.add(hit.target)
       }
-      for (const file of reads) {
-        signal.throwIfAborted()
-        await authorize("read", join(base, file))
-      }
+      const readPaths = Array.from(reads, (file) => join(base, file))
+      for (let i = 0; i < readPaths.length; i += 16) await authorizeGroup("read", readPaths.slice(i, i + 16))
       if (deepCheck)
         for (const stamp of resumed.stamps?.values() ?? []) {
           await authorize("read", stamp.absPath)
@@ -1596,6 +1594,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             JSON.stringify([scopePath, config, includeList, excludeList, [...exts], readLimit]),
           )
         : undefined
+    // A prior page already validated its own file identities. Keep its syntax
+    // records available to other intents even when the graph needs a cursor.
+    const traversalStart = performance.now()
     const expandSearch =
       automatic &&
       (intent === "architecture" ||
@@ -1605,7 +1606,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         (expandGraph || expandSearch) &&
         used >= 64 &&
         !heads.size &&
-        performance.now() - started > (expandGraph ? 16000 : 2500)
+        performance.now() - traversalStart > (expandGraph ? 16000 : 2500)
       ) {
         break
       }
@@ -2272,6 +2273,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       if (batch.length && !(await unchanged())) return stopEarly("stale_cursor")
       if (!partial && !retry.size && !resumed) warm?.publish()
     }
+    if (queue.length || resumed || partial) warm?.publish()
     let clarification =
       resumed?.ambiguity ??
       (!queue.length && graph.length && matchMode === "exact"
@@ -2401,7 +2403,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       const endpoint = (raw: string) => {
         const path = normalizePosix(raw.trim()).replace(/^\.\//, "")
         if (graph.some((f) => f.file === path)) return path
-        const candidates = graph.filter((f) => f.file.endsWith("/" + path))
+        const stem = (file: string) => file.replace(/\.[cm]?[jt]sx?$/i, "")
+        const candidates = graph.filter(
+          (f) => f.file.endsWith("/" + path) || stem(f.file) === stem(path) || stem(f.file).endsWith("/" + stem(path)),
+        )
         if (candidates.length > 1) clarification = "Ambiguous module; use repository-relative paths"
         return candidates.length === 1 ? candidates[0].file : undefined
       }
@@ -2409,7 +2414,16 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       const endFile = intent === "module-path" ? endpoint(cursorMeta.toFile ?? cursorMeta.to ?? "") : undefined
       const listCycles =
         intent === "cycles" &&
-        /^(?:(?:find|show|list) )?(?:all )?(?:(?:import|module|dependency) )?cycles?$/i.test(input.query.trim())
+        /^(?:(?:find|show|list) )?(?:all )?(?:(?:import|module|dependency) )?(?:cycles?|circular dependencies|circular imports|all)\??$/i.test(
+          input.query.trim(),
+        )
+      if (intent === "cycles") {
+        const local = new Set(graph.map((f) => f.file))
+        diagnostics.value_edges = graph.reduce(
+          (n, f) => n + f.imports.filter((i) => !i.typeOnly && i.target && local.has(i.target)).length,
+          0,
+        )
+      }
       const edges =
         intent === "module-path" && (!fromFile || !endFile)
           ? []
@@ -2431,15 +2445,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             ? "Module endpoint missing from scanned files; check paths and filters"
             : `No static import path within ${depth} hops; check dynamic loading and aliases`
       for (const edge of edges) hits.push(edge)
-      if (
-        intent === "path" &&
-        !edges.length &&
-        !clarification &&
-        !partial &&
-        !retry.size &&
-        !wildcard &&
-        cursorMeta.to
-      ) {
+      if (intent === "path" && !edges.length && !clarification && !retry.size && !wildcard && cursorMeta.to) {
         const start = input.query.trim()
         const destination = cursorMeta.to
         const accepts = (file: GraphFile) => !cursorMeta.targetFile || file.file === cursorMeta.targetFile
@@ -2491,7 +2497,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           .sort((a, b) => a.length - b.length)
         // Retain only a connected chain of calls to a method of the unique
         // destination class. Receiver resolution may be heuristic at any hop.
-        if (!routes.length && methods.length) {
+        if (!routes.length && (methods.length || origin)) {
           const tree = analyze(
             graph,
             "call-tree",
@@ -2505,6 +2511,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             { signal },
           )
           const goals = new Set(methods.map((method) => `${classes[0].file}:${method}`))
+          if (origin)
+            for (const f of graph)
+              if (!cursorMeta.toFile || f.file === cursorMeta.toFile)
+                for (const s of f.symbols) if (s.name === destination) goals.add(`${f.file}:${s.name}`)
           const reached = new Map<string, typeof tree>()
           for (const edge of tree.sort((a, b) => (a.hop ?? 1) - (b.hop ?? 1))) {
             if (!edge.target || !edge.hop) continue
@@ -2522,6 +2532,25 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           for (const edge of routes[0])
             hits.push({ ...edge, conf: "H", text: edge.text.replace(/^R /, "H ") + " (inferred endpoint)" })
           clarification = "Endpoint inferred from a handler file or class member; verify the named endpoints"
+        } else if (origin && classes.length === 1 && origin !== classes[0].file && !kinds.size && !exportedOnly) {
+          const end = classes[0].file
+          const imports = analyze(
+            graph,
+            "module-path",
+            (s) => s === origin,
+            depth,
+            changedFiles,
+            false,
+            origin,
+            new Set(),
+            false,
+            { to: end, toFile: end, signal },
+          )
+          for (const edge of imports)
+            hits.push({ ...edge, conf: "H", text: edge.text.replace(/^R /, "H ") + " (import only)" })
+          clarification = imports.length
+            ? "Import chain only; runtime calls unverified"
+            : "No static route between handler and class; check runtime registration or injected receivers"
         } else if (classes.length || handlers.length)
           clarification =
             "No resolved path. Specify the handler and Class.method with targetFile/toFile, or trace the destination."
@@ -2624,6 +2653,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       if (queue.length)
         return `Resume with the same query and cursor (${queue.length} queued${graphOnly ? "; graph pending" : ""})`
       if (clarification) return clarification
+      if (intent === "cycles" && !sorted.length && (stop === "partial" || stop === "no_matches"))
+        return `${partial ? "Incomplete scan" : "No matching static value-import cycles"}: ${fileCount} files, ${diagnostics.value_edges ?? 0} local value edges, ${unresolved} unresolved imports. Type-only imports excluded.`
       if (intent === "cycles" && stop === "no_matches")
         return `No matching static value-import cycles in ${fileCount} files; ${unresolved} unresolved imports. Type-only imports excluded.`
       if (stop === "output")
