@@ -1,3 +1,7 @@
+# Local concept ranking
+
+Try `intent: "concept", query: "ledger insert", zoom: 1`. Carto splits identifiers and ranks declarations using names, synonyms, body calls, imported bindings used by calls, and a small boost from one local call edge. Documentation can supply terms absent from code. Term rarity and length normalization use the current traversal page (up to 8,192 declarations); later declarations retain ordinary lexical matching. The graph boost follows up to eight unqualified calls to unique names in the same file. These are heuristic matches. `strict` and `match: "exact"` bypass expansion. Ranking requires no extra file reads or network services.
+
 # Cache mutation checks
 
 Run `bun test test/cache-mutations.test.ts` after building native bindings. Each case warms a caller graph, keeps a paginated result open, changes one input and compares another query in that session with a fresh session. The suite also checks `since` with `checkStale: true` and cursor rejection. File stamps cover scanned source windows; resolver configuration is checked separately through graph snapshots. The equal-size rewrite restores mtime explicitly; the OS controls ctime.

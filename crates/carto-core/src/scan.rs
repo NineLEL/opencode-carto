@@ -288,38 +288,139 @@ const CONCEPTS: &[&[&str]] = &[
     &["resolve", "resolution", "lookup", "find", "search"],
 ];
 
-pub fn concept_score(terms: &[String], name: &str, lines: &[String], line: usize) -> u32 {
-    let tokens: HashSet<String> = tokenize(name).into_iter().collect();
-    let mut docs: Vec<&str> = Vec::new();
-    let start = line.saturating_sub(6);
-    for i in (start..line).rev() {
-        let Some(raw) = lines.get(i) else {
-            continue;
-        };
-        let comment = slice_utf16(raw.trim(), 256);
-        if !(comment.starts_with("//")
-            || comment.starts_with("/*")
-            || comment.starts_with('*')
-            || comment.starts_with('#')
-            || comment.starts_with("--"))
-        {
-            break;
+#[derive(Deserialize, Default)]
+pub struct ConceptDoc {
+    name: String,
+    calls: String,
+    dependencies: String,
+    comment: String,
+    neighbors: Vec<usize>,
+}
+
+// A document contributes at most once per query term to document frequency.
+// Local callers receive a fraction of a callee's *direct* code score only.
+pub fn concept_scores(query: &str, docs: &[ConceptDoc]) -> Vec<u32> {
+    let mut seen = HashSet::new();
+    let terms: Vec<_> = tokenize(query)
+        .into_iter()
+        .filter(|word| {
+            !matches!(
+                word.as_str(),
+                "the"
+                    | "an"
+                    | "a"
+                    | "is"
+                    | "are"
+                    | "does"
+                    | "how"
+                    | "where"
+                    | "what"
+                    | "for"
+                    | "of"
+                    | "to"
+                    | "in"
+                    | "and"
+                    | "work"
+                    | "which"
+            )
+        })
+        .filter(|word| seen.insert(word.clone()))
+        .take(24)
+        .collect();
+    let mut df = vec![0usize; terms.len()];
+    let mut weights = Vec::with_capacity(docs.len());
+    for doc in docs {
+        let name = tokenize(&doc.name);
+        let body = tokenize(&doc.calls);
+        let deps = tokenize(&doc.dependencies);
+        let comment = tokenize(&doc.comment);
+        let mut row = Vec::new();
+        for (i, term) in terms.iter().enumerate() {
+            let synonym = |words: &[String]| {
+                CONCEPTS.iter().any(|group| {
+                    group.contains(&term.as_str())
+                        && words.iter().any(|w| group.contains(&w.as_str()))
+                })
+            };
+            let strength = if name.contains(term) {
+                8
+            } else if synonym(&name) {
+                6
+            } else if body.contains(term) {
+                5
+            } else if deps.contains(term) {
+                4
+            } else if synonym(&body) || synonym(&deps) {
+                3
+            } else {
+                0
+            };
+            if strength > 0 {
+                df[i] += 1;
+                row.push((i, strength));
+            } else if comment.contains(term) {
+                row.push((i, 0));
+            }
         }
-        docs.push(comment);
+        weights.push((row, name.len() + body.len() + deps.len()));
     }
-    let words: HashSet<String> = tokenize(&docs.join(" ")).into_iter().collect();
-    let mut score = 0u32;
-    for term in terms {
-        if words.contains(term) {
-            score += 1;
+    let mut direct = vec![0u32; docs.len()];
+    let mut scores = vec![0u32; docs.len()];
+    for (idx, (row, length)) in weights.into_iter().enumerate() {
+        for (term, strength) in row {
+            if strength == 0 {
+                // Documentation is a fallback when the page has no code evidence.
+                if df[term] == 0 {
+                    scores[idx] += 1;
+                }
+                continue;
+            }
+            let rarity = ((docs.len() + 1) / (df[term] + 1)).ilog2().min(4);
+            direct[idx] += strength * (3 + rarity);
         }
-        if CONCEPTS.iter().any(|group| {
-            group.contains(&term.as_str()) && group.iter().any(|t| tokens.contains(*t))
-        }) {
-            score += 2;
-        }
+        direct[idx] = direct[idx] * 24 / (24 + length.min(72) as u32);
+        scores[idx] += direct[idx];
     }
-    score
+    for (i, doc) in docs.iter().enumerate() {
+        let nearest = doc
+            .neighbors
+            .iter()
+            .take(8)
+            .filter_map(|&j| direct.get(j))
+            .copied()
+            .max()
+            .unwrap_or(0);
+        scores[i] += (nearest / 4).min(10);
+    }
+    scores
+}
+
+#[test]
+fn concept_weights_reward_rare_terms_short_names_and_bounded_neighbors() {
+    let named = |name: &str| ConceptDoc {
+        name: name.into(),
+        ..Default::default()
+    };
+    let mut docs = vec![
+        named("HTTPQuota"),
+        named("http"),
+        named("http"),
+        named("http"),
+        named("quota"),
+        named("quota_with_many_other_tokens"),
+        named("runner"),
+        named("outer"),
+        named("http"),
+        named("http"),
+    ];
+    docs[6].neighbors = vec![0];
+    docs[7].neighbors = vec![6];
+    let scores = concept_scores("the HTTP_quota", &docs);
+    assert!(scores[0] > scores[4] && scores[4] > scores[1]);
+    assert!(scores[4] > scores[5]);
+    assert_eq!(scores[1], scores[2]);
+    assert!((1..=10).contains(&scores[6]));
+    assert_eq!(scores[7], 0);
 }
 
 fn is_rust_char_literal(source: &str, i: usize) -> Option<usize> {

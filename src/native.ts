@@ -2,7 +2,7 @@ import { createRequire } from "node:module"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import type { DeclInfo, ImportInfo } from "./scan"
+import type { ConceptDoc, DeclInfo, ImportInfo } from "./scan"
 import type { GraphFile, GraphHit } from "./graph"
 import type { FrameworkHit } from "./frameworks"
 import type { CursorMeta } from "./budget"
@@ -54,7 +54,7 @@ export interface CartoNative {
   isTypescriptLike(filePath: string): boolean
   tokenize(text: string): string[]
   scoreTerm(term: string, text: string, mode: string): number
-  conceptScore(terms: string[], name: string, lines: string[], line: number): number
+  conceptScores(query: string, docs: ConceptDoc[]): number[]
   stripCommentsAndStrings(source: string, filePath: string): string[]
   compactSignature(raw: string, nextLine?: string | null, nextLines?: string[] | null): string
   matchDecl(

@@ -41,7 +41,7 @@ import {
   type GraphIntent,
 } from "./graph"
 import { semanticIntents, semanticReport } from "./semantic"
-import { isTypeScriptLike, scoreTerm, conceptScore, type MatchMode } from "./scan"
+import { isTypeScriptLike, scoreTerm, addConceptDocs, conceptScores, type ConceptDoc, type MatchMode } from "./scan"
 import { changedRanges, symbolHistory } from "./git"
 import { factStore, type IndexStorage } from "./facts"
 
@@ -755,6 +755,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
 
     const hits: Hit[] = []
+    const rankConcept = intent === "concept" && !strict && matchMode !== "exact" && !all
+    const conceptDocs: ConceptDoc[] = []
+    const conceptCandidates = new Map<number, { hit: Hit; included: boolean }>()
     let correction: { symbol: string; file: string; line: number } | undefined
     const ignoreRules: IgnoreRule[] = resumed?.ignoreRules ? [...resumed.ignoreRules] : []
     const pathFilter = new native.NativePathFilter(includeList, excludeList, [...exts], scopePath || null)
@@ -1756,7 +1759,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
         const collectedDecls: PersistedDecl[] = []
 
+        let docIndex = rankConcept ? addConceptDocs(conceptDocs, parsed.graph, rawLines, declLines) : -1
         for (const [i, decl] of declLines) {
+          const index = docIndex++
           if (usePersistent && canCache) {
             collectedDecls.push({ line: i + 1, kind: decl.kind, name: decl.name, exported: decl.exported })
           }
@@ -1775,20 +1780,19 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           const line = raw.trim().slice(0, 512)
           const weight = item.score + (focus.test(line) ? 6 : 0)
           const topLevel = raw === raw.trimStart() && (!/^(const|let|var)$/.test(decl.kind) || decl.exported)
-          const nameScore =
-            matchScore(decl.name) +
-            (intent === "concept" && !strict && matchMode !== "exact" ? conceptScore(terms, decl.name, rawLines, i) : 0)
+          const nameScore = matchScore(decl.name)
           const exactBonus = terms.includes(decl.name.toLowerCase()) ? 24 : 0
-          if (
+          const included =
             nameScore > 0 ||
             (intent === "exports" && wildcard) ||
             (matchMode !== "exact" &&
               topLevel &&
               (matches(item.path) || (all && (intent === "understand" ? isEntryPath(item.path) : focus.test(line))))) ||
             (intent === "understand" && all && decl.name === "main")
-          ) {
+          const candidate = rankConcept && index < conceptDocs.length
+          if (included || candidate) {
             const detail = showSignatures && decl.signature ? ` — ${decl.signature}` : ""
-            hits.push({
+            const hit: Hit = {
               file: item.path,
               text: `H ${item.path}:${i + 1} ${decl.kind} ${decl.name}${detail}`,
               score: weight + 10 + nameScore * 16 + exactBonus,
@@ -1796,7 +1800,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
               line: i + 1,
               symbol: decl.name,
               kind: "decl",
-            })
+            }
+            if (candidate) conceptCandidates.set(index, { hit, included })
+            else hits.push(hit)
           }
         }
 
@@ -1984,6 +1990,14 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
     signal.throwIfAborted()
 
+    if (conceptCandidates.size) {
+      const scores = conceptScores(input.query.slice(0, 200), conceptDocs)
+      for (const [index, { hit, included }] of conceptCandidates) {
+        if (!included && !scores[index]) continue
+        hit.score += scores[index] * 3
+        hits.push(hit)
+      }
+    }
     if (useGraph && !queue.length && graph.length) {
       // Recheck the contributing inputs after the last read. A changed input
       // invalidates the combined result even when a query fits on one page.

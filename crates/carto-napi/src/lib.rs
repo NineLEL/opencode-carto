@@ -57,8 +57,10 @@ pub fn score_term(term: String, text: String, mode: String) -> f64 {
 }
 
 #[napi]
-pub fn concept_score(terms: Vec<String>, name: String, lines: Vec<String>, line: u32) -> u32 {
-    scan::concept_score(&terms, &name, &lines, line as usize)
+pub fn concept_scores(query: String, docs: Value) -> napi::Result<Vec<u32>> {
+    let docs: Vec<scan::ConceptDoc> =
+        serde_json::from_value(docs).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    Ok(scan::concept_scores(&query, &docs))
 }
 
 #[napi]
