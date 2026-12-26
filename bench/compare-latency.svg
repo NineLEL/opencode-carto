@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="488" viewBox="0 0 880 488" role="img" aria-labelledby="title desc">
   <title id="title">Query latency vs. CLI search and TypeScript compiler</title>
-  <desc id="desc">Carto · callers: median 20.61 ms, p95 28.22 ms (Resolved · 135 B). Carto · trace: median 20.40 ms, p95 28.49 ms (Resolved · 198 B). Ripgrep (rg -n): median 24.60 ms, p95 31.03 ms (Unresolved · 59 lines). Carto · usages: median 275 ms, p95 312 ms (Classified · 214 B). TypeScript API: median 1681 ms, p95 2044 ms (Full type check).</desc>
+  <desc id="desc">Carto · callers: median 3.62 ms, p95 5.99 ms (Resolved · 195 B). Carto · trace: median 3.18 ms, p95 4.10 ms (Resolved · 258 B). Ripgrep (rg -n): median 18.01 ms, p95 21.30 ms (Unresolved · 86 lines). Carto · usages: median 12.90 ms, p95 15.75 ms (Classified · 214 B). TypeScript API: median 2040 ms, p95 2603 ms (Full type check).</desc>
   <rect width="100%" height="100%" fill="#101b2c" rx="12"/>
   <g font-family="Arial, sans-serif" font-size="16" fill="#edf4ff">
     <text x="24" y="34" font-size="20.5" font-weight="bold">Query latency vs. CLI search &amp; TypeScript compiler (ms, log scale)</text>
-    <text x="24" y="57" font-size="13.5" fill="#b9c9de">src/ (17 TS files, 208.2 KB) · Bun 1.4.5 · win32 x64 · lower is better</text>
+    <text x="24" y="57" font-size="13.5" fill="#b9c9de">src/ (26 TS files, 330.1 KB) · Bun 1.4.5 · win32 x64 · lower is better</text>
     <rect x="225" y="69" width="13" height="13" rx="3" fill="#52d8bd"/><text x="244" y="80" font-size="13">Median</text>
     <rect x="325" y="69" width="13" height="13" rx="3" fill="#93b5ff"/><text x="344" y="80" font-size="13">p95</text>
     <text x="856" y="108" text-anchor="end" font-size="13" fill="#b9c9de">Result / Mode</text>
@@ -21,50 +21,50 @@
     <g transform="translate(0 124)">
     <text x="24" y="24" font-size="15" font-weight="bold">Carto · callers</text>
     <text x="24" y="43" font-size="12" fill="#b9c9de">Graph · warm cache</text>
-    <rect x="225" y="5" width="134.6929941573693" height="16" rx="3" fill="#52d8bd"/>
-    <text x="366.6929941573693" y="18" font-size="13">20.61</text>
-    <rect x="225" y="26" width="148.68209346537873" height="16" rx="3" fill="#93b5ff"/>
-    <text x="380.6820934653787" y="39" font-size="13">28.22</text>
-    <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Resolved · 135 B</text>
+    <rect x="225" y="5" width="57.26762847964949" height="16" rx="3" fill="#52d8bd"/>
+    <text x="289.2676284796495" y="18" font-size="13">3.62</text>
+    <rect x="225" y="26" width="79.68624929490443" height="16" rx="3" fill="#93b5ff"/>
+    <text x="311.6862492949044" y="39" font-size="13">5.99</text>
+    <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Resolved · 195 B</text>
     <path d="M24 60H856" stroke="#1f2e44"/>
   </g>
     <g transform="translate(0 196)">
     <text x="24" y="24" font-size="15" font-weight="bold">Carto · trace</text>
     <text x="24" y="43" font-size="12" fill="#b9c9de">2-hop graph · warm</text>
-    <rect x="225" y="5" width="134.23709216115464" height="16" rx="3" fill="#52d8bd"/>
-    <text x="366.23709216115464" y="18" font-size="13">20.40</text>
-    <rect x="225" y="26" width="149.1059760470464" height="16" rx="3" fill="#93b5ff"/>
-    <text x="381.1059760470464" y="39" font-size="13">28.49</text>
-    <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Resolved · 198 B</text>
+    <rect x="225" y="5" width="51.49877979840437" height="16" rx="3" fill="#52d8bd"/>
+    <text x="283.49877979840437" y="18" font-size="13">3.18</text>
+    <rect x="225" y="26" width="62.81034531377287" height="16" rx="3" fill="#93b5ff"/>
+    <text x="294.81034531377287" y="39" font-size="13">4.10</text>
+    <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Resolved · 258 B</text>
     <path d="M24 60H856" stroke="#1f2e44"/>
   </g>
     <g transform="translate(0 268)">
     <text x="24" y="24" font-size="15" font-weight="bold">Ripgrep (rg -n)</text>
     <text x="24" y="43" font-size="12" fill="#b9c9de">Lexical · CLI spawn</text>
-    <rect x="225" y="5" width="142.57084847809637" height="16" rx="3" fill="#52d8bd"/>
-    <text x="374.57084847809637" y="18" font-size="13">24.60</text>
-    <rect x="225" y="26" width="152.907631997377" height="16" rx="3" fill="#93b5ff"/>
-    <text x="384.907631997377" y="39" font-size="13">31.03</text>
-    <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Unresolved · 59 lines</text>
+    <rect x="225" y="5" width="128.69015556400217" height="16" rx="3" fill="#52d8bd"/>
+    <text x="360.69015556400217" y="18" font-size="13">18.01</text>
+    <rect x="225" y="26" width="136.15890935247063" height="16" rx="3" fill="#93b5ff"/>
+    <text x="368.15890935247063" y="39" font-size="13">21.30</text>
+    <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Unresolved · 86 lines</text>
     <path d="M24 60H856" stroke="#1f2e44"/>
   </g>
     <g transform="translate(0 340)">
     <text x="24" y="24" font-size="15" font-weight="bold">Carto · usages</text>
     <text x="24" y="43" font-size="12" fill="#b9c9de">Compiler · no-lib</text>
-    <rect x="225" y="5" width="250.04131246208908" height="16" rx="3" fill="#52d8bd"/>
-    <text x="482.0413124620891" y="18" font-size="13">275</text>
-    <rect x="225" y="26" width="255.69790437268614" height="16" rx="3" fill="#93b5ff"/>
-    <text x="487.69790437268614" y="39" font-size="13">312</text>
+    <rect x="225" y="5" width="113.83544530567303" height="16" rx="3" fill="#52d8bd"/>
+    <text x="345.83544530567303" y="18" font-size="13">12.90</text>
+    <rect x="225" y="26" width="122.72125720787596" height="16" rx="3" fill="#93b5ff"/>
+    <text x="354.72125720787596" y="39" font-size="13">15.75</text>
     <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Classified · 214 B</text>
     <path d="M24 60H856" stroke="#1f2e44"/>
   </g>
     <g transform="translate(0 412)">
     <text x="24" y="24" font-size="15" font-weight="bold">TypeScript API</text>
     <text x="24" y="43" font-size="12" fill="#b9c9de">ts.createProgram</text>
-    <rect x="225" y="5" width="330.62466265595845" height="16" rx="3" fill="#52d8bd"/>
-    <text x="562.6246626559584" y="18" font-size="13">1681</text>
-    <rect x="225" y="26" width="339.33147768859374" height="16" rx="3" fill="#93b5ff"/>
-    <text x="571.3314776885937" y="39" font-size="13">2044</text>
+    <rect x="225" y="5" width="339.23840141203027" height="16" rx="3" fill="#52d8bd"/>
+    <text x="571.2384014120303" y="18" font-size="13">2040</text>
+    <rect x="225" y="26" width="350.0866152730084" height="16" rx="3" fill="#93b5ff"/>
+    <text x="582.0866152730084" y="39" font-size="13">2603</text>
     <text x="856" y="30" text-anchor="end" font-size="13" fill="#b9c9de">Full type check</text>
   </g>
   </g>
