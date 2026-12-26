@@ -20,6 +20,7 @@
     "native",
     "CHANGELOG.md",
     "bench/results.svg",
+    "bench/versions.svg",
     "bench/compare-accuracy.svg",
     "bench/compare-context.svg",
     "bench/compare-latency.svg"
@@ -30,6 +31,7 @@
   },
   "scripts": {
     "bench": "bun bench/map.bench.ts",
+    "bench:versions": "bun bench/versions.mjs",
     "bench:workload": "bun bench/workload.ts",
     "bench:paired": "bun bench/paired.ts",
     "bench:reliability": "bun bench/reliability.ts",

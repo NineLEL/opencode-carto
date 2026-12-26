@@ -394,6 +394,18 @@ Carto respects root and nested `.gitignore` and `.cartoignore` files (including 
 
 ## Benchmarks
 
+### Four versions on the same source tree
+
+Across 8,080 searches on Windows x64 (Bun 1.4.5), **5.6.0 had the lowest warm p95 and peak memory** in all four workloads. **5.5.0 returned the first answer fastest** in each workload and had lower warm median latency in three. Both 5.x versions returned 16 more bytes per answer than 3.2.7 and 4.0.0. All four workloads query `loadCartoConfig`; results can vary with repository, query and host load.
+
+![Carto 3.2.7, 4.0.0, 5.5.0 and 5.6.0: first search, warm p95, peak memory and response size](bench/versions.svg)
+
+Each version searches the same Carto 5.6.0 `src/` snapshot. For each workload and version we rotate run order across five fresh Bun processes, checking the first answer and 100 warm answers per process. Bars show the median of five batch measurements. First search excludes module import; peak RSS includes the runtime. Response size counts the entire UTF-8 output, including metadata. Compare bars within each panel; smaller is better.
+
+See [measurements, revisions and environment](bench/versions.json). To reproduce, run `bun run bench:versions` with four prepared checkout paths in version order (install dependencies and build the native bindings for both 5.x checkouts). The last checkout supplies the corpus. The existing [paired release checks](docs/workload.md) remain separate.
+
+### Historical benchmarks
+
 Measured on Carto's own `src/` directory (Windows x64, Bun 1.4.5). See [docs/quality.md](docs/quality.md) and [docs/workload.md](docs/workload.md) for methodology and paired comparison scripts.
 
 ### v5.0.0 (Rust + `oxc` + `GraphStore`) vs v4.0.0 (TypeScript Compiler)
