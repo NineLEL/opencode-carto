@@ -26,7 +26,7 @@ jobs:
   smoke-linux-arm64:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     needs: native
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     continue-on-error: true
     timeout-minutes: 15
     permissions:
@@ -41,9 +41,6 @@ jobs:
         with:
           name: carto-native-linux-arm64-musl
           path: native
-      - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
@@ -60,7 +57,7 @@ jobs:
         env:
           CARTO_SKIP_NATIVE_BUILD: "1"
         run: bun run build
-      - name: Smoke test Linux ARM64 glibc artifact via QEMU (node:22-slim)
+      - name: Smoke test Linux ARM64 glibc artifact (node:22-slim)
         shell: bash
         run: |
           set -euo pipefail
@@ -72,7 +69,7 @@ jobs:
             [ "$attempt" -eq 3 ] && exit 1
             sleep $((attempt * 5))
           done
-      - name: Smoke test Linux ARM64 musl artifact via QEMU (Alpine Node 22 & Bun)
+      - name: Smoke test Linux ARM64 musl artifact (Alpine Node 22 & Bun)
         shell: bash
         run: |
           set -euo pipefail
