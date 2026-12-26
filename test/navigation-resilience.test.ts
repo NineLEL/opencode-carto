@@ -263,3 +263,159 @@ test("Who imports questions scan beyond 24 files on first pass and reuse warm gr
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("normalizes usages and trace questions, resolves injected receivers, filters tests by default, and supports from/grouping/architecture", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-oneshot-"))
+  try {
+    await put(
+      root,
+      "src/types/discord.d.ts",
+      [
+        "import type { WordForgeManager } from '../lib/wordForge/WordForgeManager.js'",
+        "declare module 'discord.js' {",
+        "  interface Client {",
+        "    wordForge?: WordForgeManager",
+        "  }",
+        "}",
+      ].join("\n"),
+    )
+    await put(
+      root,
+      "src/lib/wordForge/WordForgeManager.ts",
+      "export class WordForgeManager {\n  handleWordForgeMessage(msg: string) { return msg }\n}",
+    )
+    await put(
+      root,
+      "src/events/messageCreate.ts",
+      [
+        "import type { Client } from 'discord.js'",
+        "export async function execute(msg: string, client: Client) {",
+        "  await client.wordForge?.handleWordForgeMessage(msg)",
+        "}",
+      ].join("\n"),
+    )
+    await put(
+      root,
+      "src/events/untypedMessage.ts",
+      [
+        "export async function execute(message: any) {",
+        "  await message.client.wordForge?.handleWordForgeMessage(message)",
+        "}",
+      ].join("\n"),
+    )
+    await put(
+      root,
+      "src/lib/starboard/embed.ts",
+      "export function buildStarboardEmbed() { return 1 }\nexport function helper() { return 2 }",
+    )
+    await put(
+      root,
+      "src/commands/fun/autocomplete.ts",
+      "const focused = 'x'\nconst used = focused\nexport function autocomplete() { return used }",
+    )
+    await put(
+      root,
+      "src/commands/starboard.ts",
+      [
+        "import { buildStarboardEmbed } from '../lib/starboard/embed.js'",
+        "import { helper } from '../lib/starboard/embed.js'",
+        "export function postStarboard() { return buildStarboardEmbed() + helper() }",
+      ].join("\n"),
+    )
+    await put(
+      root,
+      "test/starboard.test.ts",
+      [
+        "import { buildStarboardEmbed } from '../src/lib/starboard/embed.js'",
+        "export function t1() { buildStarboardEmbed() }",
+        "export function t2() { buildStarboardEmbed() }",
+      ].join("\n"),
+    )
+    await put(root, "src/index.ts", "import './events/messageCreate.js'\nimport './commands/starboard.js'")
+
+    const run = async (q: Query) =>
+      JSON.parse(
+        await map(
+          root,
+          { format: "json", bytes: 4096, stats: true, ...q },
+          async () => {},
+          AbortSignal.timeout(10000),
+          {
+            session: "oneshot",
+            defaultIncludeTests: false,
+          },
+        ),
+      )
+
+    // 1. usages with plain question + explicit intent must NOT match unrelated `used` / `focused`
+    const usages = await run({ query: "Where is buildStarboardEmbed used?", intent: "usages" })
+    expect(usages.stop).toBe("complete")
+    expect(usages.hits.every((h: { file: string }) => !h.file.includes("autocomplete.ts"))).toBe(true)
+    expect(usages.hits.some((h: { file: string }) => h.file === "src/commands/starboard.ts")).toBe(true)
+    expect(usages.excludedTests).toBeGreaterThan(0)
+
+    // 2. test exclusion by default with includeTests opt-in
+    const prodCallers = await run({ query: "Who calls buildStarboardEmbed?" })
+    expect(prodCallers.hits).toHaveLength(1)
+    expect(prodCallers.hits[0].file).toBe("src/commands/starboard.ts")
+    expect(prodCallers.excludedTests).toBe(2)
+
+    const allCallers = await run({ query: "Who calls buildStarboardEmbed?", includeTests: true })
+    expect(allCallers.hits).toHaveLength(3)
+    expect(allCallers.hits[0].file).toBe("src/commands/starboard.ts")
+
+    // 3a. Typed injected receiver via `declare module 'discord.js'` resolves in path (and trace auto-routes to path)
+    const typedRoute = await run({ query: "How does messageCreate reach WordForgeManager?", intent: "trace" })
+    expect(typedRoute.stop).toBe("complete")
+    expect(typedRoute.routed).toBe("path")
+    expect(typedRoute.hits[0]).toMatchObject({
+      file: "src/events/messageCreate.ts",
+      symbol: "execute",
+      target: "src/lib/wordForge/WordForgeManager.ts:WordForgeManager.handleWordForgeMessage",
+      conf: "H",
+    })
+
+    // 3b. Untyped injected receiver emits dynamic receiver candidate instead of flat no_matches
+    const dynRoute = await run({ query: "untypedMessage → WordForgeManager" })
+    expect(dynRoute.stop).toBe("complete")
+    expect(dynRoute.routed).toBe("path")
+    expect(dynRoute.hits[0]).toMatchObject({
+      file: "src/events/untypedMessage.ts",
+      symbol: "execute",
+      target: "src/lib/wordForge/WordForgeManager.ts:WordForgeManager.handleWordForgeMessage",
+      conf: "H",
+    })
+    expect(dynRoute.hits[0].detail).toContain("dynamic receiver message.client.wordForge")
+
+    // 4. Explicit from + toFile for module-path
+    const fromMod = await run({
+      intent: "module-path",
+      from: "src/index.ts",
+      toFile: "src/lib/starboard/embed.ts",
+      query: "*",
+    })
+    expect(fromMod.stop).toBe("complete")
+    expect(fromMod.hits.map((h: { target: string }) => h.target)).toEqual([
+      "src/commands/starboard.ts",
+      "src/lib/starboard/embed.ts",
+    ])
+
+    // 5. dependents groups duplicate imports from the same file with line numbers
+    const importers = await run({ query: "Who imports src/lib/starboard/embed.ts?" })
+    expect(importers.stop).toBe("complete")
+    expect(importers.hits).toHaveLength(1)
+    expect(importers.hits[0].file).toBe("src/commands/starboard.ts")
+    expect(importers.hits[0].detail).toContain("lines 1, 2")
+
+    // 6. architecture includes subsystem map
+    const arch = await run({ query: "*", intent: "architecture" })
+    expect(
+      arch.hits.some((h: { kind: string; file: string }) => h.kind === "subsystem" && h.file === "src/events"),
+    ).toBe(true)
+    expect(
+      arch.hits.some((h: { kind: string; file: string }) => h.kind === "subsystem" && h.file === "src/commands"),
+    ).toBe(true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

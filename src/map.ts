@@ -71,8 +71,10 @@ export type Intent =
   | "config"
 
 export interface Query {
+  from?: string
   to?: string
   toFile?: string
+  includeTests?: boolean
   expression?: string
   strict?: boolean
   changedOnly?: boolean
@@ -119,6 +121,8 @@ export interface MapOptions {
   hostContext?: unknown
   cacheDir?: string
   defaultBytes?: number
+  defaultJsonBytes?: number
+  defaultIncludeTests?: boolean
   defaultPeek?: number
   checkMany?: (action: "read" | "glob", paths: string[]) => Promise<void>
 }
@@ -218,7 +222,7 @@ import { ambiguity, needsSymbol, nextStep, prepareQuery } from "./questions"
 
 export async function map(root: string, input: Query, check: Authorize, signal: AbortSignal, options?: MapOptions) {
   if (input.intent === "exact") input = { ...input, intent: "understand", match: "exact" }
-  const { query: originalQuery, match: explicitMatch } = input
+  const { query: originalQuery, match: explicitMatch, intent: originalIntent } = input
   // Keep the same snapshot across asynchronous setup, even if another request consumes it.
   const resumed = peekCursor(input.cursor)
   input = prepareQuery(input, resumed?.meta)
@@ -274,16 +278,14 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const meta = resumed?.meta
     const format = input.format ?? meta?.format ?? "default"
     const earlyPreset = input.preset ?? meta?.preset ?? config.preset
-    const minBytes = limit(input.minBytes ?? meta?.minBytes, 128, 2048, 128)
-    const earlyBytes = limit(
-      input.bytes ?? meta?.bytes,
-      128,
-      2048,
-      Math.max(
-        minBytes,
-        earlyPreset === undefined && options?.defaultBytes ? options.defaultBytes : resolvePreset(earlyPreset).bytes,
-      ),
-    )
+    const minBytes = limit(input.minBytes ?? meta?.minBytes, 128, 8192, 128)
+    const defaultBudget =
+      earlyPreset === undefined
+        ? format === "json" && options?.defaultJsonBytes
+          ? options.defaultJsonBytes
+          : (options?.defaultBytes ?? resolvePreset(earlyPreset).bytes)
+        : resolvePreset(earlyPreset).bytes
+    const earlyBytes = limit(input.bytes ?? meta?.bytes, 128, 8192, Math.max(minBytes, defaultBudget))
     const stopEarly = (stop: string, hint = nextStep(stop, input.intent ?? meta?.intent)) => {
       if (format === "json") {
         const full = JSON.stringify({ stop, hits: [], hint })
@@ -310,8 +312,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       return stopEarly("invalid_cursor")
     if (meta)
       for (const key of [
+        "from",
         "to",
         "toFile",
+        "includeTests",
         "expression",
         "strict",
         "changedOnly",
@@ -517,8 +521,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const ceilingSteps = limit(input.steps ?? meta?.steps, 1, maxStepsAllowed, defaultSteps)
     const ceilingBytes = earlyBytes
     const ceilingRows =
-      input.bytes !== undefined || input.steps !== undefined
-        ? Math.max(presetObj.rows, Math.min(32, Math.ceil(ceilingBytes / 64)))
+      input.bytes !== undefined || input.steps !== undefined || earlyBytes > presetObj.bytes
+        ? Math.max(presetObj.rows, Math.min(128, Math.ceil(ceilingBytes / 48)))
         : presetObj.rows
 
     const overview =
@@ -673,7 +677,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     // name can predict a useful starting point, never rule out another file.
     const prioritize = traversalPriority(
       input.query,
-      [input.targetFile ?? meta?.targetFile, input.toFile ?? meta?.toFile],
+      [input.from ?? meta?.from, input.targetFile ?? meta?.targetFile, input.toFile ?? meta?.toFile],
       intent,
     )
     const offset = input.offset ?? meta?.offset ?? 0
@@ -711,14 +715,22 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       !sampled &&
       !explicitMatch &&
       !strict
+    const routedIntent =
+      meta?.routedIntent ??
+      (originalIntent !== intent && (originalQuery !== input.query || originalIntent !== undefined)
+        ? intent
+        : undefined)
     const cursorMeta: CursorMeta = {
       originalQuestion: originalQuery !== input.query ? originalQuery : undefined,
+      routedIntent,
       suggestDefinitions:
         !explicitMatch && (meta?.suggestDefinitions ?? (originalQuery !== input.query && intent === "definitions")),
       checkStale: deepCheck,
       shard: meta?.shard || requestedShards > 1,
+      from: input.from ?? meta?.from,
       to: input.to ?? meta?.to,
       toFile: input.toFile ?? meta?.toFile,
+      includeTests: input.includeTests ?? meta?.includeTests,
       expression: input.expression ?? meta?.expression,
       strict,
       explain,
@@ -757,6 +769,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
     if (cursorMeta.targetFile && !validateScope(cursorMeta.targetFile)) return stopEarly("invalid_scope")
     if (cursorMeta.toFile && !validateScope(cursorMeta.toFile)) return stopEarly("invalid_scope")
+    if (intent === "module-path" && cursorMeta.from && !validateScope(cursorMeta.from))
+      return stopEarly("invalid_scope")
     if ((intent === "path" && !cursorMeta.to) || (intent === "module-path" && !(cursorMeta.toFile ?? cursorMeta.to)))
       return stopEarly("missing_destination")
 
@@ -2569,7 +2583,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
         return candidates.length === 1 ? candidates[0].file : undefined
       }
-      const fromFile = intent === "module-path" ? endpoint(cursorMeta.targetFile ?? input.query) : undefined
+      const fromFile =
+        intent === "module-path" ? endpoint(cursorMeta.from ?? cursorMeta.targetFile ?? input.query) : undefined
       const endFile = intent === "module-path" ? endpoint(cursorMeta.toFile ?? cursorMeta.to ?? "") : undefined
       const listCycles =
         intent === "cycles" &&
@@ -2756,11 +2771,133 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             false,
             { to: destFile, toFile: destFile, signal },
           )
-          for (const edge of imports)
-            hits.push({ ...edge, conf: "H", text: edge.text.replace(/^R /, "H ") + " (import only)" })
-          clarification = imports.length
-            ? "Import chain only; runtime calls unverified"
-            : `No static route between ${origin} and ${destFile}; check runtime registration or injected receivers`
+          const dynamicHits: Hit[] = []
+          const genericMethods = new Set([
+            "get",
+            "set",
+            "has",
+            "add",
+            "delete",
+            "clear",
+            "run",
+            "init",
+            "start",
+            "stop",
+            "on",
+            "off",
+            "once",
+            "emit",
+            "send",
+            "reply",
+            "fetch",
+            "log",
+            "warn",
+            "error",
+            "info",
+            "debug",
+            "map",
+            "filter",
+            "forEach",
+            "push",
+            "pop",
+            "then",
+            "catch",
+            "finally",
+            "toString",
+            "valueOf",
+            "keys",
+            "values",
+            "entries",
+          ])
+          const normToken = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "")
+          const destTokens = new Set<string>()
+          const clsToken = normToken(destClassName)
+          if (clsToken.length >= 3) {
+            destTokens.add(clsToken)
+            const stripped = clsToken.replace(/(?:manager|service|controller|handler|store|client|engine)$/, "")
+            if (stripped.length >= 3) destTokens.add(stripped)
+          }
+          const stemToken = normToken(fileStem(destFile))
+          if (stemToken.length >= 3) {
+            destTokens.add(stemToken)
+            const stripped = stemToken.replace(/(?:manager|service|controller|handler|store|client|engine)$/, "")
+            if (stripped.length >= 3) destTokens.add(stripped)
+          }
+          const destDir = destFile.split("/").slice(-2, -1)[0]
+          if (destDir) {
+            const dt = normToken(destDir)
+            if (dt.length >= 4 && !/^(?:src|lib|app|core|utils|helpers|managers|services|events|commands)$/.test(dt))
+              destTokens.add(dt)
+          }
+          const destMethodNames = new Set(methods.map((m) => m.slice(m.lastIndexOf(".") + 1).split("@")[0]))
+          const byFile = new Map(graph.map((f) => [f.file, f]))
+          const originGraph = byFile.get(origin)
+          if (originGraph) {
+            const scanQueue: { file: GraphFile; hop: number; ownerFilter?: (owner: string) => boolean }[] = [
+              {
+                file: originGraph,
+                hop: 1,
+                ownerFilter: originHasExecute
+                  ? (o) => /(?:^|\.)execute$/.test(o)
+                  : originExported.size
+                    ? (o) => originExported.has(o)
+                    : undefined,
+              },
+            ]
+            const seenFiles = new Set<string>([origin])
+            for (const entry of scanQueue) {
+              for (const call of entry.file.calls) {
+                if (call.reference) continue
+                if (entry.ownerFilter && !entry.ownerFilter(call.owner)) continue
+                const propChain = call.propertyPath
+                if (propChain?.length) {
+                  const propTokens = propChain.map(normToken)
+                  const propMatch = propTokens.some((pt) =>
+                    [...destTokens].some((dt) => pt.length >= 3 && (pt === dt || pt.includes(dt) || dt.includes(pt))),
+                  )
+                  const methodMatch = destMethodNames.has(call.name) && !genericMethods.has(call.name)
+                  if (propMatch || (methodMatch && propChain.length >= 1)) {
+                    const targetMethod = destMethodNames.has(call.name)
+                      ? `${destFile}:${destClassName}.${call.name}`
+                      : `${destFile}:${destClassName}`
+                    const recvLabel = call.receiver ?? propChain.join(".")
+                    dynamicHits.push({
+                      file: entry.file.file,
+                      line: call.line,
+                      col: call.col,
+                      symbol: call.owner,
+                      target: targetMethod,
+                      kind: "calls",
+                      conf: "H",
+                      hop: entry.hop,
+                      score: (propMatch ? 88 : 74) - entry.hop * 4,
+                      text: `H ${entry.file.file}:${call.line} hop=${entry.hop} ${call.owner} calls? ${targetMethod} (dynamic receiver ${recvLabel})`,
+                    })
+                  }
+                }
+              }
+              if (entry.hop < Math.min(depth, 2)) {
+                for (const imp of entry.file.imports) {
+                  if (imp.typeOnly || !imp.target || seenFiles.has(imp.target)) continue
+                  const nextFile = byFile.get(imp.target)
+                  if (nextFile) {
+                    seenFiles.add(imp.target)
+                    scanQueue.push({ file: nextFile, hop: entry.hop + 1 })
+                  }
+                }
+              }
+            }
+          }
+          if (dynamicHits.length) {
+            hits.push(...dynamicHits.slice(0, 6))
+            clarification = "Dynamic receiver candidate(s) via injected property; verify runtime binding"
+          } else {
+            for (const edge of imports)
+              hits.push({ ...edge, conf: "H", text: edge.text.replace(/^R /, "H ") + " (import only)" })
+            clarification = imports.length
+              ? "Import chain only; runtime calls unverified"
+              : `No static route between ${origin} and ${destFile}; check runtime registration or injected receivers`
+          }
         } else if (classes.length || handlers.length || destFiles.length)
           clarification =
             "No resolved path. Specify the handler and Class.method with targetFile/toFile, or trace the destination."
@@ -2819,6 +2956,58 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       signal.throwIfAborted()
     }
 
+    if (intent === "architecture" && !queue.length && !singleFile && all) {
+      const subsystems = new Map<string, number>()
+      for (const rel of visited) {
+        const segs = rel.split("/")
+        if (segs.length >= 3 && /^(?:src|lib|app|packages|apps|cmd)$/i.test(segs[0])) {
+          const sub = `${segs[0]}/${segs[1]}`
+          subsystems.set(sub, (subsystems.get(sub) ?? 0) + 1)
+        }
+      }
+      for (const [sub, count] of [...subsystems.entries()]
+        .sort((a, b) => b[1] - a[1] || compare(a[0], b[0]))
+        .slice(0, 12)) {
+        hits.push({
+          file: sub,
+          dir: true,
+          kind: "subsystem",
+          symbol: sub,
+          conf: "D",
+          score: 18 + Math.min(12, count),
+          text: `D ${sub}/ subsystem (${count} ${count === 1 ? "file" : "files"})`,
+        })
+      }
+    }
+    if (intent === "dependents" && !queue.length && hits.length > 1) {
+      const grouped = new Map<string, { hit: Hit; lines: number[] }>()
+      const passthrough: Hit[] = []
+      for (const hit of hits) {
+        if (hit.kind !== "import" || !hit.target || !hit.line) {
+          passthrough.push(hit)
+          continue
+        }
+        const key = `${hit.file}\0${hit.target}\0${hit.conf ?? ""}`
+        const existing = grouped.get(key)
+        if (!existing) {
+          grouped.set(key, { hit, lines: [hit.line] })
+        } else {
+          if (!existing.lines.includes(hit.line)) existing.lines.push(hit.line)
+          if (hit.line < (existing.hit.line ?? hit.line)) existing.hit = hit
+        }
+      }
+      hits.length = 0
+      hits.push(...passthrough)
+      for (const { hit, lines } of grouped.values()) {
+        if (lines.length > 1) {
+          lines.sort((a, b) => a - b)
+          hit.line = lines[0]
+          hit.text = `${hit.text.replace(/:\d+/, `:${lines[0]}`)} (lines ${lines.slice(0, 5).join(", ")}${lines.length > 5 ? ", ..." : ""})`
+        }
+        hits.push(hit)
+      }
+    }
+
     if (isAdaptive && bytes < ceilingBytes) {
       const hCount = hits.filter((h) => h.conf === "H").length
       if (
@@ -2835,18 +3024,53 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     bytes = Math.min(ceilingBytes, Math.max(bytes, minBytes))
     const identity = (h: Hit) =>
       JSON.stringify([h.file, h.line, h.col, h.kind, h.symbol, h.target, h.hop, h.kind ? undefined : h.text])
-    const ranked = [...new Map(hits.map((h) => [identity(h), h])).values()]
+    const filterTestIntents = new Set<Intent>([
+      "callers",
+      "usages",
+      "references",
+      "trace",
+      "callees",
+      "call-tree",
+      "dependents",
+      "path",
+      "module-path",
+      "unused",
+      "unused-exports",
+    ])
+    const allRanked = [...new Map(hits.map((h) => [identity(h), h])).values()]
       .filter((h) => !emitted.has(identity(h)))
       .sort(
         (a, b) =>
           b.score - a.score ||
           Number(b.conf === "R") - Number(a.conf === "R") ||
-          (intent === "definitions" ? supportingFile(a.file) - supportingFile(b.file) : 0) ||
+          (filterTestIntents.has(intent) || intent === "definitions"
+            ? supportingFile(a.file) - supportingFile(b.file)
+            : 0) ||
           compare(a.file, b.file) ||
           (a.line ?? 0) - (b.line ?? 0) ||
           (a.col ?? 0) - (b.col ?? 0) ||
           compare(a.text, b.text),
       )
+    let excludedTests = 0
+    let onlyTestMatches = false
+    const includeTests = cursorMeta.includeTests ?? options?.defaultIncludeTests ?? true
+    const shouldHideTests =
+      !includeTests &&
+      filterTestIntents.has(intent) &&
+      !(scopePath && TEST_FILE.test(scopePath)) &&
+      !(cursorMeta.targetFile && TEST_FILE.test(cursorMeta.targetFile)) &&
+      !(cursorMeta.toFile && TEST_FILE.test(cursorMeta.toFile))
+    let ranked = allRanked
+    if (shouldHideTests && allRanked.length) {
+      const prodHits = allRanked.filter((h) => !TEST_FILE.test(h.file))
+      const testHits = allRanked.filter((h) => TEST_FILE.test(h.file))
+      if (prodHits.length && testHits.length) {
+        ranked = prodHits
+        excludedTests = testHits.length
+      } else if (!prodHits.length && testHits.length) {
+        onlyTestMatches = true
+      }
+    }
     const sorted = graphOnly ? ranked : diversify(ranked, singleFile, maxRows)
     if (
       intent === "definitions" &&
@@ -2856,7 +3080,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       !clarification
     ) {
       const choices = [...new Set(sorted.filter((hit) => hit.kind === "definition").map((hit) => hit.file))]
-      if (choices.length > 1) clarification = `Multiple definitions; set targetFile (e.g. ${choices[0]})`
+      if (choices.length > 1)
+        clarification = `Multiple definitions; set targetFile (e.g. ${choices.slice(0, 3).join(", ")})`
     }
     const pageHint = (stop: string) => {
       if (widened) return "Resume with the same query and cursor to scan up to 1 MiB per clipped file"
@@ -2875,7 +3100,12 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           : "Try sample:'tail' or offset for the clipped file"
       if (stop === "partial" && diagnostics.parse_incomplete)
         return "Check syntax in the affected file; use stats:true for coverage"
-      return nextStep(stop, intent)
+      if (excludedTests > 0 && stop === "complete")
+        return `${excludedTests} test site${excludedTests === 1 ? "" : "s"} excluded; set includeTests:true to include`
+      if (onlyTestMatches && stop === "complete") return "Only test sites matched; set includeTests:true or check scope"
+      const baseHint = nextStep(stop, intent)
+      if (stop === "no_matches" && routedIntent) return `Routed to ${routedIntent}${baseHint ? `; ${baseHint}` : ""}`
+      return baseHint
     }
     const bareDeclaration = bareDiscovery && sorted[0]?.kind === "decl" && sorted[0].symbol === input.query.trim()
     const singleResult =
@@ -2891,7 +3121,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const status = (reason: string, count: number, pending: number) =>
       reason === "complete" && !pending
         ? `STOP complete ${used}/${steps}`
-        : `STOP ${reason} ${used}/${steps}${pending ? " clipped" : ""} steps results=${count}${pending ? " bytes" : ""}${pending && !queue.length && !partial ? ` remaining=${pending}` : ""}`
+        : `STOP ${reason} ${used}/${steps}${pending ? " clipped" : ""} steps results=${pending && bytes > 192 ? `${count}/${count + pending}` : count}${pending ? " bytes" : ""}${pending && !queue.length && !partial ? ` remaining=${pending}` : ""}`
     const staleLines = [...stalePaths]
       .sort(compare)
       .slice(0, 4)
@@ -2968,15 +3198,16 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
               ? undefined
               : (h.text.slice(2 + file.length).replace(/^:\d+\s*/, "") as string | undefined),
         }
-        if (Buffer.byteLength(JSON.stringify(row)) > 1960) row.detail = undefined
-        if (bytes === 2048 && Buffer.byteLength(JSON.stringify(row)) > 1960) {
+        const rowLimit = Math.max(1960, bytes - 88)
+        if (Buffer.byteLength(JSON.stringify(row)) > rowLimit) row.detail = undefined
+        if (bytes >= 2048 && Buffer.byteLength(JSON.stringify(row)) > rowLimit) {
           row.file = sliceUtf8(file, 500)
           row.symbol = symbol ? sliceUtf8(symbol, 320) : undefined
           row.target = target ? sliceUtf8(target, 500) : undefined
           row.detail = "oversized row clipped"
           partial = true
         }
-        if (bytes === 2048 && Buffer.byteLength(JSON.stringify(row)) > 1960) {
+        if (bytes >= 2048 && Buffer.byteLength(JSON.stringify(row)) > rowLimit) {
           row.symbol = undefined
           row.target = undefined
         }
@@ -3043,6 +3274,12 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         })
       if (explain)
         append("work", { permissions, elapsedMs: Math.round(performance.now() - started), queued: queue.length })
+      if (routedIntent) append("routed", routedIntent)
+      if (excludedTests) append("excludedTests", excludedTests)
+      if (sorted.length > 0 && pending.length) {
+        append("shown", rows.length)
+        append("total", sorted.length)
+      }
       if (pending.length && !queue.length && !partial) append("remaining", pending.length)
       append("traversal", { used, steps })
       if (cacheEnabled && mappedFiles.size) append("stamp", stampPage())
@@ -3052,7 +3289,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const selected: { hit: Hit; row: string }[] = []
     for (const hit of sorted) {
       let rowText = formatHit(hit, format) + (explain && format !== "pointer" ? ` score=${hit.score}` : "")
-      if (bytes === 2048 && Buffer.byteLength(rowText) + 1 > bytes - footerReserve) {
+      if (bytes >= 2048 && Buffer.byteLength(rowText) + 1 > bytes - footerReserve) {
         rowText = sliceUtf8(rowText, Math.max(34, bytes - footerReserve - 6)) + "..."
         partial = true
       }

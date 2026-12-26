@@ -209,6 +209,12 @@ export default Plugin.define({
                   description:
                     "Disambiguates definition file for graph roots, dependents, impact, or related while keeping consumers in scope",
                 },
+                from: {
+                  type: "string",
+                  minLength: 1,
+                  maxLength: 512,
+                  description: "Source file for module-path or source symbol for path",
+                },
                 to: {
                   type: "string",
                   minLength: 1,
@@ -221,6 +227,10 @@ export default Plugin.define({
                   maxLength: 512,
                   description: "Destination file for path or module-path",
                 },
+                includeTests: {
+                  type: "boolean",
+                  description: "Include test/spec files in callers, usages, references, trace, and dependents results",
+                },
                 peek: {
                   type: "integer",
                   minimum: 0,
@@ -230,13 +240,13 @@ export default Plugin.define({
                 bytes: {
                   type: "integer",
                   minimum: 128,
-                  maximum: 2048,
-                  description: "UTF-8 byte ceiling including footers (default 1024 on bare text calls)",
+                  maximum: 8192,
+                  description: "UTF-8 byte ceiling including footers (default 2048 text / 4096 JSON)",
                 },
                 minBytes: {
                   type: "integer",
                   minimum: 128,
-                  maximum: 2048,
+                  maximum: 8192,
                   description: "Minimum response budget; explicit bytes wins. Short answers are never padded.",
                 },
                 depth: {
@@ -353,15 +363,26 @@ export default Plugin.define({
                   source: { type: "tool", messageID: call.messageID, id: call.id },
                 })
               const assert = (action: "glob" | "read", path: string) => checkMany(action, [path])
-              const content = await map(ctx.location.directory, input as Query, assert, call.signal, {
+              const opts = {
                 checkMany,
                 hostContext: ctx,
                 session: call.sessionID ?? "host",
                 readOnly: true,
                 indexStorage,
-                defaultBytes: 1024,
+                defaultBytes: 2048,
+                defaultJsonBytes: 4096,
+                defaultIncludeTests: false,
                 defaultPeek: 1,
-              })
+              }
+              const query = input as Query
+              let content = await map(ctx.location.directory, query, assert, call.signal, opts)
+              if (
+                query.cursor &&
+                (content.startsWith("STOP stale_cursor") || content.startsWith('{"stop":"stale_cursor"'))
+              ) {
+                const { cursor: _stale, ...fresh } = query
+                content = await map(ctx.location.directory, fresh, assert, call.signal, opts)
+              }
               return { content }
             },
           })

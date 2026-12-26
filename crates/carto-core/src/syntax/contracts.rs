@@ -8,6 +8,28 @@ pub(super) fn name(ty: &TSTypeName<'_>) -> Option<String> {
     }
 }
 
+pub(super) fn type_ref_name(ty: &TSType<'_>) -> Option<String> {
+    match ty {
+        TSType::TSTypeReference(t) => name(&t.type_name),
+        TSType::TSParenthesizedType(p) => type_ref_name(&p.type_annotation),
+        TSType::TSUnionType(u) => {
+            let mut found = None;
+            for branch in &u.types {
+                if matches!(branch, TSType::TSUndefinedKeyword(_) | TSType::TSNullKeyword(_)) {
+                    continue;
+                }
+                let candidate = type_ref_name(branch)?;
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(candidate);
+            }
+            found
+        }
+        _ => None,
+    }
+}
+
 impl SyntaxCollector<'_> {
     pub(super) fn interface(
         &mut self,
@@ -23,12 +45,25 @@ impl SyntaxCollector<'_> {
         } else {
             vec![]
         };
+        let mut fields = Vec::new();
+        for member in &i.body.body {
+            if let TSSignature::TSPropertySignature(p) = member
+                && let PropertyKey::StaticIdentifier(id) = &p.key
+                && let Some(ann) = &p.type_annotation
+                && !matches!(ann.type_annotation, TSType::TSFunctionType(_))
+                && let Some(field_ty) = type_ref_name(&ann.type_annotation)
+                && fields.len() < 64
+            {
+                fields.push((id.name.to_string(), field_ty));
+            }
+        }
         self.graph
             .classes
             .get_or_insert_with(Vec::new)
             .push(ClassInfo {
                 name: class.clone(),
                 exports,
+                fields,
                 parent: None,
                 interface: Some(true),
                 contracts: i

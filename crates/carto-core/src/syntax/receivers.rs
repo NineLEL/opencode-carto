@@ -222,13 +222,36 @@ impl<'s, 'a> Receivers<'s, 'a> {
     fn annotation(&self, ann: Option<&TSTypeAnnotation<'_>>) -> Option<String> {
         let mut ty = &ann?.type_annotation;
         for _ in 0..8 {
+            match ty {
+                TSType::TSParenthesizedType(p) => {
+                    ty = &p.type_annotation;
+                    continue;
+                }
+                TSType::TSUnionType(u) => {
+                    let mut single = None;
+                    for branch in &u.types {
+                        if matches!(branch, TSType::TSUndefinedKeyword(_) | TSType::TSNullKeyword(_)) {
+                            continue;
+                        }
+                        if single.is_some() {
+                            return None;
+                        }
+                        single = Some(branch);
+                    }
+                    ty = single?;
+                    continue;
+                }
+                _ => {}
+            }
             let TSType::TSTypeReference(t) = ty else {
                 return None;
             };
             let TSTypeName::IdentifierReference(id) = &t.type_name else {
                 return None;
             };
-            let sym = self.symbol(id.reference_id())?;
+            let Some(sym) = self.symbol(id.reference_id()) else {
+                return Some(id.name.to_string());
+            };
             match self.declaration(sym) {
                 AstKind::TSTypeAliasDeclaration(alias) => ty = &alias.type_annotation,
                 AstKind::Class(_)

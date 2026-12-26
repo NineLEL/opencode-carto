@@ -125,6 +125,12 @@ fn collect_binding_spans(pattern: &BindingPattern<'_>, out: &mut HashSet<u32>) {
 }
 
 #[derive(Clone)]
+enum PropRoot {
+    This,
+    Ident(oxc_syntax::reference::ReferenceId),
+}
+
+#[derive(Clone)]
 enum MemberObj {
     This,
     Super,
@@ -132,6 +138,7 @@ enum MemberObj {
     Factory(oxc_syntax::reference::ReferenceId),
     StaticFactory(oxc_syntax::reference::ReferenceId, String),
     Field(String),
+    PropChain(PropRoot, Vec<String>),
     Ident(oxc_syntax::reference::ReferenceId),
     Other,
 }
@@ -534,7 +541,7 @@ impl<'a> SyntaxCollector<'a> {
                 );
                 if let Some(body) = &m.body {
                     for s in &body.body {
-                        self.visit_statement(s, owner, false);
+                        self.visit_statement(s, owner, true);
                     }
                 }
             }
@@ -745,7 +752,7 @@ impl<'a> SyntaxCollector<'a> {
                 );
                 if let Some(body) = &m.body {
                     for s in &body.body {
-                        self.visit_statement(s, owner, false);
+                        self.visit_statement(s, owner, true);
                     }
                 }
             }
@@ -858,8 +865,42 @@ impl<'a> SyntaxCollector<'a> {
                 } else {
                     Vec::new()
                 };
+                let mut fields = Vec::new();
+                for elem in &c.body.body {
+                    if fields.len() >= 64 {
+                        break;
+                    }
+                    match elem {
+                        ClassElement::PropertyDefinition(p)
+                            if !p.r#static =>
+                        {
+                            if let PropertyKey::StaticIdentifier(id) = &p.key
+                                && let Some(ann) = &p.type_annotation
+                                && let Some(field_ty) = contracts::type_ref_name(&ann.type_annotation)
+                            {
+                                fields.push((id.name.to_string(), field_ty));
+                            }
+                        }
+                        ClassElement::MethodDefinition(m)
+                            if matches!(m.kind, oxc_ast::ast::MethodDefinitionKind::Constructor) =>
+                        {
+                            for param in &m.value.params.items {
+                                if (param.accessibility.is_some() || param.readonly || param.r#override)
+                                    && let BindingPattern::BindingIdentifier(id) = &param.pattern
+                                    && let Some(ann) = &param.type_annotation
+                                    && let Some(field_ty) = contracts::type_ref_name(&ann.type_annotation)
+                                    && fields.len() < 64
+                                {
+                                    fields.push((id.name.to_string(), field_ty));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.graph.classes.get_or_insert_with(Vec::new).push(ClassInfo {
                     contracts: c.implements.iter().filter_map(|i| contracts::name(&i.expression)).collect(),
+                    fields,
                     interface: None,
                     name: name.clone(),
                     parent: parent_name.clone(),
@@ -1078,8 +1119,46 @@ impl<'a> SyntaxCollector<'a> {
                 },
                 _ => ("?".into(), MemberObj::Other),
             },
-            Expression::StaticMemberExpression(mem) if matches!(mem.object, Expression::ThisExpression(_)) => {
-                ("?".into(), MemberObj::Field(mem.property.name.to_string()))
+            Expression::StaticMemberExpression(_) | Expression::ChainExpression(_) => {
+                let mut cur = unwrapped;
+                let mut props: Vec<String> = Vec::new();
+                while props.len() < 4 {
+                    match cur {
+                        Expression::StaticMemberExpression(mem) => {
+                            props.push(mem.property.name.to_string());
+                            cur = unwrap_callee(&mem.object);
+                        }
+                        Expression::ChainExpression(ch) => match &ch.expression {
+                            ChainElement::StaticMemberExpression(mem) => {
+                                props.push(mem.property.name.to_string());
+                                cur = unwrap_callee(&mem.object);
+                            }
+                            ChainElement::TSNonNullExpression(n) => {
+                                cur = unwrap_callee(&n.expression);
+                            }
+                            _ => break,
+                        },
+                        _ => break,
+                    }
+                }
+                props.reverse();
+                if props.len() == 1 && matches!(cur, Expression::ThisExpression(_)) {
+                    ("?".into(), MemberObj::Field(props.pop().unwrap()))
+                } else if !props.is_empty() {
+                    match cur {
+                        Expression::ThisExpression(_) => (
+                            format!("this.{}", props.join(".")),
+                            MemberObj::PropChain(PropRoot::This, props),
+                        ),
+                        Expression::Identifier(id) => (
+                            format!("{}.{}", id.name, props.join(".")),
+                            MemberObj::PropChain(PropRoot::Ident(id.reference_id()), props),
+                        ),
+                        _ => ("?".to_string(), MemberObj::Other),
+                    }
+                } else {
+                    ("?".to_string(), MemberObj::Other)
+                }
             }
             _ => ("?".to_string(), MemberObj::Other),
         }
@@ -1700,6 +1779,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         let mut static_access: Option<bool> = None;
         let mut factory = None;
         let mut annotated = None;
+        let mut property_path: Option<Vec<String>> = None;
 
         if item.receiver.is_some()
             && local_idx.is_none()
@@ -1720,6 +1800,25 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
                                 .and_then(|c| c.parent.clone())
                         });
                         static_access = Some(*is_static);
+                    }
+                }
+                MemberObj::PropChain(root, chain) => {
+                    property_path = Some(chain);
+                    match root {
+                        PropRoot::This => {
+                            if let Some((cls, _)) = &item.enclosing_class {
+                                class_name = Some(cls.clone());
+                                annotated = Some(true);
+                            }
+                        }
+                        PropRoot::Ident(rid) => {
+                            if let Some(receivers::Target::Instance(name, _)) =
+                                receivers.resolve(MemberObj::Ident(rid), item.enclosing_class.as_ref())
+                            {
+                                class_name = Some(name);
+                                annotated = Some(true);
+                            }
+                        }
                     }
                 }
                 MemberObj::Other => {}
@@ -1763,6 +1862,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
             owner: item.owner,
             receiver: item.receiver,
             class_name,
+            property_path,
             static_access,
             local: local_name,
             construct: item.construct.then_some(true),

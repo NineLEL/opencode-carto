@@ -85,6 +85,8 @@ pub struct CallInfo {
     pub static_access: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub property_path: Option<Vec<String>>,
     pub name: String,
     pub line: u32,
     pub col: u32,
@@ -104,6 +106,8 @@ pub struct CallInfo {
 pub struct ClassInfo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contracts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<bool>,
     pub name: String,
@@ -2021,6 +2025,7 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
                     annotated: None,
                     static_access: None,
                     class_name: None,
+                    property_path: None,
                     name: name.to_string(),
                     line: (i + 1) as u32,
                     col: (indent + byte_to_utf16(text, m0.start()) + 1) as u32,

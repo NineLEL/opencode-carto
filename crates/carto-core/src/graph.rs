@@ -307,6 +307,53 @@ pub fn analyze(
             }
             Some((file, cls?))
     };
+    let mut ambient_fields: HashMap<&str, Vec<(&GraphFile, &str, &str)>> = HashMap::new();
+    for f in files {
+        for cls in f.classes.iter().flatten() {
+            for (field_name, field_type) in &cls.fields {
+                ambient_fields
+                    .entry(cls.name.as_str())
+                    .or_default()
+                    .push((f, field_name.as_str(), field_type.as_str()));
+            }
+        }
+    }
+    let resolve_field_type =
+        |source: &GraphFile, cls_name: &str, field: &str| -> Option<(&GraphFile, String)> {
+            let mut seen = HashSet::new();
+            let mut pending = Vec::new();
+            if let Some(found) = resolve_class(source, cls_name, true) {
+                pending.push(found);
+            }
+            while let Some((file, cls)) = pending.pop() {
+                if !seen.insert(id(&file.file, &cls.name)) || seen.len() > 32 {
+                    continue;
+                }
+                if let Some((_, ty)) = cls.fields.iter().find(|(n, _)| n == field) {
+                    return Some((file, ty.clone()));
+                }
+                if let Some(parent) = &cls.parent
+                    && let Some(p) = resolve_class(file, parent, true)
+                {
+                    pending.push(p);
+                }
+                for contract in cls.contracts.iter().take(16) {
+                    if let Some(c) = resolve_class(file, contract, true) {
+                        pending.push(c);
+                    }
+                }
+            }
+            if let Some(entries) = ambient_fields.get(cls_name) {
+                let matches: Vec<_> = entries
+                    .iter()
+                    .filter(|(_, fname, _)| *fname == field)
+                    .collect();
+                if matches.len() == 1 {
+                    return Some((matches[0].0, matches[0].2.to_string()));
+                }
+            }
+            None
+        };
     let dispatch = dispatch::Hierarchy::new(files, &resolve_class);
     let method_owner = |source: &GraphFile, name: &str, method: &str, is_static: bool, typed: bool|
      -> Option<(String, String, String)> {
@@ -394,7 +441,28 @@ pub fn analyze(
                 && (c.class_name.is_some() || binding.map(|(_, o)| o) != Some("*"))
             {
                 let (mut source, mut target_cls): (&GraphFile, String) =
-                    if let Some(factory) = &c.factory {
+                    if let Some(chain) = &c.property_path {
+                        let Some(root_cls) = c.class_name.as_deref() else {
+                            continue;
+                        };
+                        let mut cur_file = f;
+                        let mut cur_cls = root_cls.to_string();
+                        let mut ok = true;
+                        for prop in chain {
+                            let Some((next_file, next_cls)) =
+                                resolve_field_type(cur_file, &cur_cls, prop)
+                            else {
+                                ok = false;
+                                break;
+                            };
+                            cur_file = next_file;
+                            cur_cls = next_cls;
+                        }
+                        if !ok {
+                            continue;
+                        }
+                        (cur_file, cur_cls)
+                    } else if let Some(factory) = &c.factory {
                         if let Some((cls_local, method_name)) = factory.split_once('.') {
                             let Some((member, owner_cls, res_file)) =
                                 method_owner(f, cls_local, method_name, true, false)

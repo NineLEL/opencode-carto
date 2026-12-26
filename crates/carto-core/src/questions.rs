@@ -2,6 +2,7 @@ use crate::scan::GraphFile;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 macro_rules! re {
@@ -426,14 +427,15 @@ pub fn ambiguity(files: &[GraphFile], input: &AmbiguityInput) -> Option<String> 
     {
         return None;
     }
-    let multiple = |name: &str, file: Option<&str>, destination: bool| -> bool {
+    let multiple = |name: &str, file: Option<&str>, destination: bool| -> Vec<String> {
         if file.is_some_and(|f| !f.is_empty()) {
-            return false;
+            return Vec::new();
         }
-        let mut first: Option<&str> = None;
+        let mut found: Vec<String> = Vec::new();
+        let mut seen_files: HashSet<&str> = HashSet::new();
         let suffix = format!(".{name}");
         for f in files {
-            let has_match = f.symbols.iter().any(|s| {
+            let matched = f.symbols.iter().find(|s| {
                 (s.name == name || s.name.ends_with(&suffix))
                     && (destination || !input.exported.unwrap_or(false) || s.exported)
                     && (destination
@@ -443,34 +445,41 @@ pub fn ambiguity(files: &[GraphFile], input: &AmbiguityInput) -> Option<String> 
                             ks.iter().any(|k| k.to_lowercase() == sk)
                         }))
             });
-            if !has_match {
+            let Some(sym) = matched else {
                 continue;
+            };
+            if seen_files.insert(f.file.as_str()) {
+                found.push(format!("{}:{}", f.file, sym.line));
             }
-            if let Some(prev) = first
-                && prev != f.file
-            {
-                return true;
-            }
-            first = Some(&f.file);
         }
-        false
+        if found.len() > 1 { found } else { Vec::new() }
     };
 
     let start = multiple(&input.query, input.target_file.as_deref(), false);
-    let end = intent == "path"
-        && input
+    let end = if intent == "path" {
+        input
             .to
             .as_deref()
-            .is_some_and(|to| !to.is_empty() && multiple(to, input.to_file.as_deref(), true));
-    if start || end {
-        let which = if start && end {
+            .filter(|to| !to.is_empty())
+            .map(|to| multiple(to, input.to_file.as_deref(), true))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !start.is_empty() || !end.is_empty() {
+        let which = if !start.is_empty() && !end.is_empty() {
             "targetFile and toFile"
-        } else if start {
+        } else if !start.is_empty() {
             "targetFile"
         } else {
             "toFile"
         };
-        Some(format!("Multiple definitions; set {which}"))
+        let list: Vec<&str> = if !start.is_empty() {
+            start.iter().take(3).map(String::as_str).collect()
+        } else {
+            end.iter().take(3).map(String::as_str).collect()
+        };
+        Some(format!("Multiple definitions ({}); set {which}", list.join(", ")))
     } else {
         None
     }

@@ -23,12 +23,113 @@ function sameModuleHint(explicit: string, parsed: string): boolean {
   return a === b || a.endsWith("/" + b) || b.endsWith("/" + a) || stem(a) === stem(b) || stem(a).endsWith("/" + stem(b))
 }
 
+const normalizableIntents = new Set([
+  "path",
+  "module-path",
+  "cycles",
+  "callers",
+  "callees",
+  "call-tree",
+  "trace",
+  "references",
+  "usages",
+  "definitions",
+  "implementations",
+  "hierarchy",
+  "tests",
+  "impact",
+  "dependents",
+  "dependencies",
+  "exports",
+  "related",
+  "unused",
+  "unused-exports",
+  "changes",
+  "changed-impact",
+])
+
+function looksLikePath(token: string): boolean {
+  return (
+    token.includes("/") ||
+    /\.[cm]?[jt]sx?$|\.(?:py|go|rs|java|kt|rb|php|cs|swift|dart|luau?|gd|vue|svelte)$/i.test(token)
+  )
+}
+
 export function prepareQuery(input: Query, meta?: CursorMeta): Query {
+  // Support explicit `from` parameter for module-path and path.
+  if (input.from) {
+    const cleanFrom = stripEndpointToken(input.from)
+    if (input.intent === "module-path" || (!input.intent && (input.toFile || looksLikePath(cleanFrom)))) {
+      input = {
+        ...input,
+        intent: input.intent ?? "module-path",
+        targetFile: input.targetFile ?? cleanFrom,
+        query:
+          !input.query.trim() || input.query.trim() === "*" || input.query.trim() === input.from
+            ? cleanFrom
+            : input.query,
+      }
+    } else if (input.intent === "path" || (!input.intent && input.to)) {
+      input = {
+        ...input,
+        intent: input.intent ?? "path",
+        query: !input.query.trim() || input.query.trim() === "*" ? cleanFrom : input.query,
+      }
+    }
+  }
+  // Auto-route bare arrow pairs (`A → B` / `A -> B`) even when intent is omitted.
+  if (!input.intent && !input.strict && input.match !== "exact") {
+    const arrow = /^\s*(?:from\s+)?(\S+)\s*(?:→|->)\s*(\S+)\s*$/i.exec(input.query)
+    if (arrow) {
+      const from = stripEndpointToken(arrow[1])
+      const dest = stripEndpointToken(arrow[2])
+      if (looksLikePath(from) || looksLikePath(dest) || input.toFile) {
+        input = {
+          ...input,
+          intent: "module-path",
+          query: from,
+          ...(input.to || input.toFile ? {} : { toFile: dest }),
+        }
+      } else if (!input.to || input.to === dest) {
+        input = { ...input, intent: "path", query: from, to: input.to ?? dest, match: "exact" }
+      }
+    }
+  }
   // Restore the same normalized intent on explicit as well as query-only resumes.
-  if (input.intent === "path" || input.intent === "module-path" || input.intent === "cycles") {
+  if (input.intent && normalizableIntents.has(input.intent) && !input.strict && input.match !== "exact") {
     const parsed = interpret({ query: input.query })
-    if (parsed.intent === input.intent && (!input.to || !parsed.to || input.to === parsed.to)) {
-      input = { ...parsed, ...input, query: parsed.query }
+    const compatibleIntent =
+      parsed.intent === input.intent ||
+      (input.intent === "usages" && parsed.intent === "references") ||
+      (input.intent === "references" && parsed.intent === "usages")
+    if (
+      parsed.intent &&
+      compatibleIntent &&
+      (!input.to || !parsed.to || input.to === parsed.to) &&
+      (!input.targetFile || !parsed.targetFile || sameModuleHint(input.targetFile, parsed.targetFile)) &&
+      (!input.toFile || !parsed.toFile || sameModuleHint(input.toFile, parsed.toFile))
+    ) {
+      input = {
+        ...parsed,
+        ...input,
+        query: parsed.query,
+        match: input.match ?? parsed.match,
+      }
+    } else if (
+      input.intent === "trace" &&
+      parsed.intent === "path" &&
+      parsed.to &&
+      (!input.to || input.to === parsed.to)
+    ) {
+      // "How does A reach B?" with intent:"trace" asks for a route from A to B.
+      input = {
+        ...parsed,
+        ...input,
+        intent: "path",
+        query: parsed.query,
+        to: input.to ?? parsed.to,
+        match: input.match ?? "exact",
+      }
     } else if (
       input.intent === "path" &&
       (parsed.intent === "callers" || parsed.intent === "trace") &&

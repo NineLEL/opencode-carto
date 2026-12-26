@@ -20,6 +20,7 @@ type Call = {
   annotated?: boolean
   staticAccess?: boolean
   className?: string
+  propertyPath?: string[]
   name: string
   line: number
   col: number
@@ -32,7 +33,14 @@ type Call = {
 export type GraphFile = {
   providers?: [string, string][]
   instances?: [string, string][]
-  classes?: { name: string; parent?: string; exports: string[]; contracts?: string[]; interface?: boolean }[]
+  classes?: {
+    name: string
+    parent?: string
+    exports: string[]
+    contracts?: string[]
+    fields?: [string, string][]
+    interface?: boolean
+  }[]
   defaultClass?: string
   file: string
   symbols: SymbolInfo[]
