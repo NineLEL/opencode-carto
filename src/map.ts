@@ -2177,7 +2177,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       !queue.length &&
       !clarification
     ) {
-      const choices = [...new Set(sorted.map((hit) => hit.file))]
+      const choices = [...new Set(sorted.filter((hit) => hit.kind === "definition").map((hit) => hit.file))]
       if (choices.length > 1) clarification = `Multiple definitions; set targetFile (e.g. ${choices[0]})`
     }
     const pageHint = (stop: string) => {

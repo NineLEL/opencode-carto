@@ -4,6 +4,17 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.0] - 2026-12-26
+
+### Changed
+
+- Targeted discovery reads up to 128 KiB per file and prioritizes likely modules on large searches. Explicit samples and offsets keep their 32 KiB windows.
+- Bare identifier misses can suggest a nearby declaration without reporting it as a hit. Inline context favors signatures and enclosing code.
+
+### Fixed
+
+- Clipped-file diagnostics no longer trigger a multiple-definition hint when fewer than two files contain matching definitions.
+
 ## [5.4.0] - 2026-12-26
 
 ### Changed

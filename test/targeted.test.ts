@@ -74,6 +74,22 @@ test("bounded widening does not repeat a declaration and reports where to contin
   expect(second.hits[0].line).toBe(14002)
 })
 
+for (const count of [0, 1, 2]) {
+  test(`head sample counts only definition files for ambiguity (${count} matching)`, async () => {
+    const clipped = "// unrelated\n".repeat(3000)
+    await put("large.ts", clipped)
+    if (!count) await put("other.ts", clipped)
+    for (let i = 0; i < count; i++) await put(`config${i}.ts`, "export function loadCartoConfig() {}")
+    const page = JSON.parse(await run({ query: "Where is loadCartoConfig defined?", sample: "head", format: "json" }))
+    expect(page.stop).toBe("partial")
+    expect(page.hits.filter((h: { kind?: string }) => h.kind === "definition")).toHaveLength(count)
+    expect(page.hits.filter((h: { detail: string }) => h.detail === "truncated >32KB")).toHaveLength(count ? 1 : 2)
+    expect(page.hint).toContain(
+      count > 1 ? "Multiple definitions; set targetFile (e.g. config" : "Remove sample and offset",
+    )
+  })
+}
+
 test("definition typos stay suggestions, including transposition and substitution, with exact filters", async () => {
   await put("config.ts", "export function loadCartoConfig() {}")
   for (const term of ["loadCartoConfg", "loadCartoConfug", "loadCartoConifg", "loadCartoConfiig"]) {

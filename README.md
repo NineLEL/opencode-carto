@@ -215,7 +215,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 ### Pagination, Cursors, Sharding & Staleness
 
 - **Cursors** are single-use, session-local, and repository-bound. In parallel sessions, only one caller can consume a given cursor; if two requests race on the same cursor, the loser gets `invalid_cursor` while the winner's continuation remains intact.
-- **Large files:** Standard searches read a 32 KiB head (128 KiB for zoom 2 / import relationships; up to 1 MiB for graph queries and `deep`/`full` presets). If a file clips on page 1, continuation widens that file to 1 MiB. Use `offset` and `sample: "tail"` for targeted large-file inspection.
+- **Large files:** Standard searches read up to 32 KiB from the start of each file. Targeted discovery (a non-wildcard search with terms outside layout mode), zoom 2, and import relationships read up to 128 KiB. Graph queries and `deep`/`full` presets read up to 1 MiB. Once the initial queue drains, resume with the cursor to retry clipped text files at up to 1 MiB. Explicit `sample: "head"`, `sample: "tail"`, or `offset` (even `0`) overrides these limits with a 32 KiB window and disables widening.
 - **Sharding (`shards: 2..8`):** Partitions the candidate scope into disjoint `NEXT cursor=...` shard briefs for parallel subagent traversal. Note that shard graph results only connect files within each shard.
 - **Staleness (`since` & `checkStale`):** Pass a prior `STAMP` in `since` to surface modified files. Enable `checkStale: true` to verify content hashes and directory membership (catching same-size, same-mtime edits and rapid file renames/recreations).
 
