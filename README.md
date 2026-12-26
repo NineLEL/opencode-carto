@@ -260,6 +260,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `checkStale` | `boolean` | `false` | Re-verify file content hashes and directory membership against disk. |
 | `adaptive` | `boolean` | `false` | Start conservative and expand within ceilings on ambiguity. |
 | `changedOnly` | `boolean` | `false` | Limit `changed-impact` roots to functions intersecting Git diff hunks (up to 128 changed files). |
+| `baseRef` | `string` | none | Compare `changes` or `changed-impact` against a local Git branch, tag, commit or `HEAD~N`, including staged, unstaged and untracked work. |
 | `lsp` | `boolean` | `false` | Supplement `references` or `callers` with host LSP discovery for one unambiguous symbol, e.g. `{ query: "send", targetFile: "src/api.ts", intent: "references", lsp: true }`. |
 | `cochange` | `boolean` | `false` | Boost files frequently edited together in `git log` (enabled automatically for `related`/`impact`). |
 
@@ -304,6 +305,8 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `changed-impact` | Starts from `git status` files (or diff hunks with `changedOnly: true`), listing importers and transitive callers. |
 | `cycles` | Cycles among resolved local value imports (excludes `import type` cycles). |
 | `unused` | Non-exported function candidates with no observed local calls or references. |
+
+For diff review use `{ query: "*", intent: "changed-impact", baseRef: "main", format: "json", bytes: 2048 }` or `changedOnly: true` against `HEAD`. The base resolves to a fixed local commit; `invalid_base` means the comparison could not be established. Hunk coordinates use Git's `-old +new` notation. Signature changes are heuristic for simple one-line declaration headers. Added and renamed files are reviewed as a whole. Deleted files have no live graph; use `changes` for the complete filtered file list. `tests` rows link callers to tests. `missing-test-link` means no resolved test path was found within this scan's scope and depth. Carto does not run tests or measure execution coverage. Resume cursors for additional rows; a moved base invalidates the cursor.
 
 ### Presets & Budgets
 

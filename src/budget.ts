@@ -29,6 +29,7 @@ export interface CursorMeta {
   expression?: string
   explain?: boolean
   changedOnly?: boolean
+  baseRef?: string
   lsp?: boolean
   strict?: boolean
   session?: string

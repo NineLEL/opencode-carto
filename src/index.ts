@@ -305,6 +305,12 @@ export default Plugin.define({
                   type: "boolean",
                   description: "Restrict changed-impact roots to functions intersecting Git hunks",
                 },
+                baseRef: {
+                  type: "string",
+                  minLength: 1,
+                  maxLength: 200,
+                  description: "Compare changes or changed-impact against a local Git branch, tag, commit or HEAD~N",
+                },
                 shards: {
                   type: "integer",
                   minimum: 1,

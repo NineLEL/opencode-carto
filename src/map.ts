@@ -45,7 +45,8 @@ import { semanticIntents, semanticReport } from "./semantic"
 import { projectTemplate } from "./templates"
 import { isTypeScriptLike, scoreTerm, addConceptDocs, conceptScores, type ConceptDoc, type MatchMode } from "./scan"
 import { relationshipHits, relationshipIntent } from "./relationships"
-import { changedRanges, symbolHistory } from "./git"
+import { symbolHistory } from "./git"
+import { comparison, reviewDiff, testLinks, type Comparison } from "./review"
 import { factStore, type IndexStorage } from "./facts"
 
 export type Intent =
@@ -73,6 +74,7 @@ export interface Query {
   expression?: string
   strict?: boolean
   changedOnly?: boolean
+  baseRef?: string
   lsp?: boolean
   explain?: boolean
   targetFile?: string
@@ -294,6 +296,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         "expression",
         "strict",
         "changedOnly",
+        "baseRef",
         "lsp",
         "intent",
         "zoom",
@@ -590,6 +593,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       strict,
       explain,
       changedOnly: input.changedOnly ?? meta?.changedOnly,
+      baseRef: input.baseRef ?? meta?.baseRef,
       lsp: input.lsp ?? meta?.lsp,
       session: options?.session,
       config: JSON.stringify(config),
@@ -935,7 +939,26 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
 
     let changedFiles = new Set<string>()
-    if (intent === "changes" || intent === "impact" || intent === "debug" || intent === "changed-impact") {
+    let diff: Comparison | undefined
+    const review = intent === "changed-impact" && (cursorMeta.changedOnly || cursorMeta.baseRef !== undefined)
+    if (cursorMeta.baseRef !== undefined && intent !== "changes" && intent !== "changed-impact")
+      return stopEarly("invalid_base", "Use baseRef with changes or changed-impact")
+    if (review || cursorMeta.baseRef !== undefined) {
+      if (sampled && review) return stopEarly("invalid_sample", "Remove sample and offset for diff review")
+      await authorizeGit()
+      try {
+        diff = await comparison(base, cursorMeta.baseRef ?? "HEAD", signal)
+        if (!diff) return stopEarly("invalid_base", "Use a local branch, tag, commit or HEAD~N")
+        changedFiles = new Set(diff.files.keys())
+      } catch {
+        signal.throwIfAborted()
+        if (cursorMeta.baseRef !== undefined)
+          return stopEarly("invalid_base", "Check the Git repository and local revision")
+        partial = true
+        note("diff_unavailable")
+      }
+    }
+    if (!diff && (intent === "changes" || intent === "impact" || intent === "debug" || intent === "changed-impact")) {
       await authorizeGit()
       changedFiles = await getChangedFiles(base, signal, () => {
         note("git_unavailable")
@@ -944,17 +967,21 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
     const gitState =
       intent === "changes" || intent === "changed-impact"
-        ? hashContent(JSON.stringify([...changedFiles].sort()))
+        ? hashContent(JSON.stringify(diff ? [diff.commit, ...diff.files] : [...changedFiles].sort()))
         : undefined
     if (resumed?.gitState && resumed.gitState !== gitState) return stopEarly("stale_cursor")
-    if (intent === "changes" && !resumed) {
+    const visibleChanges = new Set<string>()
+    if ((intent === "changes" && !resumed) || (review && diff && (!resumed || resumed.queue.length))) {
       const loaded = new Set<string>()
-      for (const path of changedFiles) {
+      for (const path of diff?.paths ?? changedFiles) {
+        // Live files already go through scoped, authorized graph traversal.
+        // Only historical paths need a separate visibility check for review.
+        if (review && diff?.files.has(path) && diff.files.get(path)?.status !== "deleted") continue
         const components = validateScope(path)
         if (
           !components ||
           (scopePath && path !== scopePath && !path.startsWith(scopePath + "/")) ||
-          (!wildcard && !matches(path))
+          (intent === "changes" && !wildcard && !matches(path))
         )
           continue
         let skip = false
@@ -990,7 +1017,24 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           note("symlink")
           continue
         }
-        hits.push({ file: path, text: `D ${path}:1 changed`, score: 45, conf: "D", line: 1, symbol: "changed" })
+        visibleChanges.add(path)
+      }
+      for (const path of visibleChanges) {
+        if (!changedFiles.has(path) || (cursorMeta.targetFile && cursorMeta.targetFile !== path)) continue
+        const change = diff?.files.get(path)
+        if (intent === "changed-impact" && change?.status !== "deleted") continue
+        if (!wildcard && !matches(path)) continue
+        const label = change?.status ?? "changed"
+        const from = change?.previous && visibleChanges.has(change.previous) ? ` from ${change.previous}` : ""
+        hits.push({
+          file: path,
+          text: `D ${path}:1 ${label}${from}`,
+          score: 45,
+          conf: "D",
+          line: 1,
+          symbol: label,
+          kind: change?.status,
+        })
       }
     }
     const stackFrames = intent === "error" || intent === "debug" ? parseStackTrace(input.query) : []
@@ -2136,23 +2180,35 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       }
     } else if (useGraph && !queue.length && graph.length) {
       let ranges: Map<string, [number, number][]> | undefined
-      if (intent === "changed-impact" && cursorMeta.changedOnly) {
-        await authorizeGit()
-        ranges = await changedRanges(
-          base,
-          graph.map((f) => f.file).filter((f) => changedFiles.has(f)),
-          signal,
-          () => {
-            partial = true
-            note("diff_unavailable")
-          },
-        )
-      }
       const graphMatch =
         (matchMode === "exact" && graphOnly) || intent === "module-path" || intent === "path"
           ? (s: string) => s === input.query.trim()
           : matches
-      for (const edge of analyze(
+      const report =
+        review && diff
+          ? await reviewDiff({
+              base,
+              diff,
+              graph,
+              visibleChanges,
+              signal,
+              authorize,
+              matches: graphMatch,
+              wildcard,
+              targetFile: cursorMeta.targetFile,
+              kinds,
+              exportedOnly,
+              unavailable: () => {
+                partial = true
+                note("diff_unavailable")
+              },
+            })
+          : undefined
+      if (report) {
+        ranges = report.ranges
+        hits.push(...report.hits)
+      }
+      const edges = analyze(
         graph,
         intent as GraphIntent | "dependents" | "impact",
         graphMatch,
@@ -2163,8 +2219,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         kinds,
         exportedOnly,
         { to: cursorMeta.to, toFile: cursorMeta.toFile, signal, ranges },
-      ))
-        hits.push(edge)
+      )
+      for (const edge of edges) hits.push(edge)
+      if (report) hits.push(...testLinks(report.roots, edges))
     }
     if (relationships && !queue.length && !retry.size && windows.size) {
       signal.throwIfAborted()

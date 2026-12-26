@@ -4,7 +4,7 @@ import { native } from "./native"
 
 const git = promisify(execFile)
 
-const SAFE_GIT_ARGS = [
+export const SAFE_GIT_ARGS = [
   "--no-optional-locks",
   "-c",
   "core.fsmonitor=false",
