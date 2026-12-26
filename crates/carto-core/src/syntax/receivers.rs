@@ -38,6 +38,33 @@ impl<'s, 'a> Receivers<'s, 'a> {
         }
         for node in semantic.nodes().iter() {
             match node.kind() {
+                AstKind::ObjectExpression(obj) if graph.providers.len() < 256 => {
+                    let mut token = None;
+                    let mut implementation = None;
+                    for item in &obj.properties {
+                        let ObjectPropertyKind::ObjectProperty(prop) = item else {
+                            continue;
+                        };
+                        let PropertyKey::StaticIdentifier(key) = &prop.key else {
+                            continue;
+                        };
+                        let Expression::Identifier(value) = &prop.value else {
+                            continue;
+                        };
+                        let name = || {
+                            this.symbol(value.reference_id())
+                                .and_then(|s| this.module_name(s))
+                        };
+                        match key.name.as_str() {
+                            "provide" => token = name(),
+                            "useClass" => implementation = name(),
+                            _ => {}
+                        }
+                    }
+                    if let (Some(a), Some(b)) = (token, implementation) {
+                        graph.providers.push((a, b));
+                    }
+                }
                 AstKind::Class(c) => {
                     let Some(id) = &c.id else { continue };
                     for element in &c.body.body {
@@ -79,6 +106,15 @@ impl<'s, 'a> Receivers<'s, 'a> {
                     }
                 }
                 AstKind::VariableDeclarator(v) => {
+                    if graph.providers.len() < 256
+                        && let Some(Expression::NewExpression(n)) = &v.init
+                        && let Expression::Identifier(id) = &n.callee
+                        && let Some(token) = this.annotation(v.type_annotation.as_deref())
+                        && let Some(Target::Instance(implementation, _)) =
+                            this.constructed(id.reference_id())
+                    {
+                        graph.providers.push((token, implementation));
+                    }
                     if let Some(idx) = defs.get(&v.span.start) {
                         graph.symbols[*idx].return_type = this.function_result(v);
                     }

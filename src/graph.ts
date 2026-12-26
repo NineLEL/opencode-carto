@@ -29,7 +29,8 @@ type Call = {
   construct?: boolean
 }
 export type GraphFile = {
-  classes?: { name: string; parent?: string; exports: string[] }[]
+  providers?: [string, string][]
+  classes?: { name: string; parent?: string; exports: string[]; contracts?: string[]; interface?: boolean }[]
   defaultClass?: string
   file: string
   symbols: SymbolInfo[]

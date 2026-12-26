@@ -90,6 +90,10 @@ pub struct CallInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClassInfo {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface: Option<bool>,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
@@ -99,6 +103,8 @@ pub struct ClassInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub classes: Option<Vec<ClassInfo>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2069,6 +2075,7 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
     ParseResult {
         decls,
         graph: GraphFile {
+            providers: Vec::new(),
             classes: None,
             default_class: None,
             file: file.to_string(),

@@ -4,6 +4,8 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod dispatch;
+
 fn is_test_file(path: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -26,6 +28,7 @@ struct Edge {
     file: String,
     call: CallInfo,
     resolved: bool,
+    relation: Option<&'static str>,
 }
 
 fn id(file: &str, name: &str) -> String {
@@ -217,18 +220,8 @@ pub fn analyze(
         found
     };
 
-    let method_owner = |source: &GraphFile,
-                        mut name: String,
-                        method: &str,
-                        is_static: bool, typed: bool|
-     -> Option<(String, String, String)> {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut file = source;
-        loop {
-            let key = id(&file.file, &name);
-            if !seen.insert(key) {
-                return None;
-            }
+    let resolve_class = |source: &GraphFile, name: &str, typed: bool| {
+            let mut file = by_file.get(source.file.as_str()).copied()?;
             let mut cls = file
                 .classes
                 .as_ref()
@@ -257,7 +250,15 @@ pub fn analyze(
                 file = resolved_file;
                 cls = Some(resolved_cls);
             }
-            let cls = cls?;
+            Some((file, cls?))
+    };
+    let dispatch = dispatch::Hierarchy::new(files, &resolve_class);
+    let method_owner = |source: &GraphFile, name: &str, method: &str, is_static: bool, typed: bool|
+     -> Option<(String, String, String)> {
+        let mut seen = HashSet::new();
+        let mut pending = vec![resolve_class(source, name, typed)?];
+        while let Some((file, cls)) = pending.pop() {
+            if !seen.insert(id(&file.file, &cls.name)) || seen.len() > 64 { continue; }
             let member = id(&file.file, &format!("{}.{method}", cls.name));
             if let Some((sym, _)) = nodes.get(&member)
                 && sym.static_member == Some(is_static)
@@ -270,9 +271,13 @@ pub fn analyze(
                     return Some((id(&file.file, &sym.name), cls.name.clone(), file.file.clone()));
                 }
             }
-            let parent = cls.parent.as_ref()?;
-            name = parent.clone();
+            if cls.interface == Some(true) {
+                pending.extend(cls.contracts.iter().take(16).filter_map(|p| resolve_class(file, p, true)));
+            } else if let Some(parent) = &cls.parent {
+                pending.push(resolve_class(file, parent, false)?);
+            }
         }
+        None
     };
 
     let mut used: HashSet<String> = HashSet::new();
@@ -304,7 +309,7 @@ pub fn analyze(
                 continue;
             }
             if c.receiver.is_some()
-                && c.local.is_none()
+                && (c.local.is_none() || c.annotated == Some(true))
                 && (c.class_name.is_some() || binding.map(|(_, o)| o) != Some("*"))
             {
                 let (source, target_cls) = if let Some(factory) = &c.factory {
@@ -317,12 +322,27 @@ pub fn analyze(
                     (f, c.class_name.as_deref().or(c.receiver.as_deref()).unwrap_or(""))
                 };
                 let is_static = c.static_access.unwrap_or(c.class_name.is_none() && c.factory.is_none());
-                let Some((member, owner, res_file)) =
-                    method_owner(source, target_cls.to_string(), &c.name, is_static, c.annotated == Some(true))
+                let typed = c.annotated == Some(true);
+                let Some(declared) = method_owner(source, target_cls, &c.name, is_static, typed)
                 else {
                     continue;
                 };
+                let mut targets = vec![(declared, typed.then_some("declared"))];
+                if typed && !is_static && intent != "references"
+                    && let Some((file, cls)) = resolve_class(source, target_cls, true)
+                {
+                    for (child_file, child) in dispatch.candidates(file, cls) {
+                        if let Some(candidate) = method_owner(child_file, &child.name, &c.name, false, false)
+                            && !targets.iter().any(|(other, _)| other.0 == candidate.0)
+                        {
+                            targets.push((candidate, Some("possible")));
+                            if targets.len() == 9 { break; }
+                        }
+                    }
+                }
+                for ((member, owner, res_file), relation) in targets {
                 let edge = Edge {
+                    relation,
                     from: id(&f.file, &c.owner),
                     to: member.clone(),
                     file: f.file.clone(),
@@ -341,13 +361,14 @@ pub fn analyze(
                         line: c.line,
                         col: Some(c.col),
                         symbol: c.name.clone(),
-                        kind: "call".to_string(),
+                        kind: relation.unwrap_or("call").to_string(),
                         target: Some(member.clone()),
                         conf: "H".to_string(),
                         score: 42,
                         hop: None,
-                        text: format!("H {}:{} calls? {}", f.file, c.line, member),
+                        text: format!("H {}:{} {}? {}", f.file, c.line, relation.unwrap_or("calls"), member),
                     });
+                }
                 }
                 continue;
             }
@@ -384,6 +405,7 @@ pub fn analyze(
             let resolved = known.is_some()
                 && (is_typescript_like(&f.file) || binding.is_some_and(|(t, _)| t.is_some()));
             let edge = Edge {
+                relation: None,
                 from: id(&f.file, &c.owner),
                 to: to.clone(),
                 file: f.file.clone(),
@@ -688,6 +710,7 @@ pub fn analyze(
         }
     }
 
+    let mut uncertain = HashSet::new();
     for hop in 1..=depth {
         if frontier.is_empty() {
             break;
@@ -698,13 +721,18 @@ pub fn analyze(
                 continue;
             }
             for e in links.get(key).into_iter().flatten() {
-                next.push(if forward { e.to.clone() } else { e.from.clone() });
+                let destination = if forward { e.to.clone() } else { e.from.clone() };
+                let resolved = e.resolved && !uncertain.contains(key);
+                if !resolved { uncertain.insert(destination.clone()); }
+                next.push(destination);
                 let test = is_test_file(&e.file);
                 if intent == "tests" && !test {
                     continue;
                 }
-                let conf = if e.resolved { "R" } else { "H" };
-                let label = if e.call.reference == Some(true) {
+                let conf = if resolved { "R" } else { "H" };
+                let label = if let Some(relation) = e.relation {
+                    relation
+                } else if e.call.reference == Some(true) {
                     "references"
                 } else if test {
                     "tests"
@@ -716,7 +744,8 @@ pub fn analyze(
                     && (test || is_bench_file(&e.file));
                 let score = 100
                     - (hop as i32) * 5
-                    - if e.resolved { 0 } else { 20 }
+                    - if resolved { 0 } else { 20 }
+                    - if e.relation == Some("possible") { 4 } else { 0 }
                     + if external { 2 } else { 0 }
                     - if auxiliary { 1 } else { 0 };
                 hits.push(GraphHit {
@@ -737,7 +766,7 @@ pub fn analyze(
                         hop,
                         e.call.owner,
                         label,
-                        if e.resolved { "" } else { "?" },
+                        if resolved { "" } else { "?" },
                         e.to
                     ),
                 });

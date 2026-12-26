@@ -19,6 +19,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{HashMap, HashSet};
 
 mod receivers;
+mod contracts;
 
 fn is_callable_expr(expr: &Expression<'_>) -> bool {
     matches!(
@@ -385,6 +386,7 @@ impl<'a> SyntaxCollector<'a> {
                 self.visit_class_decl(c, owner, true, true, node.span, is_top_level);
             }
             ExportDefaultDeclarationKind::TSInterfaceDeclaration(i) => {
+                if is_top_level { self.interface(i, true, true); }
                 self.declare(
                     i.id.name.as_str().to_string(),
                     "interface",
@@ -448,6 +450,7 @@ impl<'a> SyntaxCollector<'a> {
                 self.visit_var_decl(v, owner, false, false, v.span, is_top_level)
             }
             Statement::TSInterfaceDeclaration(i) => {
+                if is_top_level { self.interface(i, false, false); }
                 self.declare(
                     i.id.name.as_str().to_string(),
                     "interface",
@@ -663,6 +666,7 @@ impl<'a> SyntaxCollector<'a> {
                 self.visit_var_decl(v, owner, exported, is_default, stmt_span, is_top_level)
             }
             Declaration::TSInterfaceDeclaration(i) => {
+                if is_top_level { self.interface(i, exported, is_default); }
                 self.declare(
                     i.id.name.as_str().to_string(),
                     "interface",
@@ -853,6 +857,8 @@ impl<'a> SyntaxCollector<'a> {
                     Vec::new()
                 };
                 self.graph.classes.get_or_insert_with(Vec::new).push(ClassInfo {
+                    contracts: c.implements.iter().filter_map(|i| contracts::name(&i.expression)).collect(),
+                    interface: None,
                     name: name.clone(),
                     parent: parent_name.clone(),
                     exports,
@@ -938,7 +944,10 @@ impl<'a> SyntaxCollector<'a> {
                         | oxc_ast::ast::TSAccessibility::Protected
                 )
             ));
-        let next_owner = if m.value.body.is_some()
+        let abstract_signature = m.value.body.is_none()
+            && self.source[m.span.start as usize..m.key.span().start as usize]
+                .split_whitespace().any(|word| word == "abstract");
+        let next_owner = if (m.value.body.is_some() || abstract_signature)
             && !matches!(m.kind, oxc_ast::ast::MethodDefinitionKind::Constructor)
         {
             let name = property_key_text(&m.key, self.source);
@@ -1523,6 +1532,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         decls: Vec::new(),
         top_level_decls: Vec::new(),
         graph: GraphFile {
+            providers: Vec::new(),
             classes: None,
             default_class: None,
             file: file.to_string(),
