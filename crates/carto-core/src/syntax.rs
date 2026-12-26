@@ -1306,7 +1306,32 @@ impl<'a> SyntaxCollector<'a> {
                     if let Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(c)) = &a.value
                         && let Some(e) = c.expression.as_expression()
                     {
-                        self.record_value_ref(e, owner);
+                        // JSX props may pass an exported handler through a namespace.
+                        // Keep the read distinct from an explicit invocation in a closure.
+                        if let Expression::StaticMemberExpression(member) = unwrap_callee(e)
+                            && let Expression::Identifier(id) = unwrap_callee(&member.object)
+                            && self.graph.imports.iter().any(|import| {
+                                import.bindings.as_ref().is_some_and(|bindings| {
+                                    bindings.iter().any(|binding| {
+                                        binding.original == "*" && binding.local == id.name.as_str()
+                                    })
+                                })
+                            })
+                        {
+                            self.pending.push(PendingCall {
+                                name: member.property.name.as_str().to_string(),
+                                token_start: member.property.span.start,
+                                ref_id: None,
+                                owner: owner.to_string(),
+                                receiver: Some(id.name.as_str().to_string()),
+                                reference: true,
+                                construct: false,
+                                member_obj: Some(MemberObj::Ident(id.reference_id())),
+                                enclosing_class: self.method_stack.last().cloned(),
+                            });
+                        } else {
+                            self.record_value_ref(e, owner);
+                        }
                     }
                 }
                 oxc_ast::ast::JSXAttributeItem::SpreadAttribute(sp) => {
@@ -1588,6 +1613,15 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
     let mut receivers = receivers::Receivers::new(&semantic, &collector.def_spans, &mut collector.graph);
     for item in collector.pending {
         let event = receivers.events.remove(&item.token_start);
+        // A parameter can hide the imported JSX namespace in this scope.
+        if let Some(MemberObj::Ident(rid)) = &item.member_obj
+            && item.reference
+            && !scoping.get_reference(*rid).symbol_id().is_some_and(|sym| {
+                matches!(nodes.kind(scoping.symbol_declaration(sym)), AstKind::ImportNamespaceSpecifier(_))
+            })
+        {
+            continue;
+        }
         let sym_id = item
             .ref_id
             .and_then(|rid| scoping.get_reference(rid).symbol_id());

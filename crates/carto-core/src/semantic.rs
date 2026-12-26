@@ -1024,6 +1024,30 @@ pub fn semantic_report_edges_filtered(
                         }
                     }
                 }
+                AstKind::JSXMemberExpression(member) => {
+                    if mode != Mode::Usages
+                        || !matches!(nodes.parent_node(node.id()).kind(), AstKind::JSXOpeningElement(_))
+                    {
+                        continue;
+                    }
+                    if let oxc_ast::ast::JSXMemberExpressionObject::IdentifierReference(obj) = &member.object
+                        && let Some(sym) = unit.semantic.scoping().get_reference(obj.reference_id()).symbol_id()
+                        && let Some(ns) = resolve_namespace(&units, fi, sym)
+                        && let Some(target) = resolve_export(&units, ns, member.property.name.as_str(), &mut HashSet::new())
+                        && selected(target)
+                    {
+                        record(
+                            fi,
+                            member.property.span.start,
+                            "reads",
+                            member.property.name.as_str(),
+                            Some(sym_label(target)),
+                            None,
+                            "R",
+                            0,
+                        );
+                    }
+                }
                 AstKind::TSQualifiedName(q) => {
                     if mode != Mode::Usages {
                         continue;

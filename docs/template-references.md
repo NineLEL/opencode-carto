@@ -15,3 +15,11 @@ In Svelte, try `references` on the imported function behind `<Panel />`,
 branches and slot `let:` bindings. It handles simple brace expressions and
 one level of nested braces; deeply nested expressions and snippet parameters
 are outside this static subset.
+
+For React JSX and TSX, use `{ query: "Card", intent: "usages" }` to find
+`<UI.Card />` through `import * as UI` or `<Panel />` through a named alias.
+Intrinsic tags like `<button>` are excluded. `references` includes callbacks
+passed as `onClick={save}` or `onClick={UI.save}`; `callers` includes explicit
+invocations such as `onClick={() => save()}`. Component rendering retains
+Carto's existing JSX caller edges. Namespace resolution covers one member
+of a static module namespace.
