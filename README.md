@@ -396,7 +396,7 @@ Carto respects root and nested `.gitignore` and `.cartoignore` files (including 
 
 ### Four versions on the same source tree
 
-Across 8,080 searches on Windows x64 (Bun 1.4.5), **5.6.0 had the lowest warm p95 and peak memory** in all four workloads. **5.5.0 returned the first answer fastest** in each workload and had lower warm median latency in three. Both 5.x versions returned 16 more bytes per answer than 3.2.7 and 4.0.0. All four workloads query `loadCartoConfig`; results can vary with repository, query and host load.
+Across 8,080 searches on Windows x64 (Bun 1.4.5), **5.6.0 had the fastest first search, lowest warm median and p95, and lowest peak memory** in each workload. Compared with 5.5.0, first searches took 5–13% less time and warm p95 fell 42–50%. Completed text responses used 16 fewer bytes, matching 3.2.7 and 4.0.0. All four workloads query `loadCartoConfig`; results can vary with repository, query and host load.
 
 ![Carto 3.2.7, 4.0.0, 5.5.0 and 5.6.0: first search, warm p95, peak memory and response size](bench/versions.svg)
 
