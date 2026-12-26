@@ -1,6 +1,7 @@
 import type { GraphFile, GraphHit } from "./graph"
 import { native } from "./native"
 import { httpHits } from "./http"
+import { prismaHits } from "./prisma"
 
 type Binding = {
   alias?: string
@@ -12,6 +13,7 @@ type Binding = {
   base?: string
 }
 export type Site = {
+  delegate?: string
   line: number
   col: number
   recv: string
@@ -33,17 +35,22 @@ export type Facts = {
 export type BindingRef = { file: string; id: string; value?: Binding }
 export type Resolve = (file: string, id: string) => BindingRef | undefined
 
-export const relationshipIntent = (intent?: string) => intent === "routes" || intent === "related"
+export const relationshipIntent = (intent?: string) =>
+  intent === "routes" || intent === "related" || intent === "references"
 
 export function relationshipHits(
   windows: Map<string, string>,
   graph: GraphFile[],
   matches: (s: string) => boolean,
   targetFile?: string,
+  intent = "related",
 ): GraphHit[] {
+  const schemas = new Map([...windows].filter(([file]) => file.endsWith(".prisma")))
+  if (intent === "references" && !schemas.size) return []
   const files = new Map<string, Facts>()
   const imports = new Map(graph.map((f) => [f.file, new Map(f.imports.map((i) => [i.specifier, i.target]))]))
   for (const [file, text] of windows) {
+    if (schemas.has(file)) continue
     const facts = native.relationshipFacts(file, text)
     if (facts) files.set(file, facts)
   }
@@ -67,5 +74,7 @@ export function relationshipHits(
       return { file, id, value }
     }
   }
-  return httpHits(files, resolve, matches, targetFile)
+  const hits = intent === "references" ? [] : httpHits(files, resolve, matches, targetFile)
+  if (schemas.size) hits.push(...prismaHits(schemas, files, resolve, matches, targetFile))
+  return hits
 }

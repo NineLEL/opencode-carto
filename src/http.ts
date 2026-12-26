@@ -77,6 +77,7 @@ export function httpHits(
         }
     }
     for (const site of facts.calls) {
+      if (site.delegate) continue
       const ref = resolve(file, site.recv)
       if (!ref) continue
       const req = request(site, ref, resolve)

@@ -1,0 +1,5 @@
+# Prisma relationships
+
+Use `carto({intent:"references",query:"User",match:"exact"})` to find model operations. Use `carto({intent:"related",query:"*",targetFile:"prisma/schema.prisma"})` to see calls across models. Each `prisma` row points from the client invocation to the model's file and declaration line. The schema and relevant JavaScript or TypeScript must be within the authorized scope and filters. Resume the cursor until traversal completes.
+
+Carto follows named `PrismaClient` imports, constructor aliases, `const` bindings and resolved client imports. It requires a known model delegate operation and a single compatible scanned schema. It recognizes `@prisma/client` and relative imports matching a literal Prisma generator output (including its `client` entry). Indistinguishable schemas, dynamic outputs, computed access, mutable aliases and injected clients are skipped. No database or generated client execution is involved. Analysis uses complete source windows up to 16 MiB total and returns up to 4096 relationships.

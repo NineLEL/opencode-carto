@@ -350,7 +350,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         if (hit.dir || hit.kind === "config" || hit.kind === "manifest" || hit.kind === "workspace")
           await authorize("glob", join(base, hit.file))
         else if (hit.symbol !== "stack") reads.add(hit.file)
-        if (hit.kind === "http" && hit.target) reads.add(hit.target)
+        if ((hit.kind === "http" || hit.kind === "prisma") && hit.target) reads.add(hit.target)
       }
       for (const file of reads) {
         signal.throwIfAborted()
@@ -1143,7 +1143,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           continue
         }
         if (!directory && intent === "config") continue
-        if (!directory && (!child.file || !source.test(path) || /\.(min|generated)\./i.test(path))) {
+        const schema = relationships && intent !== "routes" && path.endsWith(".prisma")
+        if (!directory && (!child.file || (!source.test(path) && !schema) || /\.(min|generated)\./i.test(path))) {
           note("unsupported")
           continue
         }
@@ -1695,7 +1696,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           content = masked
           contentHash = hashContent(content)
         }
-        if (relationships && !isTruncated && (component || isTypeScriptLike(item.path))) {
+        const schema = relationships && intent !== "routes" && item.path.endsWith(".prisma")
+        if (relationships && !isTruncated && (schema || component || isTypeScriptLike(item.path))) {
           windowBytes += Buffer.byteLength(content)
           if (windowBytes <= 16 * WIDE_BYTES) windows.set(item.path, content)
           else {
@@ -1703,6 +1705,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             note("relationship_limit")
           }
         }
+        if (schema) continue
         if (intent === "routes" || intent === "architecture" || intent === "error") {
           if (
             singleFile &&
@@ -2161,7 +2164,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     }
     if (relationships && !queue.length && !retry.size && windows.size) {
       signal.throwIfAborted()
-      for (const hit of relationshipHits(windows, graph, (s) => all || matches(s), cursorMeta.targetFile))
+      for (const hit of relationshipHits(windows, graph, (s) => all || matches(s), cursorMeta.targetFile, intent))
         hits.push(hit)
     }
     if (!queue.length && retry.size) {

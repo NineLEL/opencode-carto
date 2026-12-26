@@ -74,6 +74,13 @@ impl Unit<'_> {
         let (recv, method) = match &c.callee {
             Expression::Identifier(id) => (self.binding(id), ""),
             Expression::StaticMemberExpression(m) => {
+                if let Expression::StaticMemberExpression(delegate) = &m.object {
+                    let recv = self.reference(&delegate.object)?;
+                    return Some(json!({
+                        "recv":recv,"line":line+1,"col":col+1,
+                        "delegate":delegate.property.name.as_str(),"method":m.property.name.as_str()
+                    }));
+                }
                 (self.reference(&m.object)?, m.property.name.as_str())
             }
             _ => return None,
@@ -277,6 +284,18 @@ pub fn facts(file: &str, source: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_calls_preserve_shadowed_bindings() {
+        let f = facts(
+            "a.ts",
+            "const db=new Client(); db.user.findMany(); function test(db:any){db.user.findMany()} // db.user.delete()",
+        );
+        let calls = f["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["delegate"], "user");
+        assert_ne!(calls[0]["recv"], calls[1]["recv"]);
+    }
 
     #[test]
     fn lexical_receiver_and_static_options() {
