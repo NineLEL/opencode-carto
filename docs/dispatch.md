@@ -14,3 +14,11 @@ Carto follows explicit `implements`, `extends`, `{ provide: Token, useClass: Ada
 and `const p: Port = new Adapter()` bindings. Providers are possible across the scanned
 scope. Expansion visits up to 64 descendants in stable breadth-first order. These edges
 and subsequent hops remain heuristic; resolved-only `path` excludes them.
+
+`carto({ intent: "references", query: "handle" })` shows `registers` at a named
+listener passed to `bus.on`, `once`, `addListener` or `addEventListener`. Other callback
+arguments remain references. `carto({ query: "Who calls handle?" })` shows `emits?`
+at `bus.emit("saved")` when the same receiver and literal event have a matching
+registration. Matching uses scoped identifiers, simple aliases and direct module imports.
+Each emission links to at most 16 distinct named listeners. Dynamic event names,
+member callbacks, removal, execution order and actual runtime delivery are unverified.

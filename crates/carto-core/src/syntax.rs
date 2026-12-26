@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 mod receivers;
 mod contracts;
+mod events;
 
 fn is_callable_expr(expr: &Expression<'_>) -> bool {
     matches!(
@@ -1584,8 +1585,9 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         (decl_node_id, collector.def_spans.get(&span_start).copied())
     };
 
-    let receivers = receivers::Receivers::new(&semantic, &collector.def_spans, &mut collector.graph);
+    let mut receivers = receivers::Receivers::new(&semantic, &collector.def_spans, &mut collector.graph);
     for item in collector.pending {
+        let event = receivers.events.remove(&item.token_start);
         let sym_id = item
             .ref_id
             .and_then(|rid| scoping.get_reference(rid).symbol_id());
@@ -1661,6 +1663,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
                         annotated = Some(true);
                     }
                     Some(receivers::Target::Static) => static_access = Some(true),
+                    None if event.is_some() => {}
                     None => continue,
                 },
             }
@@ -1677,6 +1680,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         let local_name = local_idx.map(|idx| collector.graph.symbols[idx].name.clone());
         let (line, col) = line_index.line_col_utf16(item.token_start as usize);
         collector.graph.calls.push(CallInfo {
+            event,
             annotated,
             factory,
             name: item.name,

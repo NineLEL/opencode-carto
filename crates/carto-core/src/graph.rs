@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 mod dispatch;
+mod events;
 
 fn is_test_file(path: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -280,6 +281,7 @@ pub fn analyze(
         None
     };
 
+    let listeners = events::Listeners::new(files, &mut follow);
     let mut used: HashSet<String> = HashSet::new();
     for f in files {
         let mut bindings: HashMap<&str, (Option<&str>, &str)> = HashMap::new();
@@ -296,6 +298,31 @@ pub fn analyze(
             }
         }
         for c in &f.calls {
+            if let Some(event) = &c.event
+                && !event.listener && !matches!(intent, "references" | "path")
+            {
+                for target in listeners.targets(f, event) {
+                    let Some((sym, path)) = nodes.get(target) else { continue };
+                    let edge = Edge {
+                        relation: Some("emits"),
+                        from: id(&f.file, &c.owner), to: target.clone(), file: f.file.clone(),
+                        call: c.clone(), resolved: false,
+                    };
+                    incoming.entry(target.clone()).or_default().push(edge.clone());
+                    outgoing.entry(edge.from.clone()).or_default().push(edge);
+                    used.insert(target.clone());
+                    if matches!(intent, "dependents" | "impact")
+                        && target_file.is_none_or(|tf| tf == *path)
+                        && (wildcard || matches(&sym.name))
+                    {
+                        hits.push(GraphHit {
+                            file: f.file.clone(), line: c.line, col: Some(c.col), symbol: c.owner.clone(),
+                            kind: "emits".into(), target: Some(target.clone()), conf: "H".into(), score: 42,
+                            hop: None, text: format!("H {}:{} emits? {}", f.file, c.line, target),
+                        });
+                    }
+                }
+            }
             let lookup_key = c
                 .class_name
                 .as_deref()
@@ -405,7 +432,7 @@ pub fn analyze(
             let resolved = known.is_some()
                 && (is_typescript_like(&f.file) || binding.is_some_and(|(t, _)| t.is_some()));
             let edge = Edge {
-                relation: None,
+                relation: c.event.as_ref().filter(|e| e.listener).map(|_| "registers"),
                 from: id(&f.file, &c.owner),
                 to: to.clone(),
                 file: f.file.clone(),

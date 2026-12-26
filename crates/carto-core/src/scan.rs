@@ -64,7 +64,19 @@ pub struct SymbolInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EventInfo {
+    pub receiver: String,
+    pub event: String,
+    pub listener: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CallInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<EventInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factory: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2002,6 +2014,7 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
                         .unwrap_or_else(|| "<module>".to_string())
                 };
                 calls.push(CallInfo {
+                    event: None,
                     factory: None,
                     annotated: None,
                     static_access: None,

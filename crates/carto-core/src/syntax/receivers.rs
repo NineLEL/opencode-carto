@@ -12,6 +12,7 @@ pub(super) enum Target {
 }
 
 pub(super) struct Receivers<'s, 'a> {
+    pub(super) events: HashMap<u32, crate::scan::EventInfo>,
     semantic: &'s Semantic<'a>,
     fields: HashMap<(String, bool, String), String>,
     methods: HashMap<(String, bool), usize>,
@@ -24,6 +25,7 @@ impl<'s, 'a> Receivers<'s, 'a> {
         graph: &mut GraphFile,
     ) -> Self {
         let mut this = Self {
+            events: HashMap::new(),
             semantic,
             fields: HashMap::new(),
             methods: HashMap::new(),
@@ -38,6 +40,11 @@ impl<'s, 'a> Receivers<'s, 'a> {
         }
         for node in semantic.nodes().iter() {
             match node.kind() {
+                AstKind::CallExpression(call) if this.events.len() < 1024 => {
+                    if let Some((position, event)) = super::events::extract(semantic, call) {
+                        this.events.insert(position, event);
+                    }
+                }
                 AstKind::ObjectExpression(obj) if graph.providers.len() < 256 => {
                     let mut token = None;
                     let mut implementation = None;

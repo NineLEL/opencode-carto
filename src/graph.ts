@@ -15,6 +15,7 @@ export type SymbolInfo = {
   aliases?: string[]
 }
 type Call = {
+  event?: { receiver: string; event: string; listener: boolean; imported?: boolean }
   factory?: string
   annotated?: boolean
   staticAccess?: boolean
