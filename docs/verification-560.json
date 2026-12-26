@@ -1,0 +1,115 @@
+{
+  "version": "5.6.0",
+  "revision": "68a84c9d5ff83f9c10a6a46b1d2528bb8af7c613",
+  "paired": {
+    "code": 1,
+    "records": 23,
+    "comparison": [
+      {
+        "type": "comparison",
+        "format": "default",
+        "baseline": {
+          "firstMs": 741.7703,
+          "p50Ms": 14.433899999999994,
+          "p95Ms": 24.32510000000002,
+          "p99Ms": 28.027399999999943,
+          "peakRssKiB": 274132,
+          "pages": 1,
+          "bytes": 99
+        },
+        "candidate": {
+          "firstMs": 79.2774,
+          "p50Ms": 13.496199999999988,
+          "p95Ms": 15.638199999999983,
+          "p99Ms": 17.4319,
+          "peakRssKiB": 81488,
+          "pages": 1,
+          "bytes": 115
+        },
+        "regressions": [
+          "bytes"
+        ],
+        "reviewP99": false
+      },
+      {
+        "type": "comparison",
+        "format": "pointer",
+        "baseline": {
+          "firstMs": 743.8941,
+          "p50Ms": 14.433800000000133,
+          "p95Ms": 22.404199999999946,
+          "p99Ms": 34.21569999999997,
+          "peakRssKiB": 271232,
+          "pages": 1,
+          "bytes": 95
+        },
+        "candidate": {
+          "firstMs": 78.9123,
+          "p50Ms": 13.49865000000004,
+          "p95Ms": 15.610699999999952,
+          "p99Ms": 17.490699999999947,
+          "peakRssKiB": 82688,
+          "pages": 1,
+          "bytes": 111
+        },
+        "regressions": [
+          "bytes"
+        ],
+        "reviewP99": false
+      }
+    ],
+    "errors": [],
+    "stderr": "$ bun bench/paired.ts \"C:/Users/acer/AppData/Local/Temp/opencode/carto560-baseline-1798266304032\"\nerror: script \"bench:paired\" exited with code 1\n"
+  },
+  "pkg": {
+    "version": "5.6.0",
+    "files": [
+      "CHANGELOG.md",
+      "LICENSE",
+      "README.md",
+      "bench/compare-accuracy.svg",
+      "bench/compare-context.svg",
+      "bench/compare-latency.svg",
+      "bench/results.svg",
+      "dist/budget.d.ts",
+      "dist/cache.d.ts",
+      "dist/config.d.ts",
+      "dist/context.d.ts",
+      "dist/facts.d.ts",
+      "dist/frameworks.d.ts",
+      "dist/git.d.ts",
+      "dist/glob.d.ts",
+      "dist/graph.d.ts",
+      "dist/http.d.ts",
+      "dist/index.d.ts",
+      "dist/index.js",
+      "dist/lsp-discovery.d.ts",
+      "dist/lsp.d.ts",
+      "dist/map.d.ts",
+      "dist/modules.d.ts",
+      "dist/native.d.ts",
+      "dist/prisma.d.ts",
+      "dist/questions.d.ts",
+      "dist/relationships.d.ts",
+      "dist/resolve.d.ts",
+      "dist/review.d.ts",
+      "dist/scan.d.ts",
+      "dist/semantic.d.ts",
+      "dist/syntax.d.ts",
+      "dist/templates.d.ts",
+      "dist/workspace.d.ts",
+      "native/carto.win32-x64-msvc.node",
+      "package.json"
+    ]
+  },
+  "initialFailures": [
+    "README missing context intent row",
+    "unbound receiver call absent from discovery",
+    "pinned caller coordinate moved 238 to 247"
+  ],
+  "platform": "win32 x64",
+  "unavailable": [
+    "other operating systems and architectures",
+    "live agent and held-out external corpus runs"
+  ]
+}

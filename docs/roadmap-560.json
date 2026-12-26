@@ -1,0 +1,250 @@
+{
+  "scripted": true,
+  "baseline": "7ddf2e3d429b6a44aacb9007db5ed0c2873d287b",
+  "candidate": {
+    "revision": "68a84c9d5ff83f9c10a6a46b1d2528bb8af7c613",
+    "environment": {
+      "platform": "win32",
+      "arch": "x64",
+      "os": "10.0.26200",
+      "cpu": "11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz",
+      "bun": "1.4.5",
+      "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+    },
+    "budget": {
+      "bytes": 2048,
+      "steps": 64,
+      "peek": 0,
+      "format": "json",
+      "preset": "full"
+    },
+    "coldMs": [
+      39.6734,
+      51.226,
+      41.4117,
+      37.15599999999999,
+      35.7971
+    ],
+    "coldP95Ms": 51.226,
+    "warmSamples": 1000,
+    "warmP95Ms": 3.3614000000000033,
+    "precision": 1,
+    "recall": 1,
+    "resolvedPrecision": 1,
+    "callerRecall": 1,
+    "investigation": {
+      "bytes": 856,
+      "calls": 3
+    },
+    "stable": true,
+    "results": [
+      {
+        "id": "caller",
+        "actual": [
+          "api.ts:2"
+        ],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 1,
+        "resolved": 1,
+        "resolvedCorrect": 1,
+        "expected": 1,
+        "bytes": 250,
+        "calls": 1
+      },
+      {
+        "id": "caller-negative",
+        "actual": [],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 0,
+        "resolved": 0,
+        "resolvedCorrect": 0,
+        "expected": 0,
+        "bytes": 153,
+        "calls": 1
+      },
+      {
+        "id": "search",
+        "actual": [
+          "store.ts:2",
+          "store.ts:1"
+        ],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 2,
+        "resolved": 0,
+        "resolvedCorrect": 0,
+        "expected": 2,
+        "bytes": 295,
+        "calls": 1
+      },
+      {
+        "id": "search-negative",
+        "actual": [],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 0,
+        "resolved": 0,
+        "resolvedCorrect": 0,
+        "expected": 0,
+        "bytes": 145,
+        "calls": 1
+      },
+      {
+        "id": "entry",
+        "actual": [
+          "app.ts:2"
+        ],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 1,
+        "resolved": 1,
+        "resolvedCorrect": 1,
+        "expected": 1,
+        "bytes": 197,
+        "calls": 1
+      },
+      {
+        "id": "path",
+        "actual": [
+          "app.ts:2",
+          "api.ts:2"
+        ],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 2,
+        "resolved": 2,
+        "resolvedCorrect": 2,
+        "expected": 2,
+        "bytes": 411,
+        "calls": 1
+      },
+      {
+        "id": "tests",
+        "actual": [
+          "app.test.ts:2"
+        ],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 1,
+        "resolved": 1,
+        "resolvedCorrect": 1,
+        "expected": 1,
+        "bytes": 248,
+        "calls": 1
+      },
+      {
+        "id": "disconnected",
+        "actual": [],
+        "missing": [],
+        "extra": [],
+        "forbidden": [],
+        "correct": 0,
+        "resolved": 0,
+        "resolvedCorrect": 0,
+        "expected": 0,
+        "bytes": 142,
+        "calls": 1
+      }
+    ]
+  },
+  "context": {
+    "ms": 44.905199999999695,
+    "bytes": 508,
+    "calls": 1,
+    "hits": [
+      {
+        "file": "app.ts",
+        "line": 2,
+        "kind": "entry",
+        "symbol": "submit",
+        "conf": "D"
+      },
+      {
+        "file": "app.ts",
+        "line": 2,
+        "col": 35,
+        "kind": "calls",
+        "symbol": "submit",
+        "target": "api.ts:checkout",
+        "conf": "R",
+        "hop": 1
+      },
+      {
+        "file": "api.ts",
+        "line": 2,
+        "col": 37,
+        "kind": "storage",
+        "symbol": "checkout",
+        "target": "store.ts:persist",
+        "conf": "R",
+        "hop": 2
+      },
+      {
+        "file": "app.test.ts",
+        "line": 2,
+        "col": 1,
+        "kind": "tests",
+        "symbol": "<module>",
+        "target": "app.ts:submit",
+        "conf": "R",
+        "hop": 1
+      }
+    ]
+  },
+  "disconnected": {
+    "ms": 4.748199999999997,
+    "bytes": 327,
+    "calls": 1,
+    "hits": [
+      {
+        "file": "app.ts",
+        "line": 2,
+        "kind": "entry",
+        "symbol": "submit",
+        "conf": "D"
+      },
+      {
+        "file": "app.test.ts",
+        "line": 2,
+        "col": 1,
+        "kind": "tests",
+        "symbol": "<module>",
+        "target": "app.ts:submit",
+        "conf": "R",
+        "hop": 1
+      }
+    ]
+  },
+  "mutationExit": 0,
+  "mutationSummary": [
+    " 6 pass",
+    " 0 fail"
+  ],
+  "deltas": {
+    "coldP95Percent": -49.46262230842539,
+    "warmP95Percent": -88.2361587457129,
+    "contextReductionPercent": 40.654205607476634,
+    "callReductionPercent": 66.66666666666667
+  },
+  "checks": {
+    "identicalBudget": true,
+    "stable": true,
+    "resolvedPrecision": true,
+    "callerRecall": true,
+    "zeroStale": true,
+    "warmP95": true,
+    "investigationEvidence": true,
+    "context": true,
+    "calls": true
+  },
+  "failures": []
+}
