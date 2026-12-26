@@ -1,4 +1,4 @@
-import { type ImportInfo, type DeclInfo } from "./scan"
+import { isTypeScriptLike, type ImportInfo, type DeclInfo } from "./scan"
 import { native, type NativeCachedFileRef, type NativeDiskParseItem, type NativeTermMatcher } from "./native"
 
 export type SymbolInfo = {
@@ -72,6 +72,7 @@ export function linkCachedGraph(target: GraphFile, source: GraphFile): void {
 
 export function hydrateGraphFile(file: GraphFile): GraphFile {
   if (file.symbols.length || file.calls.length || file.classes?.length) return file
+  if (typeof native.getCachedGraph !== "function") return file
   const key = rustKeys.get(file)
   if (!key) return file
   const full = native.getCachedGraph(key)
@@ -89,6 +90,19 @@ export function parseFilesSlimBatch(
   limit: number,
 ): { graph: GraphFile; incomplete: boolean; reused: boolean }[] {
   if (!items.length) return []
+  if (typeof native.parseFilesSlimBatch !== "function") {
+    return items.map((item) => {
+      const parsed = parseFile(
+        item.key,
+        item.file,
+        isTypeScriptLike(item.file) ? [] : item.content.split("\n"),
+        item.content,
+        cache,
+        limit,
+      )
+      return { graph: parsed.graph, incomplete: parsed.incomplete, reused: parsed.reused }
+    })
+  }
   const out: ({ graph: GraphFile; incomplete: boolean; reused: boolean } | undefined)[] = Array.from({
     length: items.length,
   })
@@ -156,6 +170,20 @@ export function readAndParseSlimBatch(
   reused: boolean
 }[] {
   if (!items.length) return []
+  if (typeof native.readAndParseSlimBatch !== "function") {
+    return items.map((item) => ({
+      ok: false,
+      stale: false,
+      binary: false,
+      truncated: false,
+      key: "",
+      hash: "",
+      size: item.expectedSize,
+      graph: { file: item.file, symbols: [], calls: [], imports: [] },
+      incomplete: false,
+      reused: false,
+    }))
+  }
   const raw = native.readAndParseSlimBatch(items, cache, limit)
   const out = Array.from({ length: items.length }) as {
     ok: boolean
@@ -327,13 +355,14 @@ export function analyze(
   const changedArr = [...changed]
   const kindsArr = [...kinds]
   const ranges = options.ranges ? Object.fromEntries(options.ranges.entries()) : null
+  const hasById = typeof native.analyzeCachedById === "function"
   const exact = options.exactQuery ?? null
   const tm = exact ? null : (options.termMatcher ?? null)
-  const cb = exact || tm ? null : matches
+  const cb = hasById && (exact || tm) ? null : matches
   const snap = getSnapshotId(files)
   if (snap) {
-    if (snap.id !== undefined) {
-      const byId = native.analyzeCachedById(
+    if (hasById && snap.id !== undefined) {
+      const byId = native.analyzeCachedById!(
         snap.id,
         intent,
         cb,
@@ -353,23 +382,39 @@ export function analyze(
     }
     const refs = cachedRefsFor(files)
     if (refs) {
-      const fast = native.analyzeCached(
-        refs,
-        intent,
-        cb,
-        depth,
-        changedArr,
-        wildcard,
-        targetFile ?? null,
-        kindsArr,
-        exportedOnly,
-        options.to ?? null,
-        options.toFile ?? null,
-        ranges,
-        exact,
-        tm,
-      )
+      const fast = hasById
+        ? native.analyzeCached(
+            refs,
+            intent,
+            cb,
+            depth,
+            changedArr,
+            wildcard,
+            targetFile ?? null,
+            kindsArr,
+            exportedOnly,
+            options.to ?? null,
+            options.toFile ?? null,
+            ranges,
+            exact,
+            tm,
+          )
+        : native.analyzeCached(
+            refs,
+            intent,
+            matches,
+            depth,
+            changedArr,
+            wildcard,
+            targetFile ?? null,
+            kindsArr,
+            exportedOnly,
+            options.to ?? null,
+            options.toFile ?? null,
+            ranges,
+          )
       if (fast !== null) {
+        if (Array.isArray(fast)) return fast
         rememberSnapshotId(snap.sig, fast.snapshotId)
         return fast.hits
       }

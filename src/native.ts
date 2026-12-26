@@ -124,10 +124,10 @@ export interface CartoNative {
     useCache: boolean,
     limit: number,
   ): NativeCachedParseResult
-  parseFilesSlimBatch(items: NativeBatchParseItem[], useCache: boolean, limit: number): NativeSlimParseResult[]
-  readAndParseSlimBatch(items: NativeDiskParseItem[], useCache: boolean, limit: number): NativeDiskSlimParseResult[]
-  touchCachedBatch(keys: string[]): boolean
-  getCachedGraph(key: string): GraphFile | null
+  parseFilesSlimBatch?(items: NativeBatchParseItem[], useCache: boolean, limit: number): NativeSlimParseResult[]
+  readAndParseSlimBatch?(items: NativeDiskParseItem[], useCache: boolean, limit: number): NativeDiskSlimParseResult[]
+  touchCachedBatch?(keys: string[]): boolean
+  getCachedGraph?(key: string): GraphFile | null
   detectFrameworkHits(filePath: string, rawLines: string[], mode: string): FrameworkHit[]
   relationshipFacts(file: string, source: string): import("./relationships").Facts | null
   compileGlob(pattern: string): NativeCompiledGlob | null
@@ -176,8 +176,8 @@ export interface CartoNative {
     ranges: Record<string, [number, number][]> | null,
     exactQuery?: string | null,
     termMatcher?: NativeTermMatcher | null,
-  ): NativeAnalyzeResult | null
-  analyzeCachedById(
+  ): NativeAnalyzeResult | GraphHit[] | null
+  analyzeCachedById?(
     snapshotId: number,
     intent: string,
     matches: ((s: string) => boolean) | null,
@@ -222,7 +222,7 @@ export interface CartoNative {
   prepareQuery(input: Query, meta?: CursorMeta | null): Query | null
   ambiguity(files: GraphFile[], input: Query): string | null
   ambiguityCached(refs: NativeCachedFileRef[], input: Query): { hit: boolean; snapshotId?: number; message?: string }
-  ambiguityCachedById(snapshotId: number, input: Query): { hit: boolean; snapshotId?: number; message?: string }
+  ambiguityCachedById?(snapshotId: number, input: Query): { hit: boolean; snapshotId?: number; message?: string }
   nextStep(stop: string, intent?: string | null): string | null
   hashContent(content: string): string
   computeStampId(
@@ -398,3 +398,16 @@ function loadNative(): CartoNative {
 }
 
 export const native: CartoNative = loadNative()
+
+export function hasBatchNative(addon: CartoNative = native): boolean {
+  return typeof addon.parseFilesSlimBatch === "function" && typeof addon.getCachedGraph === "function"
+}
+
+export function hasFastDiskNative(addon: CartoNative = native): boolean {
+  return (
+    typeof addon.readAndParseSlimBatch === "function" &&
+    typeof addon.touchCachedBatch === "function" &&
+    typeof addon.analyzeCachedById === "function" &&
+    typeof addon.getCachedGraph === "function"
+  )
+}

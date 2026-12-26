@@ -180,7 +180,7 @@ export function interpret(input: Query): Query {
 export function ambiguity(files: GraphFile[], input: Query): string | undefined {
   const snap = getSnapshotId(files)
   if (snap) {
-    if (snap.id !== undefined) {
+    if (snap.id !== undefined && typeof native.ambiguityCachedById === "function") {
       const byId = native.ambiguityCachedById(snap.id, input)
       if (byId.hit) return byId.message ?? undefined
     }

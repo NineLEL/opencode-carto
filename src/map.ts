@@ -31,7 +31,7 @@ import { probeLspBridge, promoteHitsWithLsp, type LspBridge } from "./lsp"
 import { discoverLsp } from "./lsp-discovery"
 import { normalizePosix, parseIgnoreLine, type IgnoreRule } from "./glob"
 import { isCompanionFile } from "./resolve"
-import { native } from "./native"
+import { hasBatchNative, hasFastDiskNative, native } from "./native"
 import { workspaceResolver } from "./workspace"
 import {
   analyze,
@@ -292,6 +292,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       config.cache?.persistent === true
     const fastIntent = input.intent ?? "understand"
     if (
+      hasFastDiskNative() &&
       !resumed &&
       !input.cursor &&
       !input.since &&
@@ -598,7 +599,7 @@ async function fastGraphMap(
       allWarm = false
     }
   }
-  if (allWarm && !native.touchCachedBatch(warmKeys)) allWarm = false
+  if (allWarm && !(typeof native.touchCachedBatch === "function" && native.touchCachedBatch(warmKeys))) allWarm = false
 
   const parsedGraphs: GraphFile[] = Array.from({ length: files.length })
   const mappedFiles = new Map<string, FileStamp>()
@@ -2353,6 +2354,7 @@ async function mapFull(
     readLimit <= WIDE_BYTES
   const useSlimGraph =
     batchHeads &&
+    hasBatchNative() &&
     cacheEnabled &&
     !discovery &&
     !usePersistent &&
