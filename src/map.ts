@@ -3808,6 +3808,7 @@ async function mapFull(
     "callees",
     "call-tree",
     "dependents",
+    "impact",
     "path",
     "module-path",
     "unused",

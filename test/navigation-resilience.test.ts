@@ -487,27 +487,27 @@ test("multi-file impact skips bogus truncated-file hits and health uses generous
       "tests/starboard.test.ts",
       "import { buildStarboardEmbed } from '../src/lib/starboard/embed.js'\nexport function check() { return buildStarboardEmbed() }\n",
     )
-    const impactWithTests = await map(
+    const impactDefault = await map(
       root,
       { query: "buildStarboardEmbed", intent: "impact" },
       async () => {},
       AbortSignal.timeout(15000),
       pluginOpts,
     )
-    expect(impactWithTests).toContain("R src/lib/starboard/StarboardManager.ts:2 calls buildStarboardEmbed")
-    expect(impactWithTests).toContain("R tests/starboard.test.ts:2 tests buildStarboardEmbed")
+    expect(impactDefault).toContain("R src/lib/starboard/StarboardManager.ts:2 calls buildStarboardEmbed")
+    expect(impactDefault).not.toContain("tests/starboard.test.ts")
+    expect(impactDefault).toContain("test site")
+    expect(impactDefault).toContain("excluded")
 
-    const impactNoTests = await map(
+    const impactWithTests = await map(
       root,
-      { query: "buildStarboardEmbed", intent: "impact", includeTests: false },
+      { query: "buildStarboardEmbed", intent: "impact", includeTests: true },
       async () => {},
       AbortSignal.timeout(15000),
       pluginOpts,
     )
-    expect(impactNoTests).toContain("R src/lib/starboard/StarboardManager.ts:2 calls buildStarboardEmbed")
-    expect(impactNoTests).not.toContain("tests/starboard.test.ts")
-    expect(impactNoTests).toContain("test site")
-    expect(impactNoTests).toContain("excluded")
+    expect(impactWithTests).toContain("R src/lib/starboard/StarboardManager.ts:2 calls buildStarboardEmbed")
+    expect(impactWithTests).toContain("R tests/starboard.test.ts:2 tests buildStarboardEmbed")
 
     const healthOut = await map(
       root,

@@ -225,7 +225,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `from` | `string` (1–512) | none | Explicit source file for `module-path` or source symbol for `path`. |
 | `to` | `string` (1–200) | none | Destination symbol for `path` or destination file/suffix for `module-path`. |
 | `toFile` | `string` (1–512) | none | Constrains the `path` destination to one file or sets the `module-path` target file. |
-| `includeTests` | `boolean` | `false` in plugin (`true` in direct `map()`) | Include test/spec files in `callers`, `usages`, `references`, `trace`, `callees`, `call-tree`, `dependents`, `path`, `module-path`, `unused`, and `unused-exports`. |
+| `includeTests` | `boolean` | `false` in plugin (`true` in direct `map()`) | Include test/spec files in `callers`, `usages`, `references`, `trace`, `callees`, `call-tree`, `dependents`, `impact`, `path`, `module-path`, `unused`, `unused-exports`, `health`, `modules`, `boundaries`, and `diagram`. |
 | `peek` | `integer` (0–5) | `1` on bare plugin text calls (`0` otherwise) | Inline non-comment context lines around top hits (ignored in `pointer` mode). |
 | `bytes` | `integer` (128–8192) | `2048` plugin text / `4096` plugin JSON / preset (`768` direct) | Strict UTF-8 response byte ceiling including footers. |
 | `minBytes` | `integer` (128–8192) | `128` | Minimum response budget floor; explicit `bytes` wins. |
@@ -475,7 +475,7 @@ Pin `opencode-carto@5.6.2` (or `4.0.0` for the pure-JS fallback), reload OpenCod
 
 - **Missing native addon error:** Prebuilt binaries cover all 8 platforms above. On other targets, build from source with `bun run build:native` (Rust stable) or pin `opencode-carto@4.0.0`.
 - **Tool not visible / `Carto tool name already in use`:** Keep a single `opencode-carto` entry in `opencode.json` and run `/reload`.
-- **Need test callers included:** Pass `includeTests: true` or use `intent: "tests"` / `intent: "impact"`.
+- **Need test callers included:** Pass `includeTests: true` or use `intent: "tests"`.
 - **Empty `module-path` or `path`:** Check the returned `HINT` — Carto reports which endpoint was missing, resolved source/target files, or dynamic receiver hints.
 - **`STOP stale_cursor` or `STOP invalid_cursor`:** The OpenCode plugin retries a stale cursor once automatically; if repeated edits occur, restart without `cursor`.
 

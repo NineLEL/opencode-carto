@@ -229,7 +229,8 @@ export default Plugin.define({
                 },
                 includeTests: {
                   type: "boolean",
-                  description: "Include test/spec files in callers, usages, references, trace, and dependents results",
+                  description:
+                    "Include test/spec files in callers, usages, references, trace, dependents, impact, and health results",
                 },
                 peek: {
                   type: "integer",
