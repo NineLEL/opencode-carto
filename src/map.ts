@@ -759,23 +759,44 @@ async function fastGraphMap(
     if (clarification) return undefined
   }
 
+  if (input.targetFile && !parsedGraphs.some((g) => g.file === input.targetFile)) return undefined
+  const isSimpleSymbol = /^[A-Za-z_$][\w$.@:-]*$/.test(trimmedQuery)
   const exactGraphQuery = matchMode === "exact" && graphOnly ? trimmedQuery : undefined
-  const edges = analyze(
-    parsedGraphs,
-    intent as GraphIntent | "dependents",
-    exactGraphQuery ? (s) => s === exactGraphQuery : matches,
-    depth,
-    new Set(),
-    false,
-    input.targetFile,
-    new Set(),
-    false,
-    {
-      signal,
-      exactQuery: exactGraphQuery,
-      termMatcher: exactGraphQuery ? undefined : { terms, mode: matchMode, strict },
-    },
-  )
+  let edges =
+    exactGraphQuery || (matchMode === "auto" && isSimpleSymbol && graphOnly)
+      ? analyze(
+          parsedGraphs,
+          intent as GraphIntent | "dependents",
+          (s) => s === trimmedQuery || s.endsWith("." + trimmedQuery),
+          depth,
+          new Set(),
+          false,
+          input.targetFile,
+          new Set(),
+          false,
+          {
+            signal,
+            exactQuery: trimmedQuery,
+          },
+        )
+      : []
+  if (!edges.length && !exactGraphQuery) {
+    edges = analyze(
+      parsedGraphs,
+      intent as GraphIntent | "dependents",
+      matches,
+      depth,
+      new Set(),
+      false,
+      input.targetFile,
+      new Set(),
+      false,
+      {
+        signal,
+        termMatcher: { terms, mode: matchMode, strict },
+      },
+    )
+  }
   for (const edge of edges) hits.push(edge)
   if (!hits.length) return undefined
 
@@ -1146,12 +1167,12 @@ async function mapFull(
   const context = intent === "context"
   const graphBudget = graphOnly || intent === "impact" || intent === "dependents"
   const automatic =
-    rawPreset === undefined &&
+    (rawPreset === undefined || rawPreset === "auto") &&
     input.steps === undefined &&
     meta?.steps === undefined &&
     !meta?.shard &&
     (input.shards ?? 1) === 1
-  const defaultSteps = rawPreset === undefined && graphBudget ? 512 : presetObj.steps
+  const defaultSteps = (rawPreset === undefined || rawPreset === "auto") && graphBudget ? 512 : presetObj.steps
   const maxStepsAllowed = graphBudget ? 512 : 64
   const ceilingSteps = limit(input.steps ?? meta?.steps, 1, maxStepsAllowed, defaultSteps)
   const ceilingBytes = earlyBytes
@@ -1413,7 +1434,12 @@ async function mapFull(
     }
   }
 
-  if (!meta?.wide && !singleFile && automatic && (intent === "impact" || intent === "dependents")) {
+  if (
+    !meta?.wide &&
+    !singleFile &&
+    automatic &&
+    (intent === "impact" || intent === "dependents" || intent === "error")
+  ) {
     wide = true
     cursorMeta.wide = true
   }
@@ -2409,6 +2435,7 @@ async function mapFull(
     automatic &&
     (intent === "architecture" ||
       intent === "routes" ||
+      intent === "error" ||
       intent === "config" ||
       intent === "exports" ||
       intent === "dependencies" ||
@@ -2436,7 +2463,12 @@ async function mapFull(
           (intent === "routes" && !hits.some((h) => h.kind === "routes" && !h.symbol?.startsWith("react hook "))) ||
           (intent !== "routes" &&
             !hits.some(
-              (h) => h.kind === "decl" || h.kind === "architecture" || h.kind === "import" || h.kind === "config",
+              (h) =>
+                h.kind === "decl" ||
+                h.kind === "architecture" ||
+                h.kind === "import" ||
+                h.kind === "config" ||
+                h.kind === "error",
             ) &&
             ![...conceptCandidates.values()].some((c) => c.included)))
       ) {
@@ -2717,7 +2749,8 @@ async function mapFull(
             intent !== "impact" &&
             intent !== "dependents" &&
             intent !== "architecture" &&
-            intent !== "routes")
+            intent !== "routes" &&
+            intent !== "error")
         ) {
           hits.push({
             file: item.path,
@@ -2798,6 +2831,7 @@ async function mapFull(
             conf: "H",
           })
         }
+        const hitErrorLines = new Set<number>()
         for (const fh of detectFrameworkHits(parsePath, component ? content.split("\n") : rawLines, intent)) {
           const subject = intent === "error" ? rawLines[fh.line - 1] : fh.label
           if (
@@ -2807,6 +2841,7 @@ async function mapFull(
             (intent === "error" && stackFrames.some((f) => f.file === item.path && f.line === fh.line)) ||
             (intent === "routes" && matches(fh.label.split(" ").at(-1)!))
           ) {
+            if (intent === "error") hitErrorLines.add(fh.line)
             hits.push({
               file: item.path,
               text: `H ${item.path}:${fh.line} ${fh.label}`,
@@ -2816,6 +2851,37 @@ async function mapFull(
               symbol: fh.label,
               kind: intent,
             })
+          }
+        }
+        if (intent === "error" && !all) {
+          const trimmedErr = input.query.trim()
+          const isErrorCode = /^[A-Z][A-Z0-9_]{3,}$/.test(trimmedErr)
+          if (isErrorCode && content.includes(trimmedErr)) {
+            let found = 0
+            for (let li = 0; li < rawLines.length && found < 8; li++) {
+              const lineNo = li + 1
+              if (hitErrorLines.has(lineNo)) continue
+              const rawLine = rawLines[li]
+              if (!rawLine.includes(trimmedErr)) continue
+              const trimmedLine = rawLine.trim()
+              if (
+                !trimmedLine ||
+                trimmedLine.startsWith("//") ||
+                trimmedLine.startsWith("*") ||
+                trimmedLine.startsWith("import ")
+              )
+                continue
+              found++
+              hits.push({
+                file: item.path,
+                text: `H ${item.path}:${lineNo} error code ${trimmedErr}`,
+                score: item.score + 42,
+                conf: "H",
+                line: lineNo,
+                symbol: trimmedErr,
+                kind: "error",
+              })
+            }
           }
         }
         continue
@@ -2979,9 +3045,15 @@ async function mapFull(
               continue
             }
             if (intent === "dependents" || intent === "impact") {
+              const tf = cursorMeta.targetFile
+              const matchesTargetFile = (path?: string) =>
+                !tf || (path !== undefined && (path === tf || path.endsWith("/" + tf)))
               const hitsTarget =
-                (!cursorMeta.targetFile || resolved === cursorMeta.targetFile) &&
-                (all || matches(imp.specifier) || (resolved && matches(resolved)) || imp.aliases?.some(matches))
+                (!tf || (item.path !== tf && !item.path.endsWith("/" + tf))) &&
+                matchesTargetFile(resolved) &&
+                (tf
+                  ? Boolean(resolved) && (all || matches(resolved!) || imp.aliases?.some(matches))
+                  : all || matches(imp.specifier) || (resolved && matches(resolved)) || imp.aliases?.some(matches))
               if (hitsTarget) {
                 const target = resolved ?? imp.specifier
                 const isTest = intent === "impact" && TEST_FILE.test(item.path)
@@ -3205,7 +3277,59 @@ async function mapFull(
   if (correction && !partial && !queue.length && !hits.length && !retry.size && !emitted.size && !cursorMeta.shard) {
     suggestions.push(correction)
   }
-  if (semantic && !queue.length && windows.size) {
+  const resolveTargetPath = (
+    raw: string | undefined,
+    candidates: string[],
+  ): {
+    resolved?: string
+    ambiguous?: string[]
+    missing?: string
+  } => {
+    if (!raw) return {}
+    const norm = normalizePosix(raw.trim()).replace(/^\.\//, "")
+    if (!norm) return {}
+    if (candidates.includes(norm)) return { resolved: norm }
+    let matchesList = candidates.filter((f) => f === norm || f.endsWith("/" + norm))
+    if (!matchesList.length) {
+      const lower = norm.toLowerCase()
+      matchesList = candidates.filter((f) => f.toLowerCase() === lower || f.toLowerCase().endsWith("/" + lower))
+    }
+    if (matchesList.length === 1) return { resolved: matchesList[0] }
+    if (matchesList.length > 1) {
+      const primary = matchesList.filter((f) => !supportingFile(f))
+      if (primary.length === 1) return { resolved: primary[0] }
+      return { ambiguous: matchesList.slice(0, 3) }
+    }
+    return { missing: norm }
+  }
+  let targetFileInvalid = false
+  if (
+    cursorMeta.targetFile &&
+    !queue.length &&
+    intent !== "module-path" &&
+    (semantic || context || useGraph || intent === "dependents")
+  ) {
+    const knownFiles = graph.length
+      ? graph.map((f) => f.file)
+      : windows.size
+        ? [...windows.keys()]
+        : [...mappedFiles.keys()]
+    const res = resolveTargetPath(cursorMeta.targetFile, knownFiles)
+    if (res.resolved) {
+      cursorMeta.targetFile = res.resolved
+    } else if (res.ambiguous) {
+      targetFileInvalid = true
+      hits.length = 0
+      clarification = `Ambiguous target file (${res.ambiguous.join(", ")}); use repository-relative path`
+    } else if (res.missing) {
+      targetFileInvalid = true
+      hits.length = 0
+      clarification = `Target file '${res.missing}' not found in scanned files; check path or omit scope`
+    }
+  }
+  const trimmedQuery = input.query.trim()
+  const isSimpleSymbol = !wildcard && /^[A-Za-z_$][\w$.@:-]*$/.test(trimmedQuery)
+  if (semantic && !queue.length && windows.size && !targetFileInvalid) {
     const report = (test: (name: string) => boolean) =>
       semanticReport(
         windows,
@@ -3219,7 +3343,51 @@ async function mapFull(
         exportedOnly,
         kinds,
       )
-    for (const hit of report((s) => wildcard || matches(s))) hits.push(hit)
+    if (isSimpleSymbol && matchMode === "auto") {
+      const exactHits = report((s) => s === trimmedQuery || s.endsWith("." + trimmedQuery))
+      if (exactHits.length) {
+        for (const hit of exactHits) hits.push(hit)
+      } else {
+        for (const hit of report((s) => matches(s))) hits.push(hit)
+      }
+    } else {
+      for (const hit of report((s) => wildcard || matches(s))) hits.push(hit)
+    }
+    if (intent === "flow" && !hits.length && !clarification && isSimpleSymbol) {
+      const targetFiles = cursorMeta.targetFile
+        ? [cursorMeta.targetFile]
+        : graph
+            .filter((f) => f.symbols.some((s) => s.name === trimmedQuery || s.name.endsWith("." + trimmedQuery)))
+            .map((f) => f.file)
+      const fnShort = trimmedQuery.split(".").at(-1)!
+      const escapedFn = fnShort.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      const paramRe = new RegExp(
+        `(?:function\\s+${escapedFn}|\\b${escapedFn}\\s*=\\s*(?:async\\s*)?|\\b${escapedFn})\\s*(?:<[^>]*>)?\\s*\\(([^)]{1,240})\\)`,
+      )
+      for (const tf of targetFiles) {
+        const src = windows.get(tf)
+        if (!src) continue
+        const m = paramRe.exec(src)
+        if (!m) continue
+        const params = m[1]
+          .split(",")
+          .map((p) =>
+            p
+              .trim()
+              .replace(/^(?:public|private|protected|readonly)\s+/, "")
+              .replace(/^\.\.\./, "")
+              .split(/[:=?]/)[0]
+              .trim(),
+          )
+          .filter((p) => /^[A-Za-z_$][\w$]*$/.test(p))
+        if (params.length) {
+          clarification = cursorMeta.expression
+            ? `No value flow for expression '${cursorMeta.expression}' in ${trimmedQuery}; available parameters: ${params.join(", ")}`
+            : `No value flow in ${trimmedQuery}; provide expression:'${params[0]}' (available parameters: ${params.join(", ")})`
+          break
+        }
+      }
+    }
     // Reuse authorized windows and the exact same semantic filters. Never
     // turn a near match into evidence or suggest before traversal finishes.
     if (
@@ -3263,7 +3431,7 @@ async function mapFull(
         if (suggestions.length) break
       }
     }
-  } else if (context && !queue.length && graph.length) {
+  } else if (context && !queue.length && graph.length && !targetFileInvalid) {
     const report = assembleContext(graph, windows, {
       query: input.query.trim(),
       depth,
@@ -3283,7 +3451,7 @@ async function mapFull(
       partial = true
       note("context_limit")
     }
-  } else if (useGraph && !queue.length && graph.length) {
+  } else if (useGraph && !queue.length && graph.length && !targetFileInvalid) {
     let ranges: Map<string, [number, number][]> | undefined
     const graphMatch =
       (matchMode === "exact" && graphOnly) || intent === "module-path" || intent === "path"
@@ -3357,31 +3525,47 @@ async function mapFull(
       )
     }
     const exactGraphQuery =
-      (matchMode === "exact" && graphOnly) || intent === "module-path" || intent === "path"
-        ? input.query.trim()
-        : undefined
-    const edges =
+      (matchMode === "exact" && graphOnly) || intent === "module-path" || intent === "path" ? trimmedQuery : undefined
+    const tryExactFirst =
+      !exactGraphQuery &&
+      matchMode === "auto" &&
+      isSimpleSymbol &&
+      (intent === "callers" ||
+        intent === "callees" ||
+        intent === "references" ||
+        intent === "trace" ||
+        intent === "call-tree" ||
+        intent === "impact" ||
+        intent === "tests")
+    const runAnalyze = (exact?: string) =>
+      analyze(
+        graph,
+        intent as GraphIntent | "dependents" | "impact",
+        exact ? (s) => s === exact || s.endsWith("." + exact) : graphMatch,
+        depth,
+        changedFiles,
+        wildcard || listCycles,
+        fromFile ?? cursorMeta.targetFile,
+        kinds,
+        exportedOnly,
+        {
+          to: endFile ?? cursorMeta.to,
+          toFile: endFile ?? cursorMeta.toFile,
+          signal,
+          ranges,
+          exactQuery: exact,
+          termMatcher: exact ? undefined : { terms, mode: matchMode, strict },
+        },
+      )
+    let edges =
       intent === "module-path" && (!fromFile || !endFile)
         ? []
-        : analyze(
-            graph,
-            intent as GraphIntent | "dependents" | "impact",
-            graphMatch,
-            depth,
-            changedFiles,
-            wildcard || listCycles,
-            fromFile ?? cursorMeta.targetFile,
-            kinds,
-            exportedOnly,
-            {
-              to: endFile ?? cursorMeta.to,
-              toFile: endFile ?? cursorMeta.toFile,
-              signal,
-              ranges,
-              exactQuery: exactGraphQuery,
-              termMatcher: exactGraphQuery ? undefined : { terms, mode: matchMode, strict },
-            },
-          )
+        : tryExactFirst
+          ? runAnalyze(trimmedQuery)
+          : runAnalyze(exactGraphQuery)
+    if (tryExactFirst && !edges.length) {
+      edges = runAnalyze(undefined)
+    }
     if (intent === "module-path" && !edges.length && !clarification) {
       const rawFrom = cursorMeta.targetFile ?? input.query
       const rawTo = cursorMeta.toFile ?? cursorMeta.to ?? ""
@@ -4149,6 +4333,13 @@ async function mapFull(
         diagnostics,
       })
     if (explain)
+      append("plan", {
+        intent,
+        root: cursorMeta.targetFile ?? (input.query.trim() || "*"),
+        match: matchMode,
+        tests: shouldHideTests ? "excluded" : "included",
+      })
+    if (explain)
       append("work", {
         permissions: getPermissions(),
         elapsedMs: Math.round(performance.now() - started),
@@ -4227,6 +4418,13 @@ async function mapFull(
     if (postReserve + Buffer.byteLength(hint) <= bytes) {
       footerExtras.push(hint)
       postReserve += Buffer.byteLength(hint) + 1
+    }
+  }
+  if (explain) {
+    const planLine = `PLAN intent=${intent} root=${cursorMeta.targetFile ?? (input.query.trim() || "*")} match=${matchMode} tests=${shouldHideTests ? "excluded" : "included"}`
+    if (postReserve + Buffer.byteLength(planLine, "utf8") + 1 <= bytes) {
+      footerExtras.push(planLine)
+      postReserve += Buffer.byteLength(planLine, "utf8") + 1
     }
   }
   if (showStats && (partial || explain)) {

@@ -185,7 +185,7 @@ struct Link {
     to: SymKey,
     at_file: usize,
     at_pos: u32,
-    kind: &'static str,
+    kind: String,
 }
 
 pub fn semantic_report(
@@ -695,7 +695,7 @@ pub fn semantic_report_edges_filtered(
                         to: Option<SymKey>,
                         at_file: usize,
                         at_pos: u32,
-                        kind: &'static str| {
+                        kind: &str| {
         if let (Some(f), Some(t)) = (from, to)
             && f != t
         {
@@ -703,7 +703,7 @@ pub fn semantic_report_edges_filtered(
                 to: t,
                 at_file,
                 at_pos,
-                kind,
+                kind: kind.to_string(),
             });
         }
     };
@@ -1261,12 +1261,14 @@ pub fn semantic_report_edges_filtered(
                     if let Some(callee_sym) = resolve_expr_sym(fi, &c.callee)
                         && let Some(params) = fn_params.get(&callee_sym)
                     {
+                        let (_, callee_name, _) = sym_info(callee_sym);
                         for (i, arg) in c.arguments.iter().enumerate() {
                             if let Some(&param) = params.get(i)
                                 && let Some(e) = arg.as_expression()
                             {
                                 let from = resolve_expr_sym(fi, e);
-                                add_link(from, Some(param), fi, e.span().start, "passed to");
+                                let kind = format!("passed to {callee_name} (arg {})", i + 1);
+                                add_link(from, Some(param), fi, e.span().start, &kind);
                             }
                         }
                     }
@@ -1275,12 +1277,14 @@ pub fn semantic_report_edges_filtered(
                     if let Some(callee_sym) = resolve_expr_sym(fi, &n.callee)
                         && let Some(params) = fn_params.get(&callee_sym)
                     {
+                        let (_, callee_name, _) = sym_info(callee_sym);
                         for (i, arg) in n.arguments.iter().enumerate() {
                             if let Some(&param) = params.get(i)
                                 && let Some(e) = arg.as_expression()
                             {
                                 let from = resolve_expr_sym(fi, e);
-                                add_link(from, Some(param), fi, e.span().start, "passed to");
+                                let kind = format!("passed to {callee_name} (arg {})", i + 1);
+                                add_link(from, Some(param), fi, e.span().start, &kind);
                             }
                         }
                     }
@@ -1322,7 +1326,7 @@ pub fn semantic_report_edges_filtered(
                     record(
                         edge.at_file,
                         edge.at_pos,
-                        edge.kind,
+                        &edge.kind,
                         s_name,
                         Some(to_label),
                         Some(hop),

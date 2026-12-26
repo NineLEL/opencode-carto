@@ -639,3 +639,165 @@ test("self-named listing intents walk the full graph and intent no_matches hints
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("file-path normalization, Elysia routes, exact-first usages, auto preset, error codes, and explain plan", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-eval-fixes-"))
+  try {
+    await put(root, "src/lib/rules.ts", "export const MAX_ROUNDS = 5\n")
+    await put(
+      root,
+      "src/lib/wordForge/WordForgeManager.ts",
+      "import { MAX_ROUNDS } from '../rules.js'\nexport class WordForgeManager { start() { return MAX_ROUNDS } }\n",
+    )
+    await put(
+      root,
+      "src/bootstrap/gameManagers.ts",
+      "import { WordForgeManager } from '../lib/wordForge/WordForgeManager.js'\nexport const wf = new WordForgeManager()\n",
+    )
+    await put(root, "src/utils/music_lyrics.ts", "export function startSyncedLyrics(queue: string) { return queue }\n")
+    await put(
+      root,
+      "src/commands/music/lyrics.ts",
+      "import { startSyncedLyrics } from '../../utils/music_lyrics.js'\nexport function execute() { return startSyncedLyrics('q') }\n",
+    )
+    await put(
+      root,
+      "tests/music-lyrics.test.ts",
+      "import { startSyncedLyrics } from '../src/utils/music_lyrics.js'\nexport function testLyrics() { return startSyncedLyrics('t') }\n",
+    )
+    await put(root, "tests/chatbot.test.ts", "export function testChat() { return 'chat' }\n")
+    await put(
+      root,
+      "src/lib/starboard/embed.ts",
+      "export interface BuildStarboardEmbedInput { title: string }\nexport function buildStarboardEmbed(i: BuildStarboardEmbedInput) { return i.title }\n",
+    )
+    await put(
+      root,
+      "src/lib/starboard/StarboardManager.ts",
+      "import { buildStarboardEmbed, type BuildStarboardEmbedInput } from './embed.js'\nexport function run(x: BuildStarboardEmbedInput) { return buildStarboardEmbed(x) }\n",
+    )
+    await put(
+      root,
+      "src/dashboard/routes/api/auth.ts",
+      [
+        "export const authRoutes = new Elysia({ prefix: '/api/auth' })",
+        "  .get('/login', () => 'ok')",
+        "  .post('/logout', () => 'bye')",
+        "  .group('/admin', (app: any) => app.patch('/users/:id', () => 'patched'))",
+      ].join("\n") + "\n",
+    )
+    await put(root, "src/dashboard/useHaptics.ts", "export function useHaptics() { return true }\n")
+    await put(
+      root,
+      "src/lib/guildLookup.ts",
+      "export const GUILD_LOOKUP_BUSY = 'GUILD_LOOKUP_BUSY'\nexport function lookup() { return { code: GUILD_LOOKUP_BUSY } }\n",
+    )
+    await put(root, "src/dashboard/big.js", "// filler\n".repeat(4500) + "export const big = 1\n")
+    // Add extra modules so default 24-step preset would stall without auto graph expansion
+    for (let i = 0; i < 30; i++) {
+      await put(root, `src/extra/m${String(i).padStart(2, "0")}.ts`, `export const m${i} = ${i}\n`)
+    }
+
+    const pluginOpts = {
+      session: "eval-fixes",
+      readOnly: true,
+      defaultBytes: 2048,
+      defaultJsonBytes: 4096,
+      defaultIncludeTests: false,
+    }
+
+    // P0: file-path query on tests narrows to that file's tests, never unrelated chatbot tests
+    const testsOut = await map(
+      root,
+      { query: "src/utils/music_lyrics.ts", intent: "tests" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(testsOut).toContain("tests/music-lyrics.test.ts")
+    expect(testsOut).not.toContain("tests/chatbot.test.ts")
+
+    // P0: file-path query on dependents returns only incoming importers, never outgoing imports of the file
+    const depsOut = await map(
+      root,
+      { query: "src/lib/wordForge/WordForgeManager.ts", intent: "dependents" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(depsOut).toContain("src/bootstrap/gameManagers.ts")
+    expect(depsOut).not.toContain("src/lib/rules.ts")
+
+    // P0: missing file-path root fails fast instead of broadening repo-wide
+    const missingRoot = await map(
+      root,
+      { query: "src/does/not/exist.ts", intent: "dependents" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(missingRoot).toContain("STOP no_matches")
+    expect(missingRoot).toContain("not found in scanned files")
+
+    // P1: Elysia fluent chained routes extracted with prefixes and ranked above React hooks
+    const routesOut = await map(
+      root,
+      { query: "*", intent: "routes", scope: "src/dashboard" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(routesOut).toContain("route GET /api/auth/login")
+    expect(routesOut).toContain("route POST /api/auth/logout")
+    expect(routesOut).toContain("route PATCH /api/auth/admin/users/:id")
+    const routeIdx = routesOut.indexOf("route GET /api/auth/login")
+    const hookIdx = routesOut.indexOf("react hook useHaptics")
+    if (hookIdx >= 0) expect(routeIdx).toBeLessThan(hookIdx)
+
+    // P1: exact-first usages excludes prefix-matched BuildStarboardEmbedInput
+    const usagesOut = await map(
+      root,
+      { query: "buildStarboardEmbed", intent: "usages" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(usagesOut).toContain("buildStarboardEmbed")
+    expect(usagesOut).not.toContain("BuildStarboardEmbedInput")
+
+    // P1: preset:"auto" resolves callers in one pass without stalling on graph pending
+    const autoCallers = await map(
+      root,
+      { query: "startSyncedLyrics", intent: "callers", preset: "auto" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(autoCallers).toContain("STOP complete")
+    expect(autoCallers).toContain("src/commands/music/lyrics.ts")
+
+    // P1: error intent finds error codes without bogus truncated >32KB hits
+    const errOut = await map(
+      root,
+      { query: "GUILD_LOOKUP_BUSY", intent: "error" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(errOut).toContain("src/lib/guildLookup.ts")
+    expect(errOut).toContain("GUILD_LOOKUP_BUSY")
+    expect(errOut).not.toContain("truncated >32KB")
+
+    // P2: explain:true emits structured PLAN line
+    const explained = await map(
+      root,
+      { query: "src/lib/wordForge/WordForgeManager.ts", intent: "dependents", explain: true },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(explained).toContain("PLAN intent=dependents root=src/lib/wordForge/WordForgeManager.ts")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

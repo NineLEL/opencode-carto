@@ -67,12 +67,60 @@ const selfListIntents = new Set([
   "cycles",
 ])
 
+const fileTargetIntents = new Set([
+  "tests",
+  "dependents",
+  "call-tree",
+  "callers",
+  "callees",
+  "trace",
+  "impact",
+  "references",
+  "usages",
+  "modules",
+  "diagram",
+  "boundaries",
+  "health",
+  "unused",
+  "unused-exports",
+  "dependencies",
+  "exports",
+  "related",
+])
+
 export function prepareQuery(input: Query, meta?: CursorMeta): Query {
   // Treat `{ intent: "diagram", query: "diagram" }` (etc.) as a repo-wide listing instead of filename search.
   if (input.intent && selfListIntents.has(input.intent) && !input.strict && input.match !== "exact") {
     const q = input.query.trim().toLowerCase()
     if (!q || q === input.intent || (input.intent === "unused-exports" && q === "unused exports")) {
       input = { ...input, query: "*" }
+    }
+  }
+  // When a file path is passed as `query` for a graph/file-targetable intent, resolve it as the root targetFile
+  // (or scope for file-listing intents) instead of tokenizing `src`/`ts` into a repo-wide scan.
+  if (
+    input.intent &&
+    fileTargetIntents.has(input.intent) &&
+    !input.strict &&
+    input.match !== "exact" &&
+    !input.targetFile
+  ) {
+    const trimmed = input.query.trim()
+    if (trimmed && trimmed !== "*" && !/\s/.test(trimmed) && looksLikePath(trimmed)) {
+      const cleanPath = stripEndpointToken(trimmed).replace(/\\/g, "/").replace(/^\.\//, "")
+      if (
+        (input.intent === "dependencies" || input.intent === "exports" || input.intent === "related") &&
+        !input.scope
+      ) {
+        input = { ...input, scope: cleanPath, query: "*" }
+      } else {
+        input = {
+          ...input,
+          targetFile: cleanPath,
+          query: "*",
+          ...(input.intent === "dependents" ? { zoom: input.zoom ?? 2 } : {}),
+        }
+      }
     }
   }
   // Support explicit `from` parameter for module-path and path.
