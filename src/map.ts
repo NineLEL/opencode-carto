@@ -900,6 +900,7 @@ async function mapFull(
   const earlyIntent = input.intent ?? meta?.intent ?? "understand"
   const isSummaryIntent =
     earlyIntent === "health" ||
+    earlyIntent === "impact" ||
     earlyIntent === "modules" ||
     earlyIntent === "boundaries" ||
     earlyIntent === "diagram" ||
@@ -3771,6 +3772,31 @@ async function mapFull(
     }
   }
 
+  const trimmedSymbolQuery = input.query.trim()
+  const isSymbolQuery =
+    !all && !wildcard && !cursorMeta.to && !resumed && /^[A-Za-z_$][\w$.@:-]*$/.test(trimmedSymbolQuery)
+  if (
+    intent === "impact" &&
+    isSymbolQuery &&
+    !singleFile &&
+    !cursorMeta.targetFile &&
+    cochangeOpt !== true &&
+    !queue.length &&
+    hits.length > 0 &&
+    hits.every((h) => h.symbol?.startsWith("co-changed:"))
+  ) {
+    let hasSymbol = false
+    for (let i = 0; i < graph.length; i++) {
+      const f = hydrateGraphFile(graph[i])
+      graph[i] = f
+      if (f.symbols.some((s) => s.name === trimmedSymbolQuery || s.name.endsWith(`.${trimmedSymbolQuery}`))) {
+        hasSymbol = true
+        break
+      }
+    }
+    if (!hasSymbol) hits.length = 0
+  }
+
   bytes = Math.min(ceilingBytes, Math.max(bytes, minBytes))
   const identity = (h: Hit) =>
     JSON.stringify([h.file, h.line, h.col, h.kind, h.symbol, h.target, h.hop, h.kind ? undefined : h.text])
@@ -3809,8 +3835,8 @@ async function mapFull(
   let onlyTestMatches = false
   const includeTests = cursorMeta.includeTests ?? options?.defaultIncludeTests ?? true
   const shouldHideTests =
-    !includeTests &&
-    filterTestIntents.has(intent) &&
+    (cursorMeta.includeTests === false || (!includeTests && filterTestIntents.has(intent))) &&
+    intent !== "tests" &&
     !(scopePath && TEST_FILE.test(scopePath)) &&
     !(cursorMeta.targetFile && TEST_FILE.test(cursorMeta.targetFile)) &&
     !(cursorMeta.toFile && TEST_FILE.test(cursorMeta.toFile))
@@ -3830,6 +3856,81 @@ async function mapFull(
     const choices = [...new Set(sorted.filter((hit) => hit.kind === "definition").map((hit) => hit.file))]
     if (choices.length > 1)
       clarification = `Multiple definitions; set targetFile (e.g. ${choices.slice(0, 3).join(", ")})`
+  }
+  const symbolMissIntents = new Set<Intent>([
+    "impact",
+    "callers",
+    "definitions",
+    "references",
+    "usages",
+    "trace",
+    "callees",
+    "call-tree",
+  ])
+  if (
+    !sorted.length &&
+    !queue.length &&
+    !clarification &&
+    !suggestions.length &&
+    isSymbolQuery &&
+    symbolMissIntents.has(intent) &&
+    (graph.length > 0 || windows.size > 0)
+  ) {
+    let symbolExists = false
+    const similarSyms: { label: string; score: number; support: number }[] = []
+    const qLower = trimmedSymbolQuery.toLowerCase()
+    const qTokens = (trimmedSymbolQuery.match(/[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])/g) ?? [])
+      .map((t) => t.toLowerCase())
+      .filter((t) => t.length >= 3)
+    for (let i = 0; i < graph.length; i++) {
+      const f = hydrateGraphFile(graph[i])
+      graph[i] = f
+      const support = supportingFile(f.file)
+      for (const s of f.symbols) {
+        if (s.name === trimmedSymbolQuery || s.name.endsWith(`.${trimmedSymbolQuery}`)) {
+          symbolExists = true
+          break
+        }
+        const tScore = typoScore(trimmedSymbolQuery, s.name)
+        if (tScore > 0) {
+          similarSyms.push({ label: `${s.name} (${f.file}:${s.line})`, score: tScore + 2, support })
+        }
+      }
+      if (symbolExists) break
+    }
+    if (!symbolExists) {
+      const candidateFiles = [...new Set([...graph.map((f) => f.file), ...windows.keys()])]
+      const matchedFiles: { file: string; score: number; support: number }[] = []
+      for (const file of candidateFiles) {
+        const stem =
+          file
+            .split("/")
+            .at(-1)
+            ?.replace(/\.[cm]?[jt]sx?$/i, "") ?? ""
+        const stemLower = stem.toLowerCase()
+        if (stemLower.length < 4) continue
+        let fScore = 0
+        if (stemLower === qLower) fScore = 5
+        else if (qLower.includes(stemLower) || stemLower.includes(qLower)) fScore = 4
+        else if (qTokens.length >= 2) {
+          const stemTokens = (stem.match(/[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])/g) ?? []).map((t) => t.toLowerCase())
+          const overlap = qTokens.filter((t) => stemTokens.includes(t)).length
+          if (overlap >= 2) fScore = 2 + overlap * 0.5
+        }
+        if (fScore > 0) matchedFiles.push({ file, score: fScore, support: supportingFile(file) })
+      }
+      matchedFiles.sort((a, b) => b.score - a.score || a.support - b.support || compare(a.file, b.file))
+      similarSyms.sort((a, b) => b.score - a.score || a.support - b.support || compare(a.label, b.label))
+      const topFiles = matchedFiles.slice(0, 2).map((m) => m.file)
+      const topSyms = [...new Set(similarSyms.map((s) => s.label))].slice(0, 3)
+      if (topFiles.length && topSyms.length) {
+        clarification = `Symbol '${trimmedSymbolQuery}' not found; matching file: ${topFiles[0]} (try scope:'${topFiles[0]}' or intent:'dependents'); similar: ${topSyms.slice(0, 2).join(", ")}`
+      } else if (topFiles.length) {
+        clarification = `Symbol '${trimmedSymbolQuery}' not found; matching file: ${topFiles.join(", ")} (try scope:'${topFiles[0]}' or intent:'dependents')`
+      } else if (topSyms.length) {
+        clarification = `Symbol '${trimmedSymbolQuery}' not found; similar: ${topSyms.join(", ")}`
+      }
+    }
   }
   const pageHint = (stop: string) => {
     if (widened) return "Resume with the same query and cursor to scan up to 1 MiB per clipped file"

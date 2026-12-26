@@ -458,8 +458,57 @@ test("multi-file impact skips bogus truncated-file hits and health uses generous
     expect(impactOut).not.toContain("vendor.js:1 truncated")
     expect(impactOut).toContain("No static matches; large file(s) exceeded scan window")
 
-    // Remove the >1MB vendor bundle so health completes cleanly across all 34 production files + 10 excluded tests
+    // Remove the >1MB vendor bundle so missing-symbol hints and resolved impact labels can be checked cleanly
     await rm(join(root, "src/dashboard/public/js/vendor.js"))
+    const missingImpact = await map(
+      root,
+      { query: "missingMessageCreate", intent: "impact" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(missingImpact).toContain("STOP no_matches")
+    expect(missingImpact).toContain("Symbol 'missingMessageCreate' not found")
+    expect(missingImpact).toContain("src/events/messageCreate.ts")
+
+    // Resolved impact calls use R confidence + exact calls/tests labels and honor explicit includeTests:false
+    await put(
+      root,
+      "src/lib/starboard/embed.ts",
+      "export function buildStarboardEmbed() { return { title: 'star' } }\n",
+    )
+    await put(
+      root,
+      "src/lib/starboard/StarboardManager.ts",
+      "import { buildStarboardEmbed } from './embed.js'\nexport function post() { return buildStarboardEmbed() }\n",
+    )
+    await put(
+      root,
+      "tests/starboard.test.ts",
+      "import { buildStarboardEmbed } from '../src/lib/starboard/embed.js'\nexport function check() { return buildStarboardEmbed() }\n",
+    )
+    const impactWithTests = await map(
+      root,
+      { query: "buildStarboardEmbed", intent: "impact" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(impactWithTests).toContain("R src/lib/starboard/StarboardManager.ts:2 calls buildStarboardEmbed")
+    expect(impactWithTests).toContain("R tests/starboard.test.ts:2 tests buildStarboardEmbed")
+
+    const impactNoTests = await map(
+      root,
+      { query: "buildStarboardEmbed", intent: "impact", includeTests: false },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(impactNoTests).toContain("R src/lib/starboard/StarboardManager.ts:2 calls buildStarboardEmbed")
+    expect(impactNoTests).not.toContain("tests/starboard.test.ts")
+    expect(impactNoTests).toContain("test site")
+    expect(impactNoTests).toContain("excluded")
+
     const healthOut = await map(
       root,
       { query: "*", intent: "health" },
@@ -470,7 +519,7 @@ test("multi-file impact skips bogus truncated-file hits and health uses generous
     expect(healthOut).toContain("STOP complete")
     expect(healthOut).not.toContain("NEXT ")
     expect(healthOut).not.toContain("tests/mod00.test.ts")
-    expect(healthOut).toContain("10 test sites excluded")
+    expect(healthOut).toContain("11 test sites excluded")
     expect(healthOut).toContain("mod31.ts")
   } finally {
     await rm(root, { recursive: true, force: true })

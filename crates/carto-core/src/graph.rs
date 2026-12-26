@@ -111,6 +111,7 @@ enum DepRecord {
         target_name: String,
         to: String,
         known: bool,
+        resolved: bool,
     },
 }
 
@@ -712,6 +713,7 @@ impl CompiledGraph {
                         target_name,
                         to,
                         known: known.is_some(),
+                        resolved,
                     });
                 }
             }
@@ -822,6 +824,7 @@ impl CompiledGraph {
                         target_name,
                         to,
                         known,
+                        resolved,
                     } => {
                         if tf_prefix
                             .as_deref()
@@ -829,6 +832,15 @@ impl CompiledGraph {
                             && (wildcard || matches(target_name) || matches(call_name))
                         {
                             let test = intent == "impact" && is_test_file(file);
+                            let exact_impact = intent == "impact" && *resolved;
+                            let conf = if exact_impact { "R" } else { "H" };
+                            let verb = if test {
+                                if exact_impact { "tests" } else { "tests?" }
+                            } else if exact_impact {
+                                "calls"
+                            } else {
+                                "calls?"
+                            };
                             let alias = if call_name != orig_name {
                                 format!(" as {call_name}")
                             } else {
@@ -841,13 +853,10 @@ impl CompiledGraph {
                                 symbol: call_name.clone(),
                                 kind: "call".to_string(),
                                 target: Some(to.clone()),
-                                conf: "H".to_string(),
+                                conf: conf.to_string(),
                                 score: if *known { 66 } else { 42 },
                                 hop: None,
-                                text: format!(
-                                    "H {file}:{line} {} {target_name}{alias}",
-                                    if test { "tests?" } else { "calls?" }
-                                ),
+                                text: format!("{conf} {file}:{line} {verb} {target_name}{alias}"),
                             });
                         }
                     }
@@ -1687,6 +1696,15 @@ pub fn analyze(
                 let target_name = nodes.get(&to).map(|(n, _)| n.name.as_str()).unwrap_or(name);
                 if wildcard || matches(target_name) || matches(&c.name) {
                     let test = intent == "impact" && is_test_file(&f.file);
+                    let exact_impact = intent == "impact" && resolved;
+                    let conf = if exact_impact { "R" } else { "H" };
+                    let verb = if test {
+                        if exact_impact { "tests" } else { "tests?" }
+                    } else if exact_impact {
+                        "calls"
+                    } else {
+                        "calls?"
+                    };
                     let alias = if c.name != name {
                         format!(" as {}", c.name)
                     } else {
@@ -1699,16 +1717,13 @@ pub fn analyze(
                         symbol: c.name.clone(),
                         kind: "call".to_string(),
                         target: Some(to.clone()),
-                        conf: "H".to_string(),
+                        conf: conf.to_string(),
                         score: if known.is_some() { 66 } else { 42 },
                         hop: None,
                         text: format!(
-                            "H {}:{} {} {}{}",
+                            "{conf} {}:{} {verb} {target_name}{alias}",
                             f.file,
                             c.line,
-                            if test { "tests?" } else { "calls?" },
-                            target_name,
-                            alias
                         ),
                     });
                 }
