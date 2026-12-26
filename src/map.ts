@@ -43,6 +43,7 @@ import {
 import { semanticIntents, semanticReport } from "./semantic"
 import { projectTemplate } from "./templates"
 import { isTypeScriptLike, scoreTerm, addConceptDocs, conceptScores, type ConceptDoc, type MatchMode } from "./scan"
+import { relationshipHits, relationshipIntent } from "./relationships"
 import { changedRanges, symbolHistory } from "./git"
 import { factStore, type IndexStorage } from "./facts"
 
@@ -318,7 +319,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     if (resumed) {
       const retained = new Set(resumed.deferred.map((h) => join(base, h.file)))
       const graphPage =
-        graphIntents.has(meta?.intent as Intent) || meta?.intent === "impact" || meta?.intent === "dependents"
+        graphIntents.has(meta?.intent as Intent) ||
+        meta?.intent === "impact" ||
+        meta?.intent === "dependents" ||
+        relationshipIntent(meta?.intent)
       for (const [path, saved] of resumed.snapshots ?? []) {
         // Completed discovery rows are immutable. Recheck retained results and
         // directory membership; a graph must revalidate every contributing file.
@@ -340,11 +344,13 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           return stopEarly("stale_cursor")
       }
       const reads = new Set(resumed.graph?.map((f) => f.file))
+      for (const file of resumed.windows?.keys() ?? []) reads.add(file)
       if (graphPage) for (const path of resumed.stamps?.keys() ?? []) reads.add(path)
       for (const hit of resumed.deferred) {
         if (hit.dir || hit.kind === "config" || hit.kind === "manifest" || hit.kind === "workspace")
           await authorize("glob", join(base, hit.file))
         else if (hit.symbol !== "stack") reads.add(hit.file)
+        if (hit.kind === "http" && hit.target) reads.add(hit.target)
       }
       for (const file of reads) {
         signal.throwIfAborted()
@@ -467,6 +473,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       all || matches(path) || matches(path.split("/").at(-1)!) || matches(role)
     const reverse = intent === "impact" || (intent === "dependents" && zoom === 2 && !kinds.size && !exportedOnly)
     const useGraph = graphOnly || reverse
+    const relationships = relationshipIntent(intent) && !kinds.size && !exportedOnly
     const isRelIntent =
       graphOnly ||
       intent === "dependencies" ||
@@ -731,6 +738,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
 
     const allowNegative =
       cacheEnabled &&
+      !relationships &&
       !isRelIntent &&
       !reqOffset &&
       !sample &&
@@ -1687,6 +1695,14 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           content = masked
           contentHash = hashContent(content)
         }
+        if (relationships && !isTruncated && (component || isTypeScriptLike(item.path))) {
+          windowBytes += Buffer.byteLength(content)
+          if (windowBytes <= 16 * WIDE_BYTES) windows.set(item.path, content)
+          else {
+            partial = true
+            note("relationship_limit")
+          }
+        }
         if (intent === "routes" || intent === "architecture" || intent === "error") {
           if (
             singleFile &&
@@ -1761,7 +1777,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         const declLines = discovery || intent === "exports" || (usePersistent && canCache) ? parsed.decls : []
         const fileGraph: GraphFile = { ...parsed.graph, file: item.path, imports: [] }
         linkCachedGraph(fileGraph, parsed.graph)
-        if (useGraph) {
+        if (useGraph || relationships) {
           graph.push(fileGraph)
           if (negSnapshots.has(full)) confirmed.add(full)
         }
@@ -1832,7 +1848,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             for (const imp of imports) {
               const resolved = await resolveImport(item.path, imp.specifier)
               if (!resolved) unresolved++
-              if (useGraph) fileGraph.imports.push({ ...imp, target: resolved })
+              if (useGraph || relationships) fileGraph.imports.push({ ...imp, target: resolved })
               if (graphOnly) continue
               if (resolved && !imp.typeOnly && !imp.reexport)
                 for (const binding of imp.bindings ?? []) {
@@ -2006,7 +2022,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         hits.push(hit)
       }
     }
-    if (useGraph && !queue.length && graph.length) {
+    if (!queue.length && ((useGraph && graph.length) || (relationships && windows.size))) {
       // Recheck the contributing inputs after the last read. A changed input
       // invalidates the combined result even when a query fits on one page.
       // Keep permission requests sequential. Batch only the authorized metadata
@@ -2143,6 +2159,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       ))
         hits.push(edge)
     }
+    if (relationships && !queue.length && !retry.size && windows.size) {
+      signal.throwIfAborted()
+      for (const hit of relationshipHits(windows, graph, (s) => all || matches(s), cursorMeta.targetFile))
+        hits.push(hit)
+    }
     if (!queue.length && retry.size) {
       widened = true
       cursorMeta.wide = true
@@ -2268,7 +2289,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         gitState,
         diagnostics,
         unresolved,
-        windows: queue.length && semantic ? windows : undefined,
+        windows: queue.length && (semantic || relationships) ? windows : undefined,
         stamps: mappedFiles,
         snapshots: negSnapshots,
         id,

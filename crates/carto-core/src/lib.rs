@@ -9,6 +9,7 @@ pub mod graph;
 pub mod map_helpers;
 pub mod modules;
 pub mod questions;
+pub mod relationships;
 pub mod resolve;
 pub mod scan;
 pub mod semantic;

@@ -77,6 +77,7 @@ export interface CartoNative {
     limit: number,
   ): NativeCachedParseResult
   detectFrameworkHits(filePath: string, rawLines: string[], mode: string): FrameworkHit[]
+  relationshipFacts(file: string, source: string): import("./relationships").Facts | null
   compileGlob(pattern: string): NativeCompiledGlob | null
   parseIgnoreLine(raw: string, prefix: string): NativeIgnoreRule | null
   isIgnoredByRules(rules: NativeIgnoreRule[], relPath: string, directory: boolean): boolean

@@ -42,6 +42,11 @@ pub struct NapiCachedFileRef {
 }
 
 #[napi]
+pub fn relationship_facts(file: String, source: String) -> Value {
+    carto_core::relationships::facts(&file, &source)
+}
+
+#[napi]
 pub fn is_typescript_like(file_path: String) -> bool {
     scan::is_typescript_like(&file_path)
 }
