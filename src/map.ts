@@ -27,6 +27,7 @@ import { loadCartoConfig } from "./config"
 import { CONFIG_FILE, detectFrameworkHits, ENTRY_FILE, WORKSPACE_FILE } from "./frameworks"
 import { getChangedFiles, getCoChangedFiles, parseStackTrace, TEST_FILE } from "./git"
 import { probeLspBridge, promoteHitsWithLsp, type LspBridge } from "./lsp"
+import { discoverLsp } from "./lsp-discovery"
 import { normalizePosix, parseIgnoreLine, type IgnoreRule } from "./glob"
 import { isCompanionFile } from "./resolve"
 import { native } from "./native"
@@ -72,6 +73,7 @@ export interface Query {
   expression?: string
   strict?: boolean
   changedOnly?: boolean
+  lsp?: boolean
   explain?: boolean
   targetFile?: string
   depth?: number
@@ -292,6 +294,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         "expression",
         "strict",
         "changedOnly",
+        "lsp",
         "intent",
         "zoom",
         "depth",
@@ -587,6 +590,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       strict,
       explain,
       changedOnly: input.changedOnly ?? meta?.changedOnly,
+      lsp: input.lsp ?? meta?.lsp,
       session: options?.session,
       config: JSON.stringify(config),
       targetFile: input.targetFile ?? meta?.targetFile,
@@ -1637,7 +1641,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
         if (prior && prior.scope === scopePath && prior.complete && !prior.files.has(item.path))
           stalePaths.add(item.path)
-        if ((cacheEnabled || deepCheck) && fromStart && !isBinary) {
+        if ((cacheEnabled || deepCheck || cursorMeta.lsp) && fromStart && !isBinary) {
           const stamp: FileStamp = {
             relPath: item.path,
             absPath: full,
@@ -2183,6 +2187,32 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       hit.line += offset
     }
     const lspBridge = options?.lsp ?? probeLspBridge(options?.hostContext, authorize)
+    if (
+      cursorMeta.lsp === true &&
+      lspBridge?.discovery &&
+      (intent === "references" || intent === "callers") &&
+      !queue.length &&
+      graph.length &&
+      !sampled &&
+      !wildcard
+    ) {
+      hits.push(
+        ...(await discoverLsp({
+          provider: lspBridge.discovery,
+          intent,
+          graph,
+          hits,
+          signal,
+          authorize,
+          stamps: mappedFiles,
+          symbol: input.query.trim(),
+          targetFile: cursorMeta.targetFile,
+          exportedOnly,
+          kinds,
+        })),
+      )
+      signal.throwIfAborted()
+    }
     if (lspBridge && hits.length > 0) {
       await promoteHitsWithLsp(base, hits, lspBridge, signal)
       signal.throwIfAborted()

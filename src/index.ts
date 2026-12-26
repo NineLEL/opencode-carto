@@ -286,6 +286,10 @@ export default Plugin.define({
                   description: "Traversal steps per page (1-64 for discovery, up to 512 for graph/semantic queries)",
                 },
                 signatures: { type: "boolean", description: "Append compact symbol signatures" },
+                lsp: {
+                  type: "boolean",
+                  description: "Supplement references or callers for one symbol with authorized host LSP results",
+                },
                 format: {
                   enum: ["default", "pointer", "json"],
                   type: "string",

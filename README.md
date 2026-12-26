@@ -260,6 +260,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `checkStale` | `boolean` | `false` | Re-verify file content hashes and directory membership against disk. |
 | `adaptive` | `boolean` | `false` | Start conservative and expand within ceilings on ambiguity. |
 | `changedOnly` | `boolean` | `false` | Limit `changed-impact` roots to functions intersecting Git diff hunks (up to 128 changed files). |
+| `lsp` | `boolean` | `false` | Supplement `references` or `callers` with host LSP discovery for one unambiguous symbol, e.g. `{ query: "send", targetFile: "src/api.ts", intent: "references", lsp: true }`. |
 | `cochange` | `boolean` | `false` | Boost files frequently edited together in `git log` (enabled automatically for `related`/`impact`). |
 
 ### Intents
@@ -377,6 +378,7 @@ Carto respects root and nested `.gitignore` and `.cartoignore` files (including 
 - **Path traversal & symlink defense:** Every resolved path is checked with `lstat` + `realpath` to prevent symlink escape and `..` traversal.
 - **Hard capacity caps:** Bounded UTF-8 bytes (128–2048), traversal steps (1–64), 2,048 entries per directory batch, 400,000 queued candidates, 500,000 retained cursor facts, and 16 MiB JS/TS semantic window cap. Exceeding capacity returns `STOP partial` with a narrowing hint instead of OOMing.
 - **Fail-open external integrations:** Missing `git` binaries, non-Git repositories, or unavailable/slow host LSP providers fail open safely without breaking searches.
+- **Optional LSP discovery:** When the host supplies `definition` and `references` or `incomingCalls` (optionally `prepareCallHierarchy`), Carto checks returned identifier ranges against authorized, fully scanned files and verifies each definition against the declaration's file and UTF-16 position. Only incoming-call ranges can add callers. Static rows take precedence. Sampled windows, ambiguous roots and unsupported providers keep static results. Discovery is bounded to 400 ms, 128 candidate sites, 16 files and 24 definition probes; it can miss additional sites. No language server is installed or started by Carto.
 
 ---
 

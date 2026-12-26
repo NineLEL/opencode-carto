@@ -14,11 +14,12 @@ export interface LspQuery {
 
 export interface LspBridge {
   verify(query: LspQuery, signal: AbortSignal): Promise<boolean>
+  discovery?: RawLspProvider
 }
 
 type Authorize = (action: "glob" | "read", path: string) => Promise<void>
 
-interface RawLspProvider {
+export interface RawLspProvider {
   verify?: (query: LspQuery) => Promise<unknown> | unknown
   documentSymbol?: (args: unknown) => Promise<unknown> | unknown
   documentSymbols?: (args: unknown) => Promise<unknown> | unknown
@@ -27,6 +28,8 @@ interface RawLspProvider {
   goToDefinition?: (args: unknown) => Promise<unknown> | unknown
   references?: (args: unknown) => Promise<unknown> | unknown
   findReferences?: (args: unknown) => Promise<unknown> | unknown
+  prepareCallHierarchy?: (args: unknown) => Promise<unknown> | unknown
+  incomingCalls?: (args: unknown) => Promise<unknown> | unknown
 }
 
 function asProvider(value: unknown): RawLspProvider | undefined {
@@ -40,7 +43,8 @@ function asProvider(value: unknown): RawLspProvider | undefined {
     typeof obj.definition === "function" ||
     typeof obj.goToDefinition === "function" ||
     typeof obj.references === "function" ||
-    typeof obj.findReferences === "function"
+    typeof obj.findReferences === "function" ||
+    typeof obj.incomingCalls === "function"
   ) {
     return obj
   }
@@ -127,6 +131,7 @@ export function probeLspBridge(hostContext: unknown, authorize?: Authorize): Lsp
   const provider = extractProvider(hostContext)
   if (!provider) return undefined
   return {
+    discovery: provider,
     async verify(query: LspQuery, signal: AbortSignal): Promise<boolean> {
       if (signal.aborted) return false
       try {
