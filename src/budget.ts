@@ -37,6 +37,7 @@ export interface CursorMeta {
   preset?: BudgetPreset
   steps?: number
   bytes?: number
+  minBytes?: number
   adaptive?: boolean
   config?: string
   base: string

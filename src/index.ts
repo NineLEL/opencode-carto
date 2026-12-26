@@ -198,8 +198,9 @@ export default Plugin.define({
                   description: "Optional relative directory or file using / (omit for whole repository)",
                 },
                 intent: {
-                  description: "Omit to auto-interpret a question. Set understand for a literal keyword search.",
-                  enum: [...validIntents],
+                  description:
+                    "Omit for questions. Use match: 'exact' for exact identifiers; intent: 'exact' aliases exact keyword search.",
+                  enum: [...validIntents, "exact"],
                   type: "string",
                 },
                 targetFile: {
@@ -231,6 +232,12 @@ export default Plugin.define({
                   minimum: 128,
                   maximum: 2048,
                   description: "UTF-8 byte ceiling including footers (default 1024 on bare text calls)",
+                },
+                minBytes: {
+                  type: "integer",
+                  minimum: 128,
+                  maximum: 2048,
+                  description: "Minimum response budget; explicit bytes wins. Short answers are never padded.",
                 },
                 depth: {
                   type: "integer",

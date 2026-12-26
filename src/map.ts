@@ -83,10 +83,11 @@ export interface Query {
   depth?: number
   query: string
   scope?: string
-  intent?: Intent
+  intent?: Intent | "exact"
   zoom?: 0 | 1 | 2
   steps?: number
   bytes?: number
+  minBytes?: number
   ext?: string[]
   match?: MatchMode
   kind?: string[]
@@ -215,6 +216,7 @@ const WIDE_BYTES = 1024 * 1024
 import { ambiguity, needsSymbol, nextStep, prepareQuery } from "./questions"
 
 export async function map(root: string, input: Query, check: Authorize, signal: AbortSignal, options?: MapOptions) {
+  if (input.intent === "exact") input = { ...input, intent: "understand", match: "exact" }
   const { query: originalQuery, match: explicitMatch } = input
   // Keep the same snapshot across asynchronous setup, even if another request consumes it.
   const resumed = peekCursor(input.cursor)
@@ -262,11 +264,15 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const meta = resumed?.meta
     const format = input.format ?? meta?.format ?? "default"
     const earlyPreset = input.preset ?? meta?.preset ?? config.preset
+    const minBytes = limit(input.minBytes ?? meta?.minBytes, 128, 2048, 128)
     const earlyBytes = limit(
       input.bytes ?? meta?.bytes,
       128,
       2048,
-      earlyPreset === undefined && options?.defaultBytes ? options.defaultBytes : resolvePreset(earlyPreset).bytes,
+      Math.max(
+        minBytes,
+        earlyPreset === undefined && options?.defaultBytes ? options.defaultBytes : resolvePreset(earlyPreset).bytes,
+      ),
     )
     const stopEarly = (stop: string, hint = nextStep(stop, input.intent ?? meta?.intent)) => {
       if (format === "json") {
@@ -392,23 +398,37 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const isAdaptive = Boolean(input.adaptive ?? meta?.adaptive) || rawPreset === "auto"
     const presetObj = resolvePreset(rawPreset)
     const effectiveIntentRaw = input.intent ?? (meta?.intent as Intent | undefined) ?? "understand"
-    const intent: Intent = validIntents.has(effectiveIntentRaw) ? effectiveIntentRaw : "understand"
+    const intent: Intent =
+      effectiveIntentRaw !== "exact" && validIntents.has(effectiveIntentRaw) ? effectiveIntentRaw : "understand"
     const graphOnly = graphIntents.has(intent)
     const context = intent === "context"
-    // Graph queries cannot emit edges until traversal finishes. Give an
-    // unconfigured search a larger traversal allowance (up to 512 steps) without
-    // increasing its response size. An explicit preset (including normal) still sets both.
-    const defaultSteps = rawPreset === undefined && graphOnly ? 512 : presetObj.steps
-    const maxStepsAllowed = graphOnly ? 512 : 64
+    const graphBudget =
+      graphOnly || intent === "impact" || (intent === "dependents" && (input.zoom ?? meta?.zoom) === 2)
+    const automatic =
+      rawPreset === undefined &&
+      input.steps === undefined &&
+      meta?.steps === undefined &&
+      !meta?.shard &&
+      (input.shards ?? 1) === 1
+    const defaultSteps = rawPreset === undefined && graphBudget ? 512 : presetObj.steps
+    const maxStepsAllowed = graphBudget ? 512 : 64
     const ceilingSteps = limit(input.steps ?? meta?.steps, 1, maxStepsAllowed, defaultSteps)
-    const defaultBytes = rawPreset === undefined && options?.defaultBytes ? options.defaultBytes : presetObj.bytes
-    const ceilingBytes = limit(input.bytes ?? meta?.bytes, 128, 2048, defaultBytes)
+    const ceilingBytes = earlyBytes
     const ceilingRows =
       input.bytes !== undefined || input.steps !== undefined
         ? Math.max(presetObj.rows, Math.min(32, Math.ceil(ceilingBytes / 64)))
         : presetObj.rows
 
-    const zoom: 0 | 1 | 2 = input.zoom ?? meta?.zoom ?? 1
+    const overview =
+      rawPreset === "quick" &&
+      input.query.trim() === "*" &&
+      intent === "understand" &&
+      !input.kind?.length &&
+      !input.exported &&
+      !input.signatures &&
+      !input.sample &&
+      input.offset === undefined
+    const zoom: 0 | 1 | 2 = input.zoom ?? meta?.zoom ?? (overview ? 0 : 1)
     const matchMode: MatchMode = input.match ?? (meta?.match as MatchMode | undefined) ?? "auto"
     const showSignatures = input.signatures ?? meta?.signatures ?? false
     const store =
@@ -606,6 +626,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       adaptive: isAdaptive,
       steps: input.steps ?? meta?.steps,
       bytes: input.bytes ?? meta?.bytes,
+      minBytes: input.minBytes ?? meta?.minBytes,
       base,
       query: input.query,
       depth,
@@ -856,7 +877,20 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       }
     }
 
-    const eligible = (path: string, dir: boolean) => pathFilter.isEligible(path, dir)
+    // Only prune literal rooted subtrees. A basename glob can match at any depth.
+    const subtree = (pattern: string) => /^\/?([\w.@$-]+(?:\/[\w.@$-]+)*)\/\*\*$/.exec(pattern)?.[1]
+    const roots = includeList.map(subtree)
+    const excludedTrees = new Set(excludeList.map(subtree))
+    const eligible = (path: string, dir: boolean) => {
+      if (dir && excludedTrees.has(path)) return false
+      if (
+        dir &&
+        roots.length &&
+        !roots.some((root) => !root || root === path || root.startsWith(path + "/") || path.startsWith(root + "/"))
+      )
+        return false
+      return pathFilter.isEligible(path, dir)
+    }
     if (!resumed)
       for (let i = 0; i < parts.length; i++) {
         const prefix = parts.slice(0, i).join("/")
@@ -1252,7 +1286,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
             hits.push({
               file: path,
               text: `${conf} ${path}${role}`,
-              score: priority,
+              score: priority + (layout && directory && item.path === scopePath ? 16 : 0),
               conf,
               line: directory ? undefined : 1,
               dir: directory,
@@ -1537,18 +1571,29 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const heads = new Map<string, ReturnType<typeof readHead>>()
     const batchHeads =
       useGraph && !canUsePersistedMeta && reqOffset === 0 && sampleMode !== "tail" && readLimit <= WIDE_BYTES
+    // Continue in-place across empty batches. Re-entering map via a cursor
+    // would reauthorize every earlier file and rebuild the module resolver.
+    const expandGraph = automatic && graphBudget
+    const expandSearch =
+      automatic &&
+      (intent === "architecture" ||
+        (targeted && (intent === "concept" || includeList.length || excludeList.length || terms.length > 1)))
     while (queue.length) {
-      if (
-        graphOnly &&
-        input.steps === undefined &&
-        rawPreset === undefined &&
-        used >= 64 &&
-        performance.now() - started > 2500
-      ) {
+      if ((expandGraph || expandSearch) && used >= 64 && performance.now() - started > 2500) {
         break
       }
       if (used >= steps) {
-        if (isAdaptive && steps < ceilingSteps) {
+        if (expandGraph && steps >= ceilingSteps && steps < 2048) {
+          steps += 512
+        } else if (
+          expandSearch &&
+          steps >= ceilingSteps &&
+          steps < 512 &&
+          !hits.some((h) => h.kind === "decl" || h.kind === "architecture") &&
+          ![...conceptCandidates.values()].some((c) => c.included)
+        ) {
+          steps = Math.min(512, steps + 64)
+        } else if (isAdaptive && steps < ceilingSteps) {
           const hHits = hits.filter((h) => h.conf === "H").length
           const clearExact =
             isNarrow &&
@@ -1888,7 +1933,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
         const parseCacheKey = `${options?.session ?? ""}\0${base}\0${full}\0${contentHash}`
         const indexed = store ? await store.read(item.path, content) : undefined
-        if (indexed) hydrateCachedGraph(parseCacheKey, indexed, maxCacheEntries)
+        // A persisted graph has no declaration rows. Keep it separate from
+        // full parse results so later discovery cannot inherit empty decls.
+        if (indexed) hydrateCachedGraph(`facts\0${parseCacheKey}`, indexed, maxCacheEntries)
         const parsed = indexed
           ? { graph: indexed, decls: [], incomplete: false, reused: true }
           : parseFile(
@@ -2392,6 +2439,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       }
     }
 
+    bytes = Math.min(ceilingBytes, Math.max(bytes, minBytes))
     const identity = (h: Hit) =>
       JSON.stringify([h.file, h.line, h.col, h.kind, h.symbol, h.target, h.hop, h.kind ? undefined : h.text])
     const ranked = [...new Map(hits.map((h) => [identity(h), h])).values()]

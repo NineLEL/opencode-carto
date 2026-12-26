@@ -41,6 +41,12 @@ export type GraphFile = {
 export type Parsed = { decls: [number, DeclInfo][]; graph: GraphFile }
 
 const index = new Map<string, Parsed>()
+// Keep a bounded working set of small parses across intent changes. A plain
+// 256-entry LRU loses every hit on sequential scans just over its capacity.
+const shared = new Map<string, Parsed>()
+let retained = 0
+const weight = (p: Parsed) =>
+  1 + p.decls.length + p.graph.symbols.length + p.graph.calls.length + p.graph.imports.length
 const rustKeys = new WeakMap<GraphFile, string>()
 
 export function hydrateCachedGraph(key: string, graph: GraphFile, limit: number): void {
@@ -67,10 +73,11 @@ export function cachedRefsFor(files: GraphFile[]): NativeCachedFileRef[] | undef
 
 // Store only parsed facts, keyed by canonical file + content. Resolve imports again per request.
 export function parseFile(key: string, file: string, lines: string[], content: string, cache: boolean, limit: number) {
-  const cached = cache && index.get(key)
+  const cached = cache && (index.get(key) ?? (limit >= 256 && shared.get(key)))
   if (cached) {
     index.delete(key)
     index.set(key, cached)
+    while (index.size > Math.min(256, limit)) index.delete(index.keys().next().value!)
     if (!native.touchCachedFile(key)) {
       native.cacheGraphFile(key, cached.graph, limit)
     }
@@ -88,6 +95,15 @@ export function parseFile(key: string, file: string, lines: string[], content: s
   ) {
     rustKeys.set(result.graph, key)
     index.set(key, result)
+    if (limit >= 256 && content.length <= 32768 && weight(result) <= 256) {
+      shared.set(key, result)
+      retained += weight(result)
+      while (shared.size > 2048 || retained > 32768) {
+        const oldest = shared.keys().next().value!
+        retained -= weight(shared.get(oldest)!)
+        shared.delete(oldest)
+      }
+    }
     while (index.size > Math.min(256, limit)) index.delete(index.keys().next().value!)
   }
   return { ...result, reused: raw.reused, incomplete: raw.incomplete }

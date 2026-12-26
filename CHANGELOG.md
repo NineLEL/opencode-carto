@@ -4,7 +4,15 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.6.0] - Unreleased
+## [5.6.1] - Unreleased
+
+### Fixed
+
+- Continue large default graph scans within a bounded request and reuse small syntax parses across intents. Separate hydrated graph facts from declaration caches.
+- Prune unrelated subtrees before ranking and continue sparse filtered searches. Quick wildcard discovery defaults to layout.
+- Accept the `exact` intent shorthand and `minBytes` response budget floor.
+
+## [5.6.0] - 2026-12-26
 
 ### Added
 

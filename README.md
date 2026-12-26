@@ -250,7 +250,8 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `kind` | `string[]` (max 12) | all | Filter by symbol kind (`function`, `class`, `method`, `interface`, `type`, `struct`, `fn`, `func`, etc.). |
 | `exported` | `boolean` | `false` | Return only exported/public declarations. |
 | `ext` | `string[]` (max 12) | all supported | Restrict to specific file extensions (e.g. `["ts", "rs"]`). |
-| `include` | `string[]` (max 12) | all | Glob patterns to include. |
+| `minBytes` | `integer` (128–2048) | 128 | Floor for the response budget. Explicit `bytes` takes precedence. Short answers stay short. |
+| `include` | `string[]` (max 12) | all | Repository-relative globs applied before ranking, e.g. `["src/**"]`. |
 | `exclude` | `string[]` (max 12) | none | Glob patterns to exclude. |
 | `signatures` | `boolean` | `false` | Append compact declaration signatures (up to 72 chars). |
 | `format` | `"default" \| "pointer" \| "json"` | `"default"` | Output renderer. |
@@ -326,7 +327,9 @@ For diff review use `{ query: "*", intent: "changed-impact", baseRef: "main", fo
 | `full` | 64 | 2048 | 32 | Maximum single-page coverage and JSON dumps |
 | `auto` | adaptive | adaptive | adaptive | Starts conservative and expands on ambiguity |
 
-Unconfigured graph queries (`callers`, `trace`, `path`, `definitions`, `usages`, etc.) default to up to `512` traversal steps (with a 2.5s wall-clock safety bound) while keeping the `768`-byte response budget so relationships resolve on page 1 even in medium repositories. Pass `preset: "normal"` explicitly (or in `.carto.json`) to restore the 24-step traversal cap.
+Unconfigured graph queries, including `impact`, start with 512 steps and can continue internally up to 2,048 candidates. Sparse filtered, multi-word, concept and architecture searches can extend to 512. Automatic traversal checks elapsed time after 64 steps and yields a cursor at 2.5 seconds. Explicit `steps` or a preset (including `.carto.json`) retains its limit. Follow `NEXT` with the same query and cursor when work remains. Each query checks permissions and resolves imports again; small unchanged parses can be reused across intents in the same session.
+
+Use `{ query: "*", preset: "quick" }` for a directory overview, or set `zoom: 1` for symbols. `intent: "exact"` is shorthand for `intent: "understand", match: "exact"`. For callers use `{query: "buildStarboardEmbed", intent: "callers", match: "exact"}`.
 
 ---
 
