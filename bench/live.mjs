@@ -187,5 +187,20 @@ try {
     for (const id of sessions) await host("api", "delete", `/api/session/${id}`, "--standalone")
   }
 } finally {
-  await rm(root, { recursive: true, force: true, maxRetries: 5 })
+  await removeFixture()
+}
+
+async function removeFixture() {
+  // A Windows host can exit before its database and executable locks clear.
+  // Bun can return EBUSY even with recursive rm's maxRetries set.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rm(root, { recursive: true, force: true })
+      break
+    } catch (error) {
+      if (process.platform !== "win32" || attempt >= 10 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(error.code))
+        throw error
+      await Bun.sleep(Math.min(2000, 100 * 2 ** attempt))
+    }
+  }
 }
