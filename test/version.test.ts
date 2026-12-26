@@ -28,6 +28,7 @@ test("Carto package and native workspace versions agree with required navigation
 test("stale pre-5.7.1 native addons degrade gracefully without throwing on graph queries", async () => {
   const root = await mkdtemp(join(tmpdir(), "carto-stale-native-"))
   const saved = {
+    relationshipFacts: native.relationshipFacts,
     parseFilesSlimBatch: native.parseFilesSlimBatch,
     readAndParseSlimBatch: native.readAndParseSlimBatch,
     touchCachedBatch: native.touchCachedBatch,
@@ -43,6 +44,7 @@ test("stale pre-5.7.1 native addons degrade gracefully without throwing on graph
       "import { buildStarboardEmbed } from './embed'\nexport function run() { return buildStarboardEmbed() }\n",
     )
     // Simulate a 5.7.0 native binary missing 5.7.1 exports and returning legacy GraphHit[] with non-null matcher.
+    native.relationshipFacts = undefined
     native.parseFilesSlimBatch = undefined
     native.readAndParseSlimBatch = undefined
     native.touchCachedBatch = undefined
@@ -66,6 +68,7 @@ test("stale pre-5.7.1 native addons degrade gracefully without throwing on graph
       { query: "manager.ts", intent: "module-path" as const, toFile: "embed.ts" },
       { query: "*", intent: "unused-exports" as const },
       { query: "*", intent: "health" as const },
+      { query: "buildStarboardEmbed", intent: "context" as const },
     ]) {
       const out = await map(root, q, allow, signal, { session: "stale-native-test", readOnly: true })
       expect(out).not.toContain("is not a function")

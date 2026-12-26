@@ -17,6 +17,7 @@ export function semanticReport(
   kinds?: Set<string>,
 ): GraphHit[] {
   signal.throwIfAborted()
+  if (typeof native.semanticReportEdges !== "function") return []
   const edges: [string, string, string][] = []
   for (const f of files) {
     for (const imp of f.imports) {

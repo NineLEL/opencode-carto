@@ -47,6 +47,7 @@ export function relationshipHits(
 ): GraphHit[] {
   const schemas = new Map([...windows].filter(([file]) => file.endsWith(".prisma")))
   if (intent === "references" && !schemas.size) return []
+  if (typeof native.relationshipFacts !== "function") return []
   const files = new Map<string, Facts>()
   const imports = new Map(graph.map((f) => [f.file, new Map(f.imports.map((i) => [i.specifier, i.target]))]))
   for (const [file, text] of windows) {

@@ -499,6 +499,31 @@ pub fn next_step(stop: &str, intent: Option<&str>) -> Option<&'static str> {
         "no_matches" => Some(match intent {
             Some("path" | "module-path") => "Check endpoints, omit scope, or increase depth",
             Some("callers" | "tests") => "Try intent:'usages' or intent:'references', or omit scope",
+            Some("implementations") => {
+                "No class/interface implementations found in JS/TS scope; check if the type is implemented dynamically or omit scope"
+            }
+            Some("hierarchy") => {
+                "No extends/implements hierarchy found in JS/TS scope; verify the symbol is a class or interface"
+            }
+            Some("flow") => {
+                "No JS/TS value flow found; pass a local variable/parameter in expression or check that the symbol is in scope"
+            }
+            Some("modules" | "boundaries" | "diagram") => {
+                "No matching local import edges; use query:'*' or check scope"
+            }
+            Some("routes") => "No static route registrations matched; use query:'*' or check scope",
+            Some("architecture") => "No architecture entry points matched; use query:'*' or check scope",
+            Some("health") => "No module health entries matched; use query:'*' or check scope",
+            Some("unused" | "unused-exports") => "No unused candidates found in scope",
+            Some("dependents" | "dependencies") => {
+                "No resolved local imports matched; check the file path or omit scope"
+            }
+            Some("impact") => {
+                "No static consumers or callers matched; check symbol name or try intent:'dependents' on the file"
+            }
+            Some("references" | "usages") => {
+                "No JS/TS references matched; check symbol name, omit scope, or try intent:'understand'"
+            }
             Some("definitions") => "Omit scope or try match:'prefix' or intent:'understand'",
             Some("changes" | "changed-impact") => "Check Git status and omit scope",
             _ => "Omit scope, check spelling, or try match:'prefix'",

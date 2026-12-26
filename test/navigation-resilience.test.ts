@@ -525,3 +525,84 @@ test("multi-file impact skips bogus truncated-file hits and health uses generous
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("self-named listing intents walk the full graph and intent no_matches hints are actionable", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-self-list-"))
+  try {
+    await put(root, "src/index.ts", "import './lib/core.js'\nexport class App {}\n")
+    await put(root, "src/lib/core.ts", "export function run(x: number) { return x + 1 }\n")
+    await put(root, "src/tools/diagram.ts", "export const draw = () => 'svg'\n")
+    await put(root, "tests/big.test.ts", "// test\n".repeat(6000) + "export const t = 1\n")
+    const pluginOpts = {
+      session: "self-list",
+      readOnly: true,
+      defaultBytes: 2048,
+      defaultJsonBytes: 4096,
+      defaultIncludeTests: false,
+    }
+
+    const diagram = await map(
+      root,
+      { intent: "diagram", query: "diagram" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(diagram).toContain('"src/index.ts" -> "src/lib/core.ts";')
+
+    const modules = await map(
+      root,
+      { intent: "modules", query: "modules" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(modules).toContain("src/index.ts")
+    expect(modules).toContain("src/lib/core.ts")
+
+    const arch = await map(
+      root,
+      { intent: "architecture", query: "architecture" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(arch).not.toContain("truncated >32KB")
+    expect(arch).not.toContain("tests/big.test.ts")
+
+    const impl = await map(
+      root,
+      { intent: "implementations", query: "App" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(impl).toContain("STOP no_matches")
+    expect(impl).not.toContain("match:'prefix'")
+    expect(impl).toContain("implementations")
+
+    const hier = await map(
+      root,
+      { intent: "hierarchy", query: "run" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(hier).toContain("STOP no_matches")
+    expect(hier).not.toContain("match:'prefix'")
+    expect(hier).toContain("hierarchy")
+
+    const flow = await map(
+      root,
+      { intent: "flow", query: "run" },
+      async () => {},
+      AbortSignal.timeout(10000),
+      pluginOpts,
+    )
+    expect(flow).toContain("STOP no_matches")
+    expect(flow).not.toContain("match:'prefix'")
+    expect(flow).toContain("value flow")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -2698,7 +2698,15 @@ async function mapFull(
         note("clipped_windows")
         if (!sampled && readLimit < WIDE_BYTES && !isBinary) retry.add(item.path)
         else partial = true
-        if (singleFile || sampled || (!graphOnly && intent !== "impact" && intent !== "dependents")) {
+        if (
+          singleFile ||
+          sampled ||
+          (!graphOnly &&
+            intent !== "impact" &&
+            intent !== "dependents" &&
+            intent !== "architecture" &&
+            intent !== "routes")
+        ) {
           hits.push({
             file: item.path,
             text: `H ${item.path}:1 truncated >${readLimit / 1024}KB`,
@@ -3817,6 +3825,8 @@ async function mapFull(
     "modules",
     "boundaries",
     "diagram",
+    "architecture",
+    "routes",
   ])
   const allRanked = [...new Map(hits.map((h) => [identity(h), h])).values()]
     .filter((h) => !emitted.has(identity(h)))

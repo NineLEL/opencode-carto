@@ -55,7 +55,26 @@ function looksLikePath(token: string): boolean {
   )
 }
 
+const selfListIntents = new Set([
+  "modules",
+  "boundaries",
+  "diagram",
+  "routes",
+  "architecture",
+  "health",
+  "unused",
+  "unused-exports",
+  "cycles",
+])
+
 export function prepareQuery(input: Query, meta?: CursorMeta): Query {
+  // Treat `{ intent: "diagram", query: "diagram" }` (etc.) as a repo-wide listing instead of filename search.
+  if (input.intent && selfListIntents.has(input.intent) && !input.strict && input.match !== "exact") {
+    const q = input.query.trim().toLowerCase()
+    if (!q || q === input.intent || (input.intent === "unused-exports" && q === "unused exports")) {
+      input = { ...input, query: "*" }
+    }
+  }
   // Support explicit `from` parameter for module-path and path.
   if (input.from) {
     const cleanFrom = stripEndpointToken(input.from)
