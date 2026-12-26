@@ -1,3 +1,7 @@
+# Cache mutation checks
+
+Run `bun test test/cache-mutations.test.ts` after building native bindings. Each case warms a caller graph, keeps a paginated result open, changes one input and compares another query in that session with a fresh session. The suite also checks `since` with `checkStale: true` and cursor rejection. File stamps cover scanned source windows; resolver configuration is checked separately through graph snapshots. The equal-size rewrite restores mtime explicitly; the OS controls ctime.
+
 # Scripted evaluation
 
 Run `bun run build:native` and `bun bench/roadmap.ts` from the repository root. The 5.5.0 baseline in `docs/roadmap-550.json` uses the clean `main` revision recorded there, with only this harness added. To repeat on that revision, copy `bench/roadmap.ts` into its `bench` directory. Keep the labels, fixture and budgets fixed. The existing paired and held-out benchmarks remain separate release checks.
