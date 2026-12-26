@@ -252,6 +252,15 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
 
 pub fn score_term(term: &str, text: &str, mode: &str) -> f64 {
     let lower = text.to_lowercase();
+    if mode != "fuzzy" && !lower.contains(term) {
+        return 0.0;
+    }
+    if lower == term {
+        return match mode {
+            "exact" | "fuzzy" => 5.0,
+            _ => 4.0,
+        };
+    }
     let tokens = tokenize(text);
     match mode {
         "exact" => {

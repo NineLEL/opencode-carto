@@ -5,7 +5,7 @@ import { traverse } from "./callers.ts"
 import { checkAnswers, summarize } from "./paired.ts"
 import fixture from "./callers.json"
 
-const versions = ["3.2.7", "4.0.0", "5.0.0", "5.6.2", "5.7.0"]
+const versions = ["3.2.7", "4.0.0", "5.0.0", "5.6.2", "5.7.0", "5.7.1"]
 const cases = ["default", "pointer", "trace", "dependents"]
 const args = process.argv.slice(2)
 async function batch(dir, root, name) {
@@ -49,7 +49,7 @@ async function batch(dir, root, name) {
 }
 function chart(rows) {
   const labels = ["Callers", "Callers · pointer", "Trace", "Dependents"]
-  const colors = ["#a9b9cc", "#70baff", "#f5a97f", "#c6a3ff", "#4ed7b4"]
+  const colors = ["#a9b9cc", "#70baff", "#f5a97f", "#c6a3ff", "#7dd3fc", "#4ed7b4"]
   const panelHeight = 45 + versions.length * 34 + 6
   const panelStep = panelHeight + 12
   const svgHeight = 110 + cases.length * panelStep + 12

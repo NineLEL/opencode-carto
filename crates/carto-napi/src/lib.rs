@@ -5,7 +5,7 @@ use carto_core::{
     frameworks::{self, FrameworkHit},
     git,
     glob::{self, CompiledGlob, IgnoreRule},
-    graph::{self, AnalyzeOptions},
+    graph::{self, AnalyzeOptions, TermMatcher},
     map_helpers::{self, FormatHitInput},
     modules::{self, GraphHit},
     questions::{self, AmbiguityInput},
@@ -129,6 +129,73 @@ pub fn parse_non_ts_file(
 ) -> napi::Result<Value> {
     let result: ParseResult = scan::parse_non_ts_file(&file, &lines, &content);
     serde_json::to_value(result).map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi(object)]
+pub struct NapiBatchParseItem {
+    pub key: String,
+    pub file: String,
+    pub content: String,
+}
+
+#[napi]
+pub fn parse_files_slim_batch(
+    items: Vec<NapiBatchParseItem>,
+    use_cache: bool,
+    limit: u32,
+) -> napi::Result<Value> {
+    let core_items: Vec<store::BatchParseItem> = items
+        .into_iter()
+        .map(|i| store::BatchParseItem {
+            key: i.key,
+            file: i.file,
+            content: i.content,
+        })
+        .collect();
+    let results = store::parse_files_slim_batch(&core_items, use_cache, limit as usize);
+    serde_json::to_value(results).map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi(object)]
+pub struct NapiDiskParseItem {
+    pub path: String,
+    pub file: String,
+    pub key_prefix: String,
+    pub read_limit: u32,
+    pub expected_size: f64,
+}
+
+#[napi]
+pub fn read_and_parse_slim_batch(
+    items: Vec<NapiDiskParseItem>,
+    use_cache: bool,
+    limit: u32,
+) -> napi::Result<Value> {
+    let core_items: Vec<store::DiskParseItem> = items
+        .into_iter()
+        .map(|i| store::DiskParseItem {
+            path: i.path,
+            file: i.file,
+            key_prefix: i.key_prefix,
+            read_limit: i.read_limit as usize,
+            expected_size: i.expected_size.max(0.0) as u64,
+        })
+        .collect();
+    let results = store::read_and_parse_slim_batch(&core_items, use_cache, limit as usize);
+    serde_json::to_value(results).map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
+pub fn touch_cached_batch(keys: Vec<String>) -> bool {
+    store::touch_cached_batch(&keys)
+}
+
+#[napi]
+pub fn get_cached_graph(key: String) -> napi::Result<Option<Value>> {
+    store::get_cached_graph(&key)
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
 #[napi]
@@ -280,12 +347,56 @@ pub fn analyze_graph(
     serde_json::to_value(hits).map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
+#[napi(object)]
+pub struct NapiTermMatcher {
+    pub terms: Vec<String>,
+    pub mode: String,
+    pub strict: bool,
+}
+
+#[napi(object)]
+pub struct NapiGraphHit {
+    pub file: String,
+    pub line: u32,
+    pub col: Option<u32>,
+    pub symbol: String,
+    pub text: String,
+    pub score: i32,
+    pub conf: String,
+    pub kind: String,
+    pub target: Option<String>,
+    pub hop: Option<u32>,
+}
+
+impl From<GraphHit> for NapiGraphHit {
+    fn from(h: GraphHit) -> Self {
+        Self {
+            file: h.file,
+            line: h.line,
+            col: h.col,
+            symbol: h.symbol,
+            text: h.text,
+            score: h.score,
+            conf: h.conf,
+            kind: h.kind,
+            target: h.target,
+            hop: h.hop,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct NapiAnalyzeResult {
+    pub snapshot_id: u32,
+    pub hits: Vec<NapiGraphHit>,
+}
+
 #[napi]
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_cached(
     refs: Vec<NapiCachedFileRef>,
     intent: String,
-    matches_fn: Function<String, bool>,
+    matches_fn: Option<Function<String, bool>>,
     depth: u32,
     changed: Vec<String>,
     wildcard: bool,
@@ -295,7 +406,9 @@ pub fn analyze_cached(
     to: Option<String>,
     to_file: Option<String>,
     ranges: Option<Value>,
-) -> napi::Result<Option<Value>> {
+    exact_query: Option<String>,
+    term_matcher: Option<NapiTermMatcher>,
+) -> napi::Result<Option<NapiAnalyzeResult>> {
     let core_refs: Vec<CachedFileRef> = refs
         .into_iter()
         .map(|r| CachedFileRef {
@@ -315,28 +428,164 @@ pub fn analyze_cached(
         to_file: to_file.as_deref(),
         ranges: range_map.as_ref(),
     };
-    let Some(hits) = store::analyze_cached(
-        &core_refs,
-        &intent,
-        memoized_matcher(matches_fn),
-        depth,
-        &changed_set,
-        wildcard,
-        target_file.as_deref(),
-        &kind_set,
-        exported_only,
-        &options,
-    ) else {
-        return Ok(None);
+    let result = if let Some(exact) = exact_query {
+        store::analyze_cached(
+            &core_refs,
+            &intent,
+            |s| s == exact.as_str(),
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
+    } else if let Some(tm) = term_matcher {
+        let matcher = TermMatcher {
+            terms: tm.terms,
+            mode: tm.mode,
+            strict: tm.strict,
+        };
+        store::analyze_cached(
+            &core_refs,
+            &intent,
+            |s| matcher.matches(s),
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
+    } else if let Some(mfn) = matches_fn {
+        store::analyze_cached(
+            &core_refs,
+            &intent,
+            memoized_matcher(mfn),
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
+    } else {
+        store::analyze_cached(
+            &core_refs,
+            &intent,
+            |_| false,
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
     };
-    serde_json::to_value(hits)
-        .map(Some)
-        .map_err(|e| napi::Error::from_reason(e.to_string()))
+    Ok(result.map(|(snapshot_id, hits)| NapiAnalyzeResult {
+        snapshot_id,
+        hits: hits.into_iter().map(NapiGraphHit::from).collect(),
+    }))
+}
+
+#[napi]
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_cached_by_id(
+    snapshot_id: u32,
+    intent: String,
+    matches_fn: Option<Function<String, bool>>,
+    depth: u32,
+    changed: Vec<String>,
+    wildcard: bool,
+    target_file: Option<String>,
+    kinds: Vec<String>,
+    exported_only: bool,
+    to: Option<String>,
+    to_file: Option<String>,
+    ranges: Option<Value>,
+    exact_query: Option<String>,
+    term_matcher: Option<NapiTermMatcher>,
+) -> napi::Result<Option<Vec<NapiGraphHit>>> {
+    let changed_set: HashSet<String> = changed.into_iter().collect();
+    let kind_set: HashSet<String> = kinds.into_iter().collect();
+    let range_map: Option<HashMap<String, Vec<(u32, u32)>>> = ranges
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    let options = AnalyzeOptions {
+        to: to.as_deref(),
+        to_file: to_file.as_deref(),
+        ranges: range_map.as_ref(),
+    };
+    let result = if let Some(exact) = exact_query {
+        store::analyze_cached_by_id(
+            snapshot_id,
+            &intent,
+            |s| s == exact.as_str(),
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
+    } else if let Some(tm) = term_matcher {
+        let matcher = TermMatcher {
+            terms: tm.terms,
+            mode: tm.mode,
+            strict: tm.strict,
+        };
+        store::analyze_cached_by_id(
+            snapshot_id,
+            &intent,
+            |s| matcher.matches(s),
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
+    } else if let Some(mfn) = matches_fn {
+        store::analyze_cached_by_id(
+            snapshot_id,
+            &intent,
+            memoized_matcher(mfn),
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
+    } else {
+        store::analyze_cached_by_id(
+            snapshot_id,
+            &intent,
+            |_| false,
+            depth,
+            &changed_set,
+            wildcard,
+            target_file.as_deref(),
+            &kind_set,
+            exported_only,
+            &options,
+        )
+    };
+    Ok(result.map(|hits| hits.into_iter().map(NapiGraphHit::from).collect()))
 }
 
 #[napi(object)]
 pub struct NapiAmbiguityResult {
     pub hit: bool,
+    pub snapshot_id: Option<u32>,
     pub message: Option<String>,
 }
 
@@ -499,9 +748,35 @@ pub fn ambiguity_cached(
     let req: AmbiguityInput =
         serde_json::from_value(input).map_err(|e| napi::Error::from_reason(e.to_string()))?;
     match store::ambiguity_cached(&core_refs, &req) {
-        Some(message) => Ok(NapiAmbiguityResult { hit: true, message }),
+        Some((sid, message)) => Ok(NapiAmbiguityResult {
+            hit: true,
+            snapshot_id: Some(sid),
+            message,
+        }),
         None => Ok(NapiAmbiguityResult {
             hit: false,
+            snapshot_id: None,
+            message: None,
+        }),
+    }
+}
+
+#[napi]
+pub fn ambiguity_cached_by_id(
+    snapshot_id: u32,
+    input: Value,
+) -> napi::Result<NapiAmbiguityResult> {
+    let req: AmbiguityInput =
+        serde_json::from_value(input).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    match store::ambiguity_cached_by_id(snapshot_id, &req) {
+        Some(message) => Ok(NapiAmbiguityResult {
+            hit: true,
+            snapshot_id: Some(snapshot_id),
+            message,
+        }),
+        None => Ok(NapiAmbiguityResult {
+            hit: false,
+            snapshot_id: None,
             message: None,
         }),
     }

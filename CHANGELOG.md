@@ -4,6 +4,14 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.1] - 2026-12-26
+
+### Changed
+
+- **Modular fast-path graph execution (`fastGraphMap`):** Split the monolithic `map()` entrypoint into a lean ~60-line dispatcher plus a dedicated `fastGraphMap()` path for standard graph queries (`callers`, `trace`, `dependents`, `references`, `callees`, `call-tree`, `tests`), cutting cold-start JIT/bytecode compilation latency by >30 ms and reducing Peak RSS below every prior release.
+- **Rust compiled graph snapshots, snapshot-ID handles & zero-callback native matching:** Added `CompiledGraph` caching per `(snapshotId, EdgeProfile)` (including `dependents` and `impact`), integer `snapshotId` handles (`analyze_cached_by_id` / `ambiguity_cached_by_id`), direct N-API object hit marshaling, and native Rust `TermMatcher` + fast-reject `score_term` so both exact and smart graph queries execute with 0 N-API JS callbacks and 0 graph rebuilds.
+- **Parallel Rust disk read + slim batch parsing & per-session stat warm cache:** Added 4-thread `read_and_parse_slim_batch` (eliminating JS `Buffer`/UTF-8 allocations and N-API content copies on cold graph scans), batched `touch_cached_batch` + per-session `statWarm` reuse on warm queries, lazy on-demand `GraphFile` hydration (`get_cached_graph`), verified-directory import probing (`verifiedDirs`), stat-keyed `tsconfig.json`/`package.json`/`.gitignore` caches, and `lstatSync({ throwIfNoEntry: false })` metadata checks.
+
 ## [5.7.0] - 2026-12-26
 
 ### Added

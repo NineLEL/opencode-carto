@@ -1,5 +1,5 @@
 import { type ImportInfo, type DeclInfo } from "./scan"
-import { native, type NativeCachedFileRef } from "./native"
+import { native, type NativeCachedFileRef, type NativeDiskParseItem, type NativeTermMatcher } from "./native"
 
 export type SymbolInfo = {
   returnType?: string
@@ -70,6 +70,155 @@ export function linkCachedGraph(target: GraphFile, source: GraphFile): void {
   if (key) rustKeys.set(target, key)
 }
 
+export function hydrateGraphFile(file: GraphFile): GraphFile {
+  if (file.symbols.length || file.calls.length || file.classes?.length) return file
+  const key = rustKeys.get(file)
+  if (!key) return file
+  const full = native.getCachedGraph(key)
+  if (!full) return file
+  const hydrated: GraphFile = { ...full, file: file.file, imports: file.imports }
+  rustKeys.set(hydrated, key)
+  return hydrated
+}
+
+const slimCache = new Map<string, { imports: ImportInfo[]; incomplete: boolean }>()
+
+export function parseFilesSlimBatch(
+  items: { key: string; file: string; content: string }[],
+  cache: boolean,
+  limit: number,
+): { graph: GraphFile; incomplete: boolean; reused: boolean }[] {
+  if (!items.length) return []
+  const out: ({ graph: GraphFile; incomplete: boolean; reused: boolean } | undefined)[] = Array.from({
+    length: items.length,
+  })
+  const misses: { idx: number; item: { key: string; file: string; content: string } }[] = []
+  if (cache) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]
+      const hit = slimCache.get(item.key)
+      if (hit && native.touchCachedFile(item.key)) {
+        const graph: GraphFile = { file: item.file, symbols: [], calls: [], imports: hit.imports }
+        rustKeys.set(graph, item.key)
+        out[i] = { graph, incomplete: hit.incomplete, reused: true }
+      } else {
+        misses.push({ idx: i, item })
+      }
+    }
+  } else {
+    for (let i = 0; i < items.length; i++) misses.push({ idx: i, item: items[i] })
+  }
+  if (misses.length) {
+    const raw = native.parseFilesSlimBatch(
+      misses.map((m) => m.item),
+      cache,
+      limit,
+    )
+    for (let j = 0; j < misses.length; j++) {
+      const { idx, item } = misses[j]
+      const res = raw[j]
+      if (res.cached) {
+        const graph: GraphFile = { file: item.file, symbols: [], calls: [], imports: res.imports }
+        rustKeys.set(graph, item.key)
+        if (cache && !res.incomplete) {
+          slimCache.set(item.key, { imports: res.imports, incomplete: false })
+          const slimCap = limit >= 256 ? 4096 : Math.max(256, limit * 4)
+          while (slimCache.size > slimCap) slimCache.delete(slimCache.keys().next().value!)
+        }
+        out[idx] = { graph, incomplete: res.incomplete, reused: res.reused }
+      } else {
+        const graph: GraphFile = res.graph ?? { file: item.file, symbols: [], calls: [], imports: res.imports }
+        out[idx] = { graph, incomplete: res.incomplete, reused: res.reused }
+      }
+    }
+  }
+  return out as { graph: GraphFile; incomplete: boolean; reused: boolean }[]
+}
+
+export function setRustKey(target: GraphFile, key: string): void {
+  rustKeys.set(target, key)
+}
+
+export function readAndParseSlimBatch(
+  items: NativeDiskParseItem[],
+  cache: boolean,
+  limit: number,
+): {
+  ok: boolean
+  stale: boolean
+  binary: boolean
+  truncated: boolean
+  key: string
+  hash: string
+  size: number
+  graph: GraphFile
+  incomplete: boolean
+  reused: boolean
+}[] {
+  if (!items.length) return []
+  const raw = native.readAndParseSlimBatch(items, cache, limit)
+  const out = Array.from({ length: items.length }) as {
+    ok: boolean
+    stale: boolean
+    binary: boolean
+    truncated: boolean
+    key: string
+    hash: string
+    size: number
+    graph: GraphFile
+    incomplete: boolean
+    reused: boolean
+  }[]
+  for (let i = 0; i < items.length; i++) {
+    const r = raw[i]
+    const graph: GraphFile = r.cached
+      ? { file: items[i].file, symbols: [], calls: [], imports: r.imports }
+      : (r.graph ?? { file: items[i].file, symbols: [], calls: [], imports: r.imports })
+    if (r.cached && r.key) {
+      rustKeys.set(graph, r.key)
+      if (cache && !r.incomplete) {
+        slimCache.set(r.key, { imports: r.imports, incomplete: false })
+        const slimCap = limit >= 256 ? 4096 : Math.max(256, limit * 4)
+        while (slimCache.size > slimCap) slimCache.delete(slimCache.keys().next().value!)
+      }
+    }
+    out[i] = {
+      ok: r.ok,
+      stale: r.stale,
+      binary: r.binary,
+      truncated: r.truncated,
+      key: r.key,
+      hash: r.hash,
+      size: r.size,
+      graph,
+      incomplete: r.incomplete,
+      reused: r.reused,
+    }
+  }
+  return out
+}
+
+const snapshotIds = new Map<string, number>()
+
+export function getSnapshotId(files: GraphFile[]): { sig: string; id: number | undefined } | undefined {
+  let sig = ""
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i]
+    const key = rustKeys.get(f)
+    if (!key) return undefined
+    sig += key + "\x1d" + f.file
+    for (let j = 0; j < f.imports.length; j++) sig += "\x1f" + (f.imports[j].target ?? "")
+    sig += "\x1e"
+  }
+  return { sig, id: snapshotIds.get(sig) }
+}
+
+export function rememberSnapshotId(sig: string, id: number): void {
+  snapshotIds.delete(sig)
+  snapshotIds.set(sig, id)
+  while (snapshotIds.size > 16) snapshotIds.delete(snapshotIds.keys().next().value!)
+}
+
 export function cachedRefsFor(files: GraphFile[]): NativeCachedFileRef[] | undefined {
   const refs: NativeCachedFileRef[] = []
   for (const f of files) {
@@ -100,7 +249,7 @@ export function parseFile(key: string, file: string, lines: string[], content: s
   if (
     cache &&
     !raw.incomplete &&
-    result.decls.length + result.graph.calls.length + result.graph.imports.length <= 2048
+    result.decls.length + result.graph.calls.length + result.graph.imports.length <= 8192
   ) {
     rustKeys.set(result.graph, key)
     index.set(key, result)
@@ -165,29 +314,66 @@ export function analyze(
   targetFile?: string,
   kinds = new Set<string>(),
   exportedOnly = false,
-  options: { to?: string; toFile?: string; ranges?: Map<string, [number, number][]>; signal?: AbortSignal } = {},
+  options: {
+    to?: string
+    toFile?: string
+    ranges?: Map<string, [number, number][]>
+    signal?: AbortSignal
+    exactQuery?: string
+    termMatcher?: NativeTermMatcher
+  } = {},
 ): GraphHit[] {
   options.signal?.throwIfAborted()
   const changedArr = [...changed]
   const kindsArr = [...kinds]
   const ranges = options.ranges ? Object.fromEntries(options.ranges.entries()) : null
-  const refs = cachedRefsFor(files)
-  if (refs) {
-    const fast = native.analyzeCached(
-      refs,
-      intent,
-      matches,
-      depth,
-      changedArr,
-      wildcard,
-      targetFile ?? null,
-      kindsArr,
-      exportedOnly,
-      options.to ?? null,
-      options.toFile ?? null,
-      ranges,
-    )
-    if (fast !== null) return fast
+  const exact = options.exactQuery ?? null
+  const tm = exact ? null : (options.termMatcher ?? null)
+  const cb = exact || tm ? null : matches
+  const snap = getSnapshotId(files)
+  if (snap) {
+    if (snap.id !== undefined) {
+      const byId = native.analyzeCachedById(
+        snap.id,
+        intent,
+        cb,
+        depth,
+        changedArr,
+        wildcard,
+        targetFile ?? null,
+        kindsArr,
+        exportedOnly,
+        options.to ?? null,
+        options.toFile ?? null,
+        ranges,
+        exact,
+        tm,
+      )
+      if (byId !== null) return byId
+    }
+    const refs = cachedRefsFor(files)
+    if (refs) {
+      const fast = native.analyzeCached(
+        refs,
+        intent,
+        cb,
+        depth,
+        changedArr,
+        wildcard,
+        targetFile ?? null,
+        kindsArr,
+        exportedOnly,
+        options.to ?? null,
+        options.toFile ?? null,
+        ranges,
+        exact,
+        tm,
+      )
+      if (fast !== null) {
+        rememberSnapshotId(snap.sig, fast.snapshotId)
+        return fast.hits
+      }
+    }
   }
   return native.analyzeGraph(
     files,

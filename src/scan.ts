@@ -28,6 +28,7 @@ export function tokenize(text: string): string[] {
 }
 
 export function scoreTerm(term: string, text: string, mode: MatchMode): number {
+  if (mode !== "fuzzy" && !text.toLowerCase().includes(term)) return 0
   return native.scoreTerm(term, text, mode)
 }
 

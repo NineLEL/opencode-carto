@@ -1,5 +1,5 @@
 import type { Query } from "./map"
-import { cachedRefsFor, type GraphFile } from "./graph"
+import { cachedRefsFor, getSnapshotId, rememberSnapshotId, type GraphFile } from "./graph"
 import type { CursorMeta } from "./budget"
 import { native } from "./native"
 
@@ -178,10 +178,20 @@ export function interpret(input: Query): Query {
 }
 
 export function ambiguity(files: GraphFile[], input: Query): string | undefined {
-  const refs = cachedRefsFor(files)
-  if (refs) {
-    const fast = native.ambiguityCached(refs, input)
-    if (fast.hit) return fast.message ?? undefined
+  const snap = getSnapshotId(files)
+  if (snap) {
+    if (snap.id !== undefined) {
+      const byId = native.ambiguityCachedById(snap.id, input)
+      if (byId.hit) return byId.message ?? undefined
+    }
+    const refs = cachedRefsFor(files)
+    if (refs) {
+      const fast = native.ambiguityCached(refs, input)
+      if (fast.hit) {
+        if (fast.snapshotId !== undefined) rememberSnapshotId(snap.sig, fast.snapshotId)
+        return fast.message ?? undefined
+      }
+    }
   }
   return native.ambiguity(files, input) ?? undefined
 }

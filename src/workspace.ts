@@ -1,4 +1,5 @@
-import { lstat, open, opendir, realpath } from "node:fs/promises"
+import { lstatSync } from "node:fs"
+import { open, opendir, realpath } from "node:fs/promises"
 import { basename, dirname, join, relative } from "node:path"
 import {
   loadLuauRc,
@@ -8,14 +9,26 @@ import {
   probeLuauCandidates,
   resolveModule,
   type TsPaths,
+  type VerifiedDirs,
 } from "./resolve"
 import { normalizePosix } from "./glob"
 import { native } from "./native"
 
 type Allow = (action: "read" | "glob", path: string) => Promise<void>
 
+const manifestCache = new Map<
+  string,
+  { mtimeMs: number; size: number; ctimeMs: number; data: Record<string, unknown> }
+>()
+
 // Resolution is memoized per traversal, never across permission or config changes.
-export function workspaceResolver(base: string, allow: Allow, signal: AbortSignal, confirmed?: ReadonlySet<string>) {
+export function workspaceResolver(
+  base: string,
+  allow: Allow,
+  signal: AbortSignal,
+  confirmed?: ReadonlySet<string>,
+  verifiedDirs?: VerifiedDirs,
+) {
   const configs = new Map<string, TsPaths | undefined>()
   const luauConfigs = new Map<string, Map<string, string> | undefined>()
   const rojoProjects = new Map<string, [string, string][] | undefined>()
@@ -26,15 +39,26 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
   async function manifest(dir: string) {
     const path = join(dir, "package.json")
     await allow("glob", path)
-    const stat = await lstat(path).catch(() => undefined)
-    if (!stat?.isFile() || stat.size > 32768 || (await realpath(path).catch(() => "")) !== path) return
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 32768) return
     await allow("read", path)
     signal.throwIfAborted()
+    const cached = manifestCache.get(path)
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ctimeMs === stat.ctimeMs) {
+      const data = cached.data
+      if (typeof data?.name === "string") packages.set(data.name, { dir, manifest: data })
+      return (data?.workspaces as { packages?: unknown } | undefined)?.packages ?? data?.workspaces
+    }
+    if ((await realpath(path).catch(() => "")) !== path) return
     const handle = await open(path, "r")
     try {
       const buffer = Buffer.alloc(stat.size)
       await handle.read(buffer)
       const data = JSON.parse(buffer.toString())
+      if (data && typeof data === "object") {
+        manifestCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs, data })
+        while (manifestCache.size > 128) manifestCache.delete(manifestCache.keys().next().value!)
+      }
       if (typeof data?.name === "string") packages.set(data.name, { dir, manifest: data })
       return data?.workspaces?.packages ?? data?.workspaces
     } catch {
@@ -49,7 +73,7 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
     const patterns: unknown[] = Array.isArray(declared) ? [...declared] : []
     const pnpm = join(base, "pnpm-workspace.yaml")
     await allow("glob", pnpm)
-    const stat = await lstat(pnpm).catch(() => undefined)
+    const stat = lstatSync(pnpm, { throwIfNoEntry: false })
     if (stat?.isFile() && stat.size <= 65536 && (await realpath(pnpm).catch(() => "")) === pnpm) {
       await allow("read", pnpm)
       const handle = await open(pnpm, "r")
@@ -91,7 +115,7 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
       visited.push(dir)
       const marker = join(dir, "project.godot")
       await allow("glob", marker)
-      const stat = await lstat(marker).catch(() => undefined)
+      const stat = lstatSync(marker, { throwIfNoEntry: false })
       if (stat?.isFile() && !stat.isSymbolicLink() && (await realpath(marker).catch(() => "")) === marker) {
         for (const v of visited) godotRoots.set(v, dir)
         return dir
@@ -229,7 +253,7 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
         }
         const config = configs.get(dir)
         if (config) {
-          const target = await resolveModule(base, file, spec, config, signal, allow)
+          const target = await resolveModule(base, file, spec, config, signal, allow, confirmed, verifiedDirs)
           if (target) return target
         }
         if (dir === base) break
@@ -256,7 +280,7 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
       }
       return
     }
-    return resolveModule(base, file, spec, undefined, signal, allow, confirmed)
+    return resolveModule(base, file, spec, undefined, signal, allow, confirmed, verifiedDirs)
   }
   return async (file: string, spec: string) => {
     const lang = file.endsWith(".py")

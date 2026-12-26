@@ -1,12 +1,20 @@
-import { lstat, open, realpath } from "node:fs/promises"
-import { dirname, join, relative, isAbsolute } from "node:path"
+import { lstatSync } from "node:fs"
+import { open, realpath } from "node:fs/promises"
+import { basename, dirname, join, relative, isAbsolute } from "node:path"
 import { normalizePosix } from "./glob"
 import { native } from "./native"
+
+export type VerifiedDirs = ReadonlyMap<string, ReadonlyMap<string, "file" | "dir">>
 
 export interface TsPaths {
   baseUrl: string
   paths: { pattern: string; targets: string[] }[]
 }
+
+const tsConfigCache = new Map<
+  string,
+  { mtimeMs: number; size: number; ctimeMs: number; parsed: ReturnType<typeof native.parseTsConfig> }
+>()
 
 const PROBE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"]
 const INDEX_FILES = ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mts", "/index.mjs"]
@@ -34,16 +42,24 @@ export async function loadTsPaths(
   const rel = relative(root, file)
   if (depth > 8 || isAbsolute(rel) || rel.startsWith("..")) return
   await authorize("glob", file)
-  const stat = await lstat(file).catch(() => undefined)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.isSymbolicLink()) return undefined
   await authorize("read", file)
   try {
     signal.throwIfAborted()
-    if ((await realpath(file)) !== file) return undefined
-    const handle = await open(file, "r")
-    const buf = Buffer.alloc(131072)
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
-    const parsed = native.parseTsConfig(buf.toString("utf8", 0, bytesRead))
+    const cached = tsConfigCache.get(file)
+    let parsed: ReturnType<typeof native.parseTsConfig>
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ctimeMs === stat.ctimeMs) {
+      parsed = cached.parsed
+    } else {
+      if ((await realpath(file)) !== file) return undefined
+      const handle = await open(file, "r")
+      const buf = Buffer.alloc(131072)
+      const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
+      parsed = native.parseTsConfig(buf.toString("utf8", 0, bytesRead))
+      tsConfigCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs, parsed })
+      while (tsConfigCache.size > 128) tsConfigCache.delete(tsConfigCache.keys().next().value!)
+    }
     if (!parsed) return undefined
     if (parsed.extendsRel) {
       const parent = join(dirname(file), parsed.extendsRel)
@@ -62,12 +78,17 @@ async function probeFile(
   absCandidate: string,
   allow: Authorize,
   confirmed?: ReadonlySet<string>,
+  verifiedDirs?: VerifiedDirs,
 ): Promise<string | undefined> {
   const rel = normalizePosix(relative(base, absCandidate))
   if (!rel || isAbsolute(rel) || rel.startsWith("..") || rel.includes("/../")) return undefined
   await allow("glob", absCandidate)
   if (confirmed?.has(absCandidate)) return rel
-  const stat = await lstat(absCandidate).catch(() => undefined)
+  const dirEntries = verifiedDirs?.get(dirname(absCandidate))
+  if (dirEntries) {
+    return dirEntries.get(basename(absCandidate)) === "file" ? rel : undefined
+  }
+  const stat = lstatSync(absCandidate, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.isSymbolicLink()) return undefined
   const real = await realpath(absCandidate).catch(() => undefined)
   if (!real || real !== absCandidate) return undefined
@@ -82,6 +103,7 @@ export async function resolveModule(
   signal: AbortSignal,
   allow: Authorize,
   confirmed?: ReadonlySet<string>,
+  verifiedDirs?: VerifiedDirs,
 ): Promise<string | undefined> {
   signal.throwIfAborted()
   const candidates: string[] = []
@@ -109,7 +131,7 @@ export async function resolveModule(
     }
   }
   for (const abs of candidates) {
-    const exact = await probeFile(base, abs, allow, confirmed)
+    const exact = await probeFile(base, abs, allow, confirmed, verifiedDirs)
     if (exact) return exact
     // Support TS ESM ".js" -> ".ts" mapping before probing suffixed or index paths.
     if (/\.[cm]?js$/i.test(abs)) {
@@ -119,16 +141,16 @@ export async function resolveModule(
       if (abs.endsWith(".cjs")) remaps.push(bare + ".cts")
       remaps.push(bare + ".ts", bare + ".tsx")
       for (const remapped of remaps) {
-        const hit = await probeFile(base, remapped, allow, confirmed)
+        const hit = await probeFile(base, remapped, allow, confirmed, verifiedDirs)
         if (hit) return hit
       }
     }
     for (let i = 1; i < PROBE_EXTS.length; i++) {
-      const hit = await probeFile(base, abs + PROBE_EXTS[i], allow, confirmed)
+      const hit = await probeFile(base, abs + PROBE_EXTS[i], allow, confirmed, verifiedDirs)
       if (hit) return hit
     }
     for (const idx of INDEX_FILES) {
-      const hit = await probeFile(base, join(abs, idx), allow, confirmed)
+      const hit = await probeFile(base, join(abs, idx), allow, confirmed, verifiedDirs)
       if (hit) return hit
     }
   }
@@ -145,7 +167,7 @@ export async function loadLuauRc(
   const rel = relative(root, file)
   if (isAbsolute(rel) || rel.startsWith("..")) return undefined
   await authorize("glob", file)
-  const stat = await lstat(file).catch(() => undefined)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 65536) return undefined
   await authorize("read", file)
   try {
@@ -172,7 +194,7 @@ export async function loadRojoProject(
   const rel = relative(root, file)
   if (isAbsolute(rel) || rel.startsWith("..")) return undefined
   await authorize("glob", file)
-  const stat = await lstat(file).catch(() => undefined)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 131072) return undefined
   await authorize("read", file)
   try {

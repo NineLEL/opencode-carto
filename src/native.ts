@@ -26,6 +26,54 @@ export interface NativeCachedParseResult extends NativeParseResult {
   reused: boolean
 }
 
+export interface NativeBatchParseItem {
+  key: string
+  file: string
+  content: string
+}
+
+export interface NativeSlimParseResult {
+  imports: ImportInfo[]
+  incomplete: boolean
+  reused: boolean
+  cached: boolean
+  graph?: GraphFile
+}
+
+export interface NativeDiskParseItem {
+  path: string
+  file: string
+  keyPrefix: string
+  readLimit: number
+  expectedSize: number
+}
+
+export interface NativeDiskSlimParseResult {
+  ok: boolean
+  stale: boolean
+  binary: boolean
+  truncated: boolean
+  key: string
+  hash: string
+  size: number
+  imports: ImportInfo[]
+  incomplete: boolean
+  reused: boolean
+  cached: boolean
+  graph?: GraphFile
+}
+
+export interface NativeTermMatcher {
+  terms: string[]
+  mode: string
+  strict: boolean
+}
+
+export interface NativeAnalyzeResult {
+  snapshotId: number
+  hits: GraphHit[]
+}
+
 export interface NativeCachedFileRef {
   key: string
   file: string
@@ -76,6 +124,10 @@ export interface CartoNative {
     useCache: boolean,
     limit: number,
   ): NativeCachedParseResult
+  parseFilesSlimBatch(items: NativeBatchParseItem[], useCache: boolean, limit: number): NativeSlimParseResult[]
+  readAndParseSlimBatch(items: NativeDiskParseItem[], useCache: boolean, limit: number): NativeDiskSlimParseResult[]
+  touchCachedBatch(keys: string[]): boolean
+  getCachedGraph(key: string): GraphFile | null
   detectFrameworkHits(filePath: string, rawLines: string[], mode: string): FrameworkHit[]
   relationshipFacts(file: string, source: string): import("./relationships").Facts | null
   compileGlob(pattern: string): NativeCompiledGlob | null
@@ -112,7 +164,7 @@ export interface CartoNative {
   analyzeCached(
     refs: NativeCachedFileRef[],
     intent: string,
-    matches: (s: string) => boolean,
+    matches: ((s: string) => boolean) | null,
     depth: number,
     changed: string[],
     wildcard: boolean,
@@ -122,6 +174,24 @@ export interface CartoNative {
     to: string | null,
     toFile: string | null,
     ranges: Record<string, [number, number][]> | null,
+    exactQuery?: string | null,
+    termMatcher?: NativeTermMatcher | null,
+  ): NativeAnalyzeResult | null
+  analyzeCachedById(
+    snapshotId: number,
+    intent: string,
+    matches: ((s: string) => boolean) | null,
+    depth: number,
+    changed: string[],
+    wildcard: boolean,
+    targetFile: string | null,
+    kinds: string[],
+    exportedOnly: boolean,
+    to: string | null,
+    toFile: string | null,
+    ranges: Record<string, [number, number][]> | null,
+    exactQuery?: string | null,
+    termMatcher?: NativeTermMatcher | null,
   ): GraphHit[] | null
   cacheGraphFile(key: string, graph: GraphFile, limit: number): void
   touchCachedFile(key: string): boolean
@@ -151,7 +221,8 @@ export interface CartoNative {
   interpret(input: Query): Query | null
   prepareQuery(input: Query, meta?: CursorMeta | null): Query | null
   ambiguity(files: GraphFile[], input: Query): string | null
-  ambiguityCached(refs: NativeCachedFileRef[], input: Query): { hit: boolean; message?: string }
+  ambiguityCached(refs: NativeCachedFileRef[], input: Query): { hit: boolean; snapshotId?: number; message?: string }
+  ambiguityCachedById(snapshotId: number, input: Query): { hit: boolean; snapshotId?: number; message?: string }
   nextStep(stop: string, intent?: string | null): string | null
   hashContent(content: string): string
   computeStampId(

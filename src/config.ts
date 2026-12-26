@@ -1,4 +1,5 @@
-import { lstat, open, realpath } from "node:fs/promises"
+import { lstatSync } from "node:fs"
+import { open, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import type { BudgetPreset } from "./budget"
 import { native } from "./native"
@@ -24,7 +25,7 @@ type Authorize = (action: "glob" | "read", path: string) => Promise<void>
 export async function loadCartoConfig(base: string, authorize: Authorize, signal: AbortSignal): Promise<CartoConfig> {
   const file = join(base, ".carto.json")
   await authorize("glob", file)
-  const stat = await lstat(file).catch(() => undefined)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
   if (!stat?.isFile() || stat.isSymbolicLink()) return {}
   await authorize("read", file)
   try {
