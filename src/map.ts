@@ -120,6 +120,7 @@ export interface MapOptions {
   cacheDir?: string
   defaultBytes?: number
   defaultPeek?: number
+  checkMany?: (action: "read" | "glob", paths: string[]) => Promise<void>
 }
 
 type Candidate = { path: string; directory: boolean; score: number; offset?: number; priority?: number }
@@ -220,7 +221,6 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
   const { query: originalQuery, match: explicitMatch } = input
   // Keep the same snapshot across asynchronous setup, even if another request consumes it.
   const resumed = peekCursor(input.cursor)
-  // Resume the saved interpretation without resetting omitted options.
   input = prepareQuery(input, resumed?.meta)
   const requestedFormat = input.format ?? resumed?.meta?.format
   try {
@@ -247,6 +247,16 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const base = await realpath(root)
     const { sessionFileCache, sessionStampStore, sessionNegativeLedger } = cachesFor(base, options?.session)
     const config = await loadCartoConfig(base, authorize, signal)
+    const authorizeGroup = async (action: "read" | "glob", paths: string[]) => {
+      if (!options?.checkMany) {
+        for (const path of paths) await authorize(action, path)
+        return
+      }
+      signal.throwIfAborted()
+      permissions += paths.length
+      await options.checkMany(action, paths)
+      signal.throwIfAborted()
+    }
     const cacheEnabled = config.cache?.enabled !== false
     const deepCheck = input.checkStale || resumed?.meta?.checkStale || false
     const useFileCache = cacheEnabled && !deepCheck
@@ -1574,16 +1584,29 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     // Continue in-place across empty batches. Re-entering map via a cursor
     // would reauthorize every earlier file and rebuild the module resolver.
     const expandGraph = automatic && graphBudget
+    const warm =
+      automatic && useGraph && cacheEnabled && !sampled && !store && !usePersistent && !deepCheck && !input.since
+        ? graphSnapshot(
+            base,
+            options?.session,
+            JSON.stringify([scopePath, config, includeList, excludeList, [...exts], readLimit]),
+          )
+        : undefined
     const expandSearch =
       automatic &&
       (intent === "architecture" ||
         (targeted && (intent === "concept" || includeList.length || excludeList.length || terms.length > 1)))
     while (queue.length) {
-      if ((expandGraph || expandSearch) && used >= 64 && performance.now() - started > 2500) {
+      if (
+        (expandGraph || expandSearch) &&
+        used >= 64 &&
+        !heads.size &&
+        performance.now() - started > (expandGraph ? 8000 : 2500)
+      ) {
         break
       }
       if (used >= steps) {
-        if (expandGraph && steps >= ceilingSteps && steps < 2048) {
+        if (expandGraph && steps >= ceilingSteps && steps < 8192) {
           steps += 512
         } else if (
           expandSearch &&
@@ -1639,9 +1662,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           if (next.directory || next.offset || visited.has(next.path)) break
           paths.push(join(base, next.path))
         }
+        if (options?.checkMany) await authorizeGroup("read", paths)
         for (const path of paths) {
           signal.throwIfAborted()
-          await authorize("read", path)
+          if (!options?.checkMany) await authorize("read", path)
           // Capture identity before another permission callback can mutate the file.
           const before = await lstat(path).catch(() => undefined)
           if (before) negSnapshots.set(path, { mtimeMs: before.mtimeMs, size: before.size, ctimeMs: before.ctimeMs })
@@ -1936,16 +1960,21 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         // A persisted graph has no declaration rows. Keep it separate from
         // full parse results so later discovery cannot inherit empty decls.
         if (indexed) hydrateCachedGraph(`facts\0${parseCacheKey}`, indexed, maxCacheEntries)
-        const parsed = indexed
-          ? { graph: indexed, decls: [], incomplete: false, reused: true }
-          : parseFile(
-              parseCacheKey,
-              parsePath,
-              component ? content.split("\n") : rawLines,
-              content,
-              cacheEnabled,
-              maxCacheEntries,
-            )
+        const priorGraph = warm?.get(parseCacheKey)
+        const parsed = priorGraph
+          ? { graph: priorGraph, decls: [], incomplete: false, reused: true }
+          : indexed
+            ? { graph: indexed, decls: [], incomplete: false, reused: true }
+            : parseFile(
+                parseCacheKey,
+                parsePath,
+                component ? content.split("\n") : rawLines,
+                content,
+                cacheEnabled,
+                maxCacheEntries,
+              )
+        if (warm && !parsed.incomplete && !isTruncated) warm.set(parseCacheKey, parsed.graph)
+        if (priorGraph) note("graph_hits")
         if (indexed) note("index_hits")
         else if (store && !parsed.incomplete && !isTruncated)
           await store.write(item.path, content, { ...parsed.graph, file: item.path })
@@ -2211,6 +2240,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       // reads; directory listings for deep checks stay bounded to one at a time.
       const batch: [string, PathSnapshot][] = []
       const unchanged = async () => {
+        if (options?.checkMany)
+          await authorizeGroup(
+            "glob",
+            batch.map(([path]) => path),
+          )
         const current = await Promise.all(batch.map(([path, saved]) => snapshot(path, saved.entries !== undefined)))
         signal.throwIfAborted()
         return current.every((now, i) => {
@@ -2224,7 +2258,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         })
       }
       for (const [path, saved] of negSnapshots) {
-        await authorize("glob", path)
+        if (!options?.checkMany) await authorize("glob", path)
         batch.push([path, saved])
         if (batch.length === 16 || saved.entries !== undefined) {
           if (!(await unchanged())) return stopEarly("stale_cursor")
@@ -2232,6 +2266,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
       }
       if (batch.length && !(await unchanged())) return stopEarly("stale_cursor")
+      if (!partial && !retry.size && !resumed) warm?.publish()
     }
     let clarification =
       resumed?.ambiguity ??
@@ -2372,6 +2407,90 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         { to: cursorMeta.to, toFile: cursorMeta.toFile, signal, ranges },
       )
       for (const edge of edges) hits.push(edge)
+      if (
+        intent === "path" &&
+        !edges.length &&
+        !clarification &&
+        !partial &&
+        !retry.size &&
+        !wildcard &&
+        cursorMeta.to
+      ) {
+        const start = input.query.trim()
+        const destination = cursorMeta.to
+        const accepts = (file: GraphFile) => !cursorMeta.targetFile || file.file === cursorMeta.targetFile
+        const named = graph.some(
+          (f) => accepts(f) && f.symbols.some((s) => s.name === start || s.name.endsWith(`.${start}`)),
+        )
+        // Discord-style event modules often export execute() from messageCreate.ts.
+        // A filename is a hint only. Require a real path from the handler.
+        const handlers = named
+          ? []
+          : graph.filter(
+              (f) =>
+                accepts(f) &&
+                f.file
+                  .split("/")
+                  .at(-1)
+                  ?.replace(/\.[cm]?[jt]sx?$/i, "") === start &&
+                f.calls.some((c) => c.owner === "execute"),
+            )
+        const origin = handlers.length === 1 ? handlers[0].file : undefined
+        const classes = graph.filter(
+          (f) =>
+            (!cursorMeta.toFile || f.file === cursorMeta.toFile) &&
+            f.classes?.some((c) => c.name === destination && !c.interface),
+        )
+        const methods =
+          classes.length === 1
+            ? classes[0].symbols
+                .filter((s) => s.name.startsWith(destination + ".") && s.staticMember !== undefined)
+                .map((s) => s.name)
+            : []
+        const goals = [...(origin ? [destination] : []), ...methods.slice(0, 16)]
+        const routes = goals
+          .map((to) =>
+            analyze(
+              graph,
+              "path",
+              origin ? (s) => s === "execute" : graphMatch,
+              depth,
+              changedFiles,
+              false,
+              origin ?? cursorMeta.targetFile,
+              kinds,
+              exportedOnly,
+              { to, toFile: to === destination ? cursorMeta.toFile : classes[0].file, signal },
+            ),
+          )
+          .filter((route) => route.length)
+          .sort((a, b) => a.length - b.length)
+        // A method receiver can be heuristic even for a direct static call.
+        // Keep strict path traversal resolved-only; show this last hop as a hint.
+        if (!routes.length && methods.length) {
+          const direct = analyze(
+            graph,
+            "call-tree",
+            origin ? (s) => s === "execute" : graphMatch,
+            1,
+            changedFiles,
+            false,
+            origin ?? cursorMeta.targetFile,
+            kinds,
+            exportedOnly,
+            { signal },
+          )
+          const member = direct.find((edge) => methods.some((method) => edge.target === `${classes[0].file}:${method}`))
+          if (member) routes.push([member])
+        }
+        if (routes.length) {
+          for (const edge of routes[0])
+            hits.push({ ...edge, conf: "H", text: edge.text.replace(/^R /, "H ") + " (inferred endpoint)" })
+          clarification = "Endpoint inferred from a handler file or class member; verify the named endpoints"
+        } else if (classes.length || handlers.length)
+          clarification =
+            "No resolved path. Specify the handler and Class.method with targetFile/toFile, or trace the destination."
+      }
       if (report) hits.push(...testLinks(report.roots, edges))
     }
     if (relationships && !queue.length && !retry.size && windows.size) {
@@ -2909,6 +3028,28 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     return requestedFormat === "json"
       ? JSON.stringify({ stop: "partial", hits: [], hint: "capacity: narrow scope or use shards" })
       : "STOP partial\nHINT capacity: narrow scope or use shards"
+  }
+}
+
+// Share immutable, unresolved graph records between queries. Rebuild the file
+// list and import targets each time so additions, aliases and permissions apply.
+const graphs = new Map<string, Map<string, GraphFile>>()
+function graphSnapshot(base: string, session: string | undefined, filters: string) {
+  const id = JSON.stringify([base, session, filters])
+  const prior = graphs.get(id)
+  const next = new Map<string, GraphFile>()
+  let facts = 0
+  return {
+    get: (key: string) => prior?.get(key),
+    set(key: string, file: GraphFile) {
+      facts += file.symbols.length + file.calls.length + file.imports.length + 1
+      if (facts <= 50000 && next.size < 8192) next.set(key, file)
+    },
+    publish() {
+      graphs.delete(id)
+      graphs.set(id, next)
+      while (graphs.size > 4) graphs.delete(graphs.keys().next().value!)
+    },
   }
 }
 

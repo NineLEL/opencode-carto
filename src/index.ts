@@ -344,15 +344,17 @@ export default Plugin.define({
             },
             async execute(input, call) {
               const indexStorage = process.env.CARTO_PERSIST_INDEX === "1" ? ctx.storage : undefined
-              const assert = (action: "glob" | "read", path: string) =>
+              const checkMany = (action: "glob" | "read", resources: string[]) =>
                 ctx.permission.assert({
                   action,
-                  resources: [path],
+                  resources,
                   sessionID: call.sessionID,
                   agent: call.agent,
                   source: { type: "tool", messageID: call.messageID, id: call.id },
                 })
+              const assert = (action: "glob" | "read", path: string) => checkMany(action, [path])
               const content = await map(ctx.location.directory, input as Query, assert, call.signal, {
+                checkMany,
                 hostContext: ctx,
                 session: call.sessionID ?? "host",
                 readOnly: true,

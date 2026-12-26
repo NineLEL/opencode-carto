@@ -327,7 +327,7 @@ For diff review use `{ query: "*", intent: "changed-impact", baseRef: "main", fo
 | `full` | 64 | 2048 | 32 | Maximum single-page coverage and JSON dumps |
 | `auto` | adaptive | adaptive | adaptive | Starts conservative and expands on ambiguity |
 
-Unconfigured graph queries, including `impact`, start with 512 steps and can continue internally up to 2,048 candidates. Sparse filtered, multi-word, concept and architecture searches can extend to 512. Automatic traversal checks elapsed time after 64 steps and yields a cursor at 2.5 seconds. Explicit `steps` or a preset (including `.carto.json`) retains its limit. Follow `NEXT` with the same query and cursor when work remains. Each query checks permissions and resolves imports again; small unchanged parses can be reused across intents in the same session.
+Unconfigured graph queries, including `impact`, start with 512 steps and can continue internally up to 8,192 candidates. Automatic traversal checks time after 64 steps between batches (8 seconds for graphs, 2.5 seconds for discovery). Explicit `steps` or a preset retains its limit. Follow `NEXT` with the same query and cursor when work remains. Compatible queries reuse content-keyed graph records within a session, rechecking access and resolving imports each time. A path miss can suggest a unique file's `execute` handler or an invoked class method. These inferred endpoints are labeled `H`.
 
 Use `{ query: "*", preset: "quick" }` for a directory overview, or set `zoom: 1` for symbols. `intent: "exact"` is shorthand for `intent: "understand", match: "exact"`. For callers use `{query: "buildStarboardEmbed", intent: "callers", match: "exact"}`.
 

@@ -4,7 +4,14 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.6.1] - Unreleased
+## [5.6.2] - 2026-12-26
+
+### Changed
+
+- Batch OpenCode permission checks and reuse unchanged graph records across compatible queries within a session. Automatic graph traversal can visit up to 8,192 candidates with an eight-second traversal budget.
+- When an exact path is missing, suggest paths through a unique event module's `execute` handler or a class method. Inferred endpoints carry heuristic confidence.
+
+## [5.6.1] - 2026-12-26
 
 ### Fixed
 
