@@ -1,0 +1,161 @@
+{
+  "revision": "7ddf2e3d429b6a44aacb9007db5ed0c2873d287b",
+  "environment": {
+    "platform": "win32",
+    "arch": "x64",
+    "os": "10.0.26200",
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz",
+    "bun": "1.4.5",
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+  },
+  "budget": {
+    "bytes": 2048,
+    "steps": 64,
+    "peek": 0,
+    "format": "json",
+    "preset": "full"
+  },
+  "coldMs": [
+    101.36259999999999,
+    86.47770000000003,
+    57.29129999999999,
+    69.86250000000001,
+    80.964
+  ],
+  "coldP95Ms": 101.36259999999999,
+  "warmSamples": 1000,
+  "warmP95Ms": 28.57400000000007,
+  "precision": 0.8571428571428571,
+  "recall": 0.8571428571428571,
+  "resolvedPrecision": 1,
+  "callerRecall": 1,
+  "investigation": {
+    "bytes": 856,
+    "calls": 3
+  },
+  "stable": true,
+  "results": [
+    {
+      "id": "caller",
+      "actual": [
+        "api.ts:2"
+      ],
+      "missing": [],
+      "extra": [],
+      "forbidden": [],
+      "correct": 1,
+      "resolved": 1,
+      "resolvedCorrect": 1,
+      "expected": 1,
+      "bytes": 250,
+      "calls": 1
+    },
+    {
+      "id": "caller-negative",
+      "actual": [],
+      "missing": [],
+      "extra": [],
+      "forbidden": [],
+      "correct": 0,
+      "resolved": 0,
+      "resolvedCorrect": 0,
+      "expected": 0,
+      "bytes": 153,
+      "calls": 1
+    },
+    {
+      "id": "search",
+      "actual": [
+        "store.ts:2",
+        "fake.ts:2"
+      ],
+      "missing": [
+        "store.ts:1"
+      ],
+      "extra": [
+        "fake.ts:2"
+      ],
+      "forbidden": [
+        "fake.ts:2"
+      ],
+      "correct": 1,
+      "resolved": 0,
+      "resolvedCorrect": 0,
+      "expected": 2,
+      "bytes": 298,
+      "calls": 1
+    },
+    {
+      "id": "search-negative",
+      "actual": [],
+      "missing": [],
+      "extra": [],
+      "forbidden": [],
+      "correct": 0,
+      "resolved": 0,
+      "resolvedCorrect": 0,
+      "expected": 0,
+      "bytes": 145,
+      "calls": 1
+    },
+    {
+      "id": "entry",
+      "actual": [
+        "app.ts:2"
+      ],
+      "missing": [],
+      "extra": [],
+      "forbidden": [],
+      "correct": 1,
+      "resolved": 1,
+      "resolvedCorrect": 1,
+      "expected": 1,
+      "bytes": 197,
+      "calls": 1
+    },
+    {
+      "id": "path",
+      "actual": [
+        "app.ts:2",
+        "api.ts:2"
+      ],
+      "missing": [],
+      "extra": [],
+      "forbidden": [],
+      "correct": 2,
+      "resolved": 2,
+      "resolvedCorrect": 2,
+      "expected": 2,
+      "bytes": 411,
+      "calls": 1
+    },
+    {
+      "id": "tests",
+      "actual": [
+        "app.test.ts:2"
+      ],
+      "missing": [],
+      "extra": [],
+      "forbidden": [],
+      "correct": 1,
+      "resolved": 1,
+      "resolvedCorrect": 1,
+      "expected": 1,
+      "bytes": 248,
+      "calls": 1
+    },
+    {
+      "id": "disconnected",
+      "actual": [],
+      "missing": [],
+      "extra": [],
+      "forbidden": [],
+      "correct": 0,
+      "resolved": 0,
+      "resolvedCorrect": 0,
+      "expected": 0,
+      "bytes": 142,
+      "calls": 1
+    }
+  ]
+}
