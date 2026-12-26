@@ -500,7 +500,7 @@ pub fn next_step(stop: &str, intent: Option<&str>) -> Option<&'static str> {
             Some("path" | "module-path") => "Check endpoints, omit scope, or increase depth",
             Some("callers" | "tests") => "Try intent:'usages' or intent:'references', or omit scope",
             Some("implementations") => {
-                "No class/interface implementations found in JS/TS scope; check if the type is implemented dynamically or omit scope"
+                "No implementations found for this symbol; pass the interface or base class name (or use intent:'hierarchy' to see what a class implements)"
             }
             Some("hierarchy") => {
                 "No extends/implements hierarchy found in JS/TS scope; verify the symbol is a class or interface"
@@ -511,13 +511,16 @@ pub fn next_step(stop: &str, intent: Option<&str>) -> Option<&'static str> {
             Some("modules" | "boundaries" | "diagram") => {
                 "No matching local import edges; use query:'*' or check scope"
             }
-            Some("routes") => "No static route registrations matched; use query:'*' or check scope",
+            Some("routes") => "No static route registrations matched; use query:'*' or narrow scope to your server directory",
             Some("architecture") => "No architecture entry points matched; use query:'*' or check scope",
             Some("health") => "No module health entries matched; use query:'*' or check scope",
             Some("unused" | "unused-exports") => "No unused candidates found in scope",
             Some("dependents" | "dependencies") => {
-                "No resolved local imports matched; check the file path or omit scope"
+                "No resolved local imports matched; pass a file path in scope/query or omit scope"
             }
+            Some("exports") => "No exports matched; set scope to a file or use query:'*'",
+            Some("related") => "No related files matched; set scope to a file or pass targetFile",
+            Some("config") => "No config files matched; use query:'*' or omit scope",
             Some("impact") => {
                 "No static consumers or callers matched; check symbol name or try intent:'dependents' on the file"
             }

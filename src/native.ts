@@ -102,7 +102,7 @@ export interface CartoNative {
   isTypescriptLike(filePath: string): boolean
   tokenize(text: string): string[]
   scoreTerm(term: string, text: string, mode: string): number
-  conceptScores(query: string, docs: ConceptDoc[]): number[]
+  conceptScores?(query: string, docs: ConceptDoc[]): number[]
   stripCommentsAndStrings(source: string, filePath: string): string[]
   compactSignature(raw: string, nextLine?: string | null, nextLines?: string[] | null): string
   matchDecl(

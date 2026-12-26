@@ -74,7 +74,18 @@ export function addConceptDocs(docs: ConceptDoc[], graph: GraphFile, lines: stri
 }
 
 export function conceptScores(query: string, docs: ConceptDoc[]) {
-  return native.conceptScores(query, docs)
+  if (typeof native.conceptScores === "function") return native.conceptScores(query, docs)
+  const terms = query
+    .toLowerCase()
+    .split(/[^a-z0-9_$]+/)
+    .filter((t) => t.length >= 2)
+  if (!terms.length) return docs.map(() => 0)
+  return docs.map((doc) => {
+    const hay = `${doc.name} ${doc.calls} ${doc.dependencies} ${doc.comment}`.toLowerCase()
+    let score = 0
+    for (const term of terms) if (hay.includes(term)) score++
+    return score
+  })
 }
 
 export function stripCommentsAndStrings(source: string, filePath: string): string[] {

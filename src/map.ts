@@ -2408,6 +2408,7 @@ async function mapFull(
   const expandSearch =
     automatic &&
     (intent === "architecture" ||
+      intent === "routes" ||
       (targeted && (intent === "concept" || includeList.length || excludeList.length || terms.length > 1)))
   while (queue.length) {
     if (
@@ -2425,8 +2426,9 @@ async function mapFull(
         expandSearch &&
         steps >= ceilingSteps &&
         steps < 512 &&
-        !hits.some((h) => h.kind === "decl" || h.kind === "architecture") &&
-        ![...conceptCandidates.values()].some((c) => c.included)
+        ((intent === "architecture" && all) ||
+          (!hits.some((h) => h.kind === "decl" || h.kind === "architecture" || h.kind === "routes") &&
+            ![...conceptCandidates.values()].some((c) => c.included)))
       ) {
         steps = Math.min(512, steps + 64)
       } else if (isAdaptive && steps < ceilingSteps) {
