@@ -78,7 +78,8 @@ test("propagates permission denials and cancellation", async () => {
 test("reports no matches and incomplete reads", async () => {
   expect(await run({ scope: "test", query: "unrelated" })).toContain("STOP no_matches")
   await writeFile(join(root, "src/large.ts"), " ".repeat(40000) + "function loginLater() {}")
-  const result = await run()
+  expect(await run()).toContain("src/large.ts:1 function loginLater")
+  const result = await run({ sample: "head" })
   expect(result).toContain("STOP partial")
   expect(result).toContain("src/large.ts:1 truncated >32KB")
   expect(result).not.toContain("loginLater")

@@ -57,10 +57,16 @@ export async function loadTsPaths(
   }
 }
 
-async function probeFile(base: string, absCandidate: string, allow: Authorize): Promise<string | undefined> {
+async function probeFile(
+  base: string,
+  absCandidate: string,
+  allow: Authorize,
+  confirmed?: ReadonlySet<string>,
+): Promise<string | undefined> {
   const rel = normalizePosix(relative(base, absCandidate))
   if (!rel || isAbsolute(rel) || rel.startsWith("..") || rel.includes("/../")) return undefined
   await allow("glob", absCandidate)
+  if (confirmed?.has(absCandidate)) return rel
   const stat = await lstat(absCandidate).catch(() => undefined)
   if (!stat?.isFile() || stat.isSymbolicLink()) return undefined
   const real = await realpath(absCandidate).catch(() => undefined)
@@ -75,6 +81,7 @@ export async function resolveModule(
   tsPaths: TsPaths | undefined,
   signal: AbortSignal,
   allow: Authorize,
+  confirmed?: ReadonlySet<string>,
 ): Promise<string | undefined> {
   signal.throwIfAborted()
   const candidates: string[] = []
@@ -110,11 +117,11 @@ export async function resolveModule(
   }
   for (const abs of candidates) {
     for (const ext of PROBE_EXTS) {
-      const hit = await probeFile(base, abs + ext, allow)
+      const hit = await probeFile(base, abs + ext, allow, confirmed)
       if (hit) return hit
     }
     for (const idx of INDEX_FILES) {
-      const hit = await probeFile(base, join(abs, idx), allow)
+      const hit = await probeFile(base, join(abs, idx), allow, confirmed)
       if (hit) return hit
     }
   }

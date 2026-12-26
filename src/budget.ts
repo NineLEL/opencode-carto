@@ -75,7 +75,7 @@ export interface CursorState {
   partial?: boolean
   graph?: GraphFile[]
   id: string
-  queue: { path: string; directory: boolean; score: number; offset?: number }[]
+  queue: { path: string; directory: boolean; score: number; offset?: number; priority?: number }[]
   deferred: {
     file: string
     text: string

@@ -84,14 +84,15 @@ test("call scans cross the head window without mixing cache coverage or line num
   await writeFile(join(root, ".carto.json"), JSON.stringify({ cache: { enabled: true, persistent: true } }))
   const scope = "src/large.ts"
   await writeFile(join(root, scope), "// 界\n".repeat(6000) + "login()\n")
-  expect(await run({ scope })).toContain("truncated >32KB")
+  expect(await run({ scope, sample: "head" })).toContain("truncated >32KB")
   for (const intent of ["dependents", "impact", "understand"] as const) {
     const result = await run({ scope, intent, zoom: 2, checkStale: true })
     expect(result).toContain("src/large.ts:6001 calls? login")
     expect(result).not.toMatch(/STALE|truncated/)
   }
   expect(await run({ scope, zoom: 2, sample: "head" })).toContain("truncated >32KB")
-  expect(await run({ scope })).toContain("truncated >32KB")
+  expect(await run({ scope })).not.toContain("truncated")
+  expect(await run({ scope, sample: "head" })).toContain("truncated >32KB")
   await writeFile(join(root, scope), "// padding\n".repeat(14000) + "login()\n")
   const limited = await run({ scope, intent: "dependents", zoom: 2 })
   expect(limited).toContain("truncated >128KB")

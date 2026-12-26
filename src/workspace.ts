@@ -15,7 +15,7 @@ import { native } from "./native"
 type Allow = (action: "read" | "glob", path: string) => Promise<void>
 
 // Resolution is memoized per traversal, never across permission or config changes.
-export function workspaceResolver(base: string, allow: Allow, signal: AbortSignal) {
+export function workspaceResolver(base: string, allow: Allow, signal: AbortSignal, confirmed?: ReadonlySet<string>) {
   const configs = new Map<string, TsPaths | undefined>()
   const luauConfigs = new Map<string, Map<string, string> | undefined>()
   const rojoProjects = new Map<string, [string, string][] | undefined>()
@@ -256,7 +256,7 @@ export function workspaceResolver(base: string, allow: Allow, signal: AbortSigna
       }
       return
     }
-    return resolveModule(base, file, spec, undefined, signal, allow)
+    return resolveModule(base, file, spec, undefined, signal, allow, confirmed)
   }
   return async (file: string, spec: string) => {
     const lang = file.endsWith(".py")
