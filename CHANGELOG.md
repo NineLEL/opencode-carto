@@ -4,6 +4,27 @@ All notable changes to `opencode-carto` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.0] - 2026-12-26
+
+### Added
+
+- **Typed injected-receiver & dynamic `path` resolution:** Resolves multi-hop property chains (including optional chaining like `client.wordForge?.handle(...)`), class/interface field types, and ambient `declare module "..."` augmentations in Rust (`carto-core`), plus emits heuristic dynamic-receiver candidates with exact `file:line` coordinates when a handler calls an untyped injected manager instead of returning a flat `no_matches`.
+- **Exported singletons, static factories & callable object properties:** Tracks `export const mgr = new Manager()`, `export default new Manager()`, `Manager.getInstance().method()`, and arrow/function object properties (`execute: async (msg) => ...`) in `oxc` syntax & receiver analysis.
+- **Explicit `from` & `includeTests` tool parameters:** Added validated `from` endpoint support alongside `to` / `toFile` for `module-path` and `path`, and `includeTests` opt-in filtering (the OpenCode plugin now excludes test/spec files by default from `callers`, `usages`, `references`, `trace`, `callees`, `call-tree`, `dependents`, `path`, `module-path`, `unused`, and `unused-exports`, reporting `excludedTests` counts and falling back to test hits when only tests match).
+- **Subsystem `architecture` summary & routed-intent reporting:** `architecture` scans now report top-level source subsystems with file counts (`src/commands/ subsystem (N files)`), and auto-routed / re-routed queries surface `routed` in JSON output and `no_matches` hints.
+
+### Changed
+
+- **Generous default plugin budgets & clipped-count reporting:** Raised OpenCode plugin default response ceilings to `2048` UTF-8 bytes for text and `4096` bytes for JSON (up to `8192` bytes and `128` rows max), with `shown`/`total` fields in clipped JSON and `results=N/M` in clipped text footers.
+- **Automatic graph coverage & faster TS ESM import resolution:** Unconfigured graph queries (`path`, `module-path`, `cycles`, `dependents`, etc.) now continue up to `16,384` candidates (16s traversal budget) with 8-hop path defaults; `resolveModule` remaps TS ESM `.js` → `.ts`/`.tsx`/`.mts`/`.cts` for both relative and `tsconfig.json` `paths` aliases and probes exact/remapped targets before extension/index sweeps (cutting `.js` import probes from 18 to 2).
+- **Warm graph merging, batched cursor reauthorization & transparent stale recovery:** Multi-page traversals now merge parsed graph records into the session cache instead of overwriting earlier pages, cursor resume batches `glob` and `read` permission checks in groups of 16, non-eligible directory churn (logs, lockfiles, `.sqlite-wal`, gitignored files) no longer triggers false `stale_cursor` failures, and the OpenCode plugin retries a stale cursor once transparently.
+- **Grouped `dependents` & richer disambiguation:** Duplicate imports of the same target from one file are grouped with line numbers (`lines 1, 2`), `Multiple definitions` hints list up to 3 candidate `file:line` locations, `module-path` accepts unique path suffixes and reports which endpoint was missing, and `cycles` reports local value-edge and unresolved-import counts.
+
+### Fixed
+
+- **Explicit-intent natural-language normalization (`usages`, `trace`, `path`, `module-path`, `cycles`):** `prepareQuery` now normalizes plain-English questions even when an explicit `intent` is supplied — fixing `intent: "usages"` with `"Where is X used?"` (which previously matched unrelated words like `used`/`focused`), routing `"How does A reach B?"` with `intent: "trace"` to `path`, routing caller/trace questions under `intent: "path"`, supporting `A → B` / `A -> B` arrow pairs (with or without explicit `intent` / `toFile`), and expanding `cycles` phrasing.
+- **`"Who imports <file>?"` first-pass coverage:** Included `dependents` in the automatic graph budget, batched read prefetching, and warm graph cache so importer lookups complete on the first pass instead of stopping at 24 steps.
+
 ## [5.6.2] - 2026-12-26
 
 ### Changed

@@ -5,7 +5,7 @@ import { traverse } from "./callers.ts"
 import { checkAnswers, summarize } from "./paired.ts"
 import fixture from "./callers.json"
 
-const versions = ["3.2.7", "4.0.0", "5.5.0", "5.6.0"]
+const versions = ["3.2.7", "4.0.0", "5.0.0", "5.6.2", "5.7.0"]
 const cases = ["default", "pointer", "trace", "dependents"]
 const args = process.argv.slice(2)
 async function batch(dir, root, name) {
@@ -49,8 +49,11 @@ async function batch(dir, root, name) {
 }
 function chart(rows) {
   const labels = ["Callers", "Callers · pointer", "Trace", "Dependents"]
-  const colors = ["#a9b9cc", "#70baff", "#c6a3ff", "#4ed7b4"]
-  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 914" font-family="Segoe UI,Arial,sans-serif" fill="#eef5ff" font-size="16"><title>Carto navigation benchmarks · lower is better</title><rect width="1100" height="914" rx="18" fill="#0d1626"/><text x="30" y="45" font-size="27" font-weight="bold">Carto / navigation benchmarks</text><text x="1070" y="44" text-anchor="end">Lower is better ↓</text>`
+  const colors = ["#a9b9cc", "#70baff", "#f5a97f", "#c6a3ff", "#4ed7b4"]
+  const panelHeight = 45 + versions.length * 34 + 6
+  const panelStep = panelHeight + 12
+  const svgHeight = 110 + cases.length * panelStep + 12
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 ${svgHeight}" font-family="Segoe UI,Arial,sans-serif" fill="#eef5ff" font-size="16"><title>Carto navigation benchmarks · lower is better</title><rect width="1100" height="${svgHeight}" rx="18" fill="#0d1626"/><text x="30" y="45" font-size="27" font-weight="bold">Carto / navigation benchmarks</text><text x="1070" y="44" text-anchor="end">Lower is better ↓</text>`
   const metrics = [
     ["firstMs", "First search · ms"],
     ["p95Ms", "Warm p95 · ms"],
@@ -61,8 +64,8 @@ function chart(rows) {
     svg += `<text x="${168 + 235 * col}" y="91" font-weight="bold">${title}</text>`
   })
   cases.forEach((name, r) => {
-    const y = 110 + 195 * r
-    svg += `<rect x="20" y="${y}" width="1060" height="183" rx="10" fill="#18263b"/><text x="36" y="${y + 28}" font-weight="bold">${labels[r]}</text>`
+    const y = 110 + panelStep * r
+    svg += `<rect x="20" y="${y}" width="1060" height="${panelHeight}" rx="10" fill="#18263b"/><text x="36" y="${y + 28}" font-weight="bold">${labels[r]}</text>`
     versions.forEach((v, i) => {
       const top = y + 45 + i * 34
       svg += `<text x="36" y="${top + 15}" fill="${colors[i]}">${v}</text>`
@@ -79,7 +82,7 @@ function chart(rows) {
 }
 if (args[0] === "--worker") console.log(JSON.stringify(await batch(...args.slice(1))))
 else {
-  if (args.length !== 4) throw Error("Pass checkout paths for " + versions.join(", "))
+  if (args.length !== versions.length) throw Error("Pass checkout paths for " + versions.join(", "))
   const dirs = args.map((d) => resolve(d))
   const revisions = []
   for (const [i, dir] of dirs.entries()) {
@@ -93,12 +96,13 @@ else {
     revisions.push({ version: versions[i], sha: git("rev-parse", "HEAD") })
   }
   const rows = []
+  const corpus = dirs[dirs.length - 1]
   for (const name of cases) {
     const runs = versions.map(() => [])
     for (let round = 0; round < 5; round++)
-      for (let offset = 0; offset < 4; offset++) {
-        const i = (round + offset + cases.indexOf(name)) % 4
-        const p = Bun.spawnSync([process.execPath, import.meta.path, "--worker", dirs[i], dirs[3], name])
+      for (let offset = 0; offset < versions.length; offset++) {
+        const i = (round + offset + cases.indexOf(name)) % versions.length
+        const p = Bun.spawnSync([process.execPath, import.meta.path, "--worker", dirs[i], corpus, name])
         if (p.exitCode !== 0) throw Error(`${versions[i]} ${name}: ${p.stderr}`)
         runs[i].push(JSON.parse(p.stdout.toString()))
       }
