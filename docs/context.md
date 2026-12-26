@@ -1,0 +1,7 @@
+# Investigate a symbol
+
+Ask `Show context for submit`, `Investigate submit` or `How does submit work end to end?`. For a specific destination use `{ query: "submit", intent: "context", to: "persist", toFile: "store.ts", format: "json", bytes: 2048 }`. Explicit intents, `strict` and `match: "exact"` bypass automatic routing.
+
+Carto selects the best matching declaration by name, entry file and export status. Use `targetFile` for duplicate symbols. `scope`, extensions and include/exclude filters constrain the entire scan. `depth` defaults to three and caps at eight. Follow the same query and cursor to finish traversal or retrieve remaining rows. Context includes up to 16 downstream edges, four direct test callers and eight framework links. Narrow the search if results are capped. Optional `to` restricts downstream calls to a resolved path. An absent path leaves the entry and its direct tests visible.
+
+`D` marks an observed declaration. `R` marks a statically resolved call or test. `H` marks a possible link, including route hints and uncertain dispatch. Verify those links in source. A `storage` row is a call whose destination name or module suggests persistence; confidence applies to call resolution only. Test links do not measure execution coverage. JSON uses `file`, `line`, `symbol`, `kind`, `target`, `conf` and `hop` for graph evidence; relationship details carry the destination line. Run `bun test test/context.test.ts` after rebuilding the native binding.

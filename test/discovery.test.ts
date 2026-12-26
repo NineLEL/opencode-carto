@@ -9,6 +9,7 @@ const examples: Record<Intent, string> = {
   understand: "Show the repository layout",
   architecture: "Show entry points",
   concept: "How does caching work?",
+  context: "Show context for submit",
   definitions: "Where is save defined?",
   usages: "Where is save used?",
   implementations: "What implements Store?",

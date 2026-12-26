@@ -286,6 +286,7 @@ pub fn interpret(input: &Map<String, Value>) -> Option<Map<String, Value>> {
     }
 
     let patterns: &[(&Regex, &str)] = &[
+        (re!(r"(?i)^(?:(?:show|assemble|gather) (?:the )?context for (.+)|investigate (.+)|how does (.+) work end.to.end)$"), "context"),
         (re!(r"(?i)^(?:(?:find|show|list) )?(?:all )?(?:references|refs) (?:to|for) (.+)$"), "references"),
         (re!(r"(?i)^(?:(?:show|find) )?(?:the )?(?:(?:class|type) )?(?:hierarchy|inheritance) of (.+)$"), "hierarchy"),
         (re!(r"(?i)^(?:(?:show|find) )?(?:the )?(?:call tree (?:for|of)|downstream calls (?:of|from)) (.+)$"), "call-tree"),
@@ -318,12 +319,12 @@ pub fn interpret(input: &Map<String, Value>) -> Option<Map<String, Value>> {
         if capture.is_empty() {
             continue;
         }
-        if *intent == "concept" {
+        if matches!(*intent, "concept" | "context") {
             let q = strip_backticks_and_parens(capture);
             if re!(r"^[\p{L}\p{N}_$ .-]+$").is_match(q) {
                 let mut out = input.clone();
                 out.insert("query".into(), Value::String(q.to_string()));
-                out.insert("intent".into(), Value::String("concept".into()));
+                out.insert("intent".into(), Value::String((*intent).into()));
                 return Some(out);
             }
             return None;

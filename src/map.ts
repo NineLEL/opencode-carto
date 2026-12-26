@@ -43,6 +43,7 @@ import {
 } from "./graph"
 import { semanticIntents, semanticReport } from "./semantic"
 import { projectTemplate } from "./templates"
+import { assembleContext, type RelationshipProvider } from "./context"
 import { isTypeScriptLike, scoreTerm, addConceptDocs, conceptScores, type ConceptDoc, type MatchMode } from "./scan"
 import { relationshipHits, relationshipIntent } from "./relationships"
 import { symbolHistory } from "./git"
@@ -50,6 +51,7 @@ import { comparison, reviewDiff, testLinks, type Comparison } from "./review"
 import { factStore, type IndexStorage } from "./facts"
 
 export type Intent =
+  | "context"
   | "history"
   | "concept"
   | GraphIntent
@@ -108,6 +110,7 @@ export interface Query {
 }
 
 export interface MapOptions {
+  relationshipHits?: RelationshipProvider
   indexStorage?: IndexStorage
   session?: string
   readOnly?: boolean
@@ -144,7 +147,7 @@ const safe = (name: string) => native.isSafeName(name)
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const limit = (n: number | undefined, min: number, max: number, fallback: number) =>
   n !== undefined && Number.isInteger(n) ? Math.min(max, Math.max(min, n)) : fallback
-const graphIntents = new Set<Intent>(graphNames)
+const graphIntents = new Set<Intent>([...graphNames, "context"])
 export const validIntents = new Set<Intent>([
   "history",
   "concept",
@@ -391,6 +394,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
     const effectiveIntentRaw = input.intent ?? (meta?.intent as Intent | undefined) ?? "understand"
     const intent: Intent = validIntents.has(effectiveIntentRaw) ? effectiveIntentRaw : "understand"
     const graphOnly = graphIntents.has(intent)
+    const context = intent === "context"
     // Graph queries cannot emit edges until traversal finishes. Give an
     // unconfigured search a larger traversal allowance (up to 512 steps) without
     // increasing its response size. An explicit preset (including normal) still sets both.
@@ -1191,7 +1195,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           continue
         }
         if (!directory && intent === "config") continue
-        const schema = relationships && intent !== "routes" && path.endsWith(".prisma")
+        const schema = (context || relationships) && intent !== "routes" && path.endsWith(".prisma")
         if (!directory && (!child.file || (!source.test(path) && !schema) || /\.(min|generated)\./i.test(path))) {
           note("unsupported")
           continue
@@ -1744,8 +1748,8 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           content = masked
           contentHash = hashContent(content)
         }
-        const schema = relationships && intent !== "routes" && item.path.endsWith(".prisma")
-        if (relationships && !isTruncated && (schema || component || isTypeScriptLike(item.path))) {
+        const schema = (context || relationships) && intent !== "routes" && item.path.endsWith(".prisma")
+        if ((context || relationships) && !isTruncated && (schema || component || isTypeScriptLike(item.path))) {
           windowBytes += Buffer.byteLength(content)
           if (windowBytes <= 16 * WIDE_BYTES) windows.set(item.path, content)
           else {
@@ -2178,6 +2182,26 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           if (suggestions.length) break
         }
       }
+    } else if (context && !queue.length && graph.length) {
+      const report = assembleContext(graph, windows, {
+        query: input.query.trim(),
+        depth,
+        targetFile: cursorMeta.targetFile,
+        to: cursorMeta.to,
+        toFile: cursorMeta.toFile,
+        score: matchScore,
+        kinds,
+        exportedOnly,
+        isEntryPath,
+        signal,
+        relationships: options?.relationshipHits ?? relationshipHits,
+      })
+      hits.push(...report.hits)
+      if (report.hint) clarification = report.hint
+      if (report.clipped) {
+        partial = true
+        note("context_limit")
+      }
     } else if (useGraph && !queue.length && graph.length) {
       let ranges: Map<string, [number, number][]> | undefined
       const graphMatch =
@@ -2270,7 +2294,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       )
       signal.throwIfAborted()
     }
-    if (lspBridge && hits.length > 0) {
+    if (!context && lspBridge && hits.length > 0) {
       await promoteHitsWithLsp(base, hits, lspBridge, signal)
       signal.throwIfAborted()
     }
@@ -2379,7 +2403,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         gitState,
         diagnostics,
         unresolved,
-        windows: queue.length && (semantic || relationships) ? windows : undefined,
+        windows: queue.length && (semantic || relationships || context) ? windows : undefined,
         stamps: mappedFiles,
         snapshots: negSnapshots,
         id,
@@ -2414,7 +2438,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
           target,
           conf,
           hop,
-          detail: h.text.slice(2 + file.length).replace(/^:\d+\s*/, "") as string | undefined,
+          detail:
+            context && (kind === "entry" || kind === "calls" || kind === "tests" || kind === "storage")
+              ? undefined
+              : (h.text.slice(2 + file.length).replace(/^:\d+\s*/, "") as string | undefined),
         }
         if (Buffer.byteLength(JSON.stringify(row)) > 1960) row.detail = undefined
         if (bytes === 2048 && Buffer.byteLength(JSON.stringify(row)) > 1960) {
