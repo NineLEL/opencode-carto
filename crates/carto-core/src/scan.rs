@@ -44,6 +44,8 @@ pub struct ImportInfo {
 #[serde(rename_all = "camelCase")]
 pub struct SymbolInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub static_member: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<u32>,
@@ -63,6 +65,10 @@ pub struct SymbolInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub static_access: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1917,6 +1923,7 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
                     None
                 };
                 symbols.push(SymbolInfo {
+                    return_type: None,
                     static_member: None,
                     end: None,
                     name: d.name.clone(),
@@ -1989,6 +1996,8 @@ pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseRe
                         .unwrap_or_else(|| "<module>".to_string())
                 };
                 calls.push(CallInfo {
+                    factory: None,
+                    annotated: None,
                     static_access: None,
                     class_name: None,
                     name: name.to_string(),

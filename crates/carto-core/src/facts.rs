@@ -5,7 +5,7 @@ use serde_json::Value;
 const MAX_FACT_BYTES: usize = 64 * 1024;
 
 pub fn fact_identity(root: &str, file: &str) -> String {
-    sha256_hex(&format!("syntax-v4\0{root}\0{file}"))
+    sha256_hex(&format!("syntax-v5\0{root}\0{file}"))
 }
 
 pub fn fact_slot(id: &str, limit: usize) -> String {

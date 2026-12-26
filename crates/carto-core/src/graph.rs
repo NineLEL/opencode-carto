@@ -159,7 +159,7 @@ pub fn analyze(
         res
     };
 
-    let resolve_class_export = |file: &str, export_name: &str| -> Option<(&GraphFile, &crate::scan::ClassInfo)> {
+    let resolve_class_export = |file: &str, export_name: &str, typed: bool| -> Option<(&GraphFile, &crate::scan::ClassInfo)> {
         let mut pending: Vec<(String, String)> = vec![(file.to_string(), export_name.to_string())];
         let mut seen: HashSet<String> = HashSet::new();
         let mut found: Option<(&GraphFile, &crate::scan::ClassInfo)> = None;
@@ -186,12 +186,12 @@ pub fn analyze(
             }
             let start = pending.len();
             for imp in &f.imports {
-                if imp.reexport != Some(true) || imp.type_only == Some(true) {
+                if imp.reexport != Some(true) || (!typed && imp.type_only == Some(true)) {
                     continue;
                 }
                 if let Some(binding) = imp.bindings.as_ref().and_then(|bs| {
                     bs.iter()
-                        .find(|b| b.type_only != Some(true) && b.local == cur_name)
+                        .find(|b| (typed || b.type_only != Some(true)) && b.local == cur_name)
                 }) {
                     pending.truncate(start);
                     let Some(target) = imp.target.as_deref() else {
@@ -207,7 +207,7 @@ pub fn analyze(
                     && let Some(target) = imp.target.as_deref()
                     && imp.bindings.as_ref().is_some_and(|bs| {
                         bs.iter()
-                            .any(|b| b.type_only != Some(true) && b.local == "*")
+                            .any(|b| (typed || b.type_only != Some(true)) && b.local == "*")
                     })
                 {
                     pending.push((target.to_string(), cur_name.clone()));
@@ -220,7 +220,7 @@ pub fn analyze(
     let method_owner = |source: &GraphFile,
                         mut name: String,
                         method: &str,
-                        is_static: bool|
+                        is_static: bool, typed: bool|
      -> Option<(String, String, String)> {
         let mut seen: HashSet<String> = HashSet::new();
         let mut file = source;
@@ -236,10 +236,10 @@ pub fn analyze(
             if cls.is_none() {
                 let imp = file.imports.iter().find(|i| {
                     i.reexport != Some(true)
-                        && i.type_only != Some(true)
+                        && (typed || i.type_only != Some(true))
                         && i.bindings.as_ref().is_some_and(|bs| {
                             bs.iter()
-                                .any(|b| b.local == name && b.type_only != Some(true))
+                                .any(|b| b.local == name && (typed || b.type_only != Some(true)))
                         })
                 })?;
                 let original = imp
@@ -253,7 +253,7 @@ pub fn analyze(
                     return None;
                 }
                 let target_path = imp.target.as_deref()?;
-                let (resolved_file, resolved_cls) = resolve_class_export(target_path, original)?;
+                let (resolved_file, resolved_cls) = resolve_class_export(target_path, original, typed)?;
                 file = resolved_file;
                 cls = Some(resolved_cls);
             }
@@ -263,6 +263,12 @@ pub fn analyze(
                 && sym.static_member == Some(is_static)
             {
                 return Some((member, cls.name.clone(), file.file.clone()));
+            }
+            if nodes.contains_key(&member) {
+                let prefix = format!("{}.{method}@", cls.name);
+                if let Some(sym) = file.symbols.iter().find(|s| s.static_member == Some(is_static) && s.name.starts_with(&prefix)) {
+                    return Some((id(&file.file, &sym.name), cls.name.clone(), file.file.clone()));
+                }
             }
             let parent = cls.parent.as_ref()?;
             name = parent.clone();
@@ -301,14 +307,18 @@ pub fn analyze(
                 && c.local.is_none()
                 && (c.class_name.is_some() || binding.map(|(_, o)| o) != Some("*"))
             {
-                let target_cls = c
-                    .class_name
-                    .as_deref()
-                    .or(c.receiver.as_deref())
-                    .unwrap_or("");
-                let is_static = c.static_access.unwrap_or(c.class_name.is_none());
+                let (source, target_cls) = if let Some(factory) = &c.factory {
+                    let Some((Some(path), orig)) = bindings.get(factory.as_str()) else { continue };
+                    let Some(key) = follow(path, orig) else { continue };
+                    let Some((sym, path)) = nodes.get(&key) else { continue };
+                    let Some(name) = sym.return_type.as_deref() else { continue };
+                    (by_file[path], name)
+                } else {
+                    (f, c.class_name.as_deref().or(c.receiver.as_deref()).unwrap_or(""))
+                };
+                let is_static = c.static_access.unwrap_or(c.class_name.is_none() && c.factory.is_none());
                 let Some((member, owner, res_file)) =
-                    method_owner(f, target_cls.to_string(), &c.name, is_static)
+                    method_owner(source, target_cls.to_string(), &c.name, is_static, c.annotated == Some(true))
                 else {
                     continue;
                 };
@@ -581,8 +591,9 @@ pub fn analyze(
                 Some(idx) => &k[idx + 1..],
                 None => k.as_str(),
             };
-            let tail = name.rsplit('.').next().unwrap_or(name);
-            wildcard || matches(name) || matches(tail)
+            let canonical = name.split('@').next().unwrap_or(name);
+            let tail = canonical.rsplit('.').next().unwrap_or(canonical);
+            wildcard || matches(name) || matches(canonical) || matches(tail)
         })
         .collect();
 

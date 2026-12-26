@@ -2,6 +2,7 @@ import { type ImportInfo, type DeclInfo } from "./scan"
 import { native, type NativeCachedFileRef } from "./native"
 
 export type SymbolInfo = {
+  returnType?: string
   staticMember?: boolean
   end?: number
   name: string
@@ -14,6 +15,8 @@ export type SymbolInfo = {
   aliases?: string[]
 }
 type Call = {
+  factory?: string
+  annotated?: boolean
   staticAccess?: boolean
   className?: string
   name: string

@@ -18,6 +18,8 @@ use oxc_semantic::{NodeId, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{HashMap, HashSet};
 
+mod receivers;
+
 fn is_callable_expr(expr: &Expression<'_>) -> bool {
     matches!(
         expr,
@@ -57,16 +59,6 @@ fn property_key_text<'a>(key: &'a PropertyKey<'a>, source: &'a str) -> String {
                 .unwrap_or("")
                 .to_string()
         }
-    }
-}
-
-fn type_ref_ident(ty: &TSType<'_>) -> Option<String> {
-    match ty {
-        TSType::TSTypeReference(tr) => match &tr.type_name {
-            TSTypeName::IdentifierReference(id) => Some(id.name.as_str().to_string()),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
@@ -134,7 +126,9 @@ fn collect_binding_spans(pattern: &BindingPattern<'_>, out: &mut HashSet<u32>) {
 enum MemberObj {
     This,
     Super,
-    NewIdent(String),
+    NewIdent(oxc_syntax::reference::ReferenceId),
+    Factory(oxc_syntax::reference::ReferenceId),
+    Field(String),
     Ident(oxc_syntax::reference::ReferenceId),
     Other,
 }
@@ -240,6 +234,7 @@ impl<'a> SyntaxCollector<'a> {
         let (end_line, _) = self.line_index.line_col_utf16(node_span.end as usize);
         let sym_idx = self.graph.symbols.len();
         self.graph.symbols.push(SymbolInfo {
+            return_type: None,
             static_member,
             name: new_owner.clone(),
             kind: Some(kind.to_string()),
@@ -1056,10 +1051,17 @@ impl<'a> SyntaxCollector<'a> {
             Expression::Super(_) => ("?".to_string(), MemberObj::Super),
             Expression::NewExpression(n) => {
                 if let Expression::Identifier(id) = unwrap_callee(&n.callee) {
-                    ("?".to_string(), MemberObj::NewIdent(id.name.as_str().to_string()))
+                    ("?".to_string(), MemberObj::NewIdent(id.reference_id()))
                 } else {
                     ("?".to_string(), MemberObj::Other)
                 }
+            }
+            Expression::CallExpression(call) => match unwrap_callee(&call.callee) {
+                Expression::Identifier(id) => ("?".into(), MemberObj::Factory(id.reference_id())),
+                _ => ("?".into(), MemberObj::Other),
+            },
+            Expression::StaticMemberExpression(mem) if matches!(mem.object, Expression::ThisExpression(_)) => {
+                ("?".into(), MemberObj::Field(mem.property.name.to_string()))
             }
             _ => ("?".to_string(), MemberObj::Other),
         }
@@ -1572,6 +1574,7 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         (decl_node_id, collector.def_spans.get(&span_start).copied())
     };
 
+    let receivers = receivers::Receivers::new(&semantic, &collector.def_spans, &mut collector.graph);
     for item in collector.pending {
         let sym_id = item
             .ref_id
@@ -1613,6 +1616,8 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
 
         let mut class_name: Option<String> = None;
         let mut static_access: Option<bool> = None;
+        let mut factory = None;
+        let mut annotated = None;
 
         if item.receiver.is_some()
             && local_idx.is_none()
@@ -1635,43 +1640,24 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
                         static_access = Some(*is_static);
                     }
                 }
-                MemberObj::NewIdent(name) => {
-                    class_name = Some(name);
-                }
-                MemberObj::Ident(obj_ref_id) => {
-                    if let Some(obj_sym) = scoping.get_reference(obj_ref_id).symbol_id() {
-                        let decl_id = scoping.symbol_declaration(obj_sym);
-                        match nodes.kind(decl_id) {
-                            AstKind::VariableDeclarator(vd) => {
-                                if let Some(init) = &vd.init
-                                    && let Expression::NewExpression(ne) = unwrap_callee(init)
-                                    && let Expression::Identifier(cid) = unwrap_callee(&ne.callee)
-                                {
-                                    class_name = Some(cid.name.as_str().to_string());
-                                } else if let Some(ann) = &vd.type_annotation {
-                                    class_name = type_ref_ident(&ann.type_annotation);
-                                }
-                            }
-                            AstKind::FormalParameter(fp) => {
-                                if let Some(ann) = &fp.type_annotation {
-                                    class_name = type_ref_ident(&ann.type_annotation);
-                                }
-                                if class_name.is_none() {
-                                    continue;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
                 MemberObj::Other => {}
+                other => match receivers.resolve(other, item.enclosing_class.as_ref()) {
+                    Some(receivers::Target::Instance(name, typed)) => {
+                        class_name = Some(name);
+                        annotated = typed.then_some(true);
+                    }
+                    Some(receivers::Target::Factory(name)) => {
+                        factory = Some(name);
+                        annotated = Some(true);
+                    }
+                    Some(receivers::Target::Static) => static_access = Some(true),
+                    None => continue,
+                },
             }
             if let Some(ref cls) = class_name {
                 let target_name = format!("{cls}.{}", item.name);
                 let want_static = static_access.unwrap_or(false);
-                if let Some(idx) = collector.graph.symbols.iter().position(|s| {
-                    s.name == target_name && s.static_member.unwrap_or(false) == want_static
-                }) {
+                if let Some(idx) = receivers.method(&target_name, want_static) {
                     collector.graph.symbols[idx].referenced = true;
                     local_idx = Some(idx);
                 }
@@ -1681,6 +1667,8 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
         let local_name = local_idx.map(|idx| collector.graph.symbols[idx].name.clone());
         let (line, col) = line_index.line_col_utf16(item.token_start as usize);
         collector.graph.calls.push(CallInfo {
+            annotated,
+            factory,
             name: item.name,
             line: line + 1,
             col: col + 1,
