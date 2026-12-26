@@ -1677,7 +1677,11 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         if (component) {
           const masked = extractComponentScripts(
             content,
-            /\.vue$/i.test(item.path) && (intent === "references" || intent === "usages" || intent === "unused"),
+            intent === "references" || intent === "usages" || intent === "unused"
+              ? /\.vue$/i.test(item.path)
+                ? "vue"
+                : "svelte"
+              : undefined,
           )
           if (!masked) continue
           content = masked
@@ -2743,7 +2747,7 @@ function diversify(hits: Hit[], single: boolean, limit: number) {
   return order.map((i) => hits[i])
 }
 
-function extractComponentScripts(content: string, template: boolean): string | undefined {
+function extractComponentScripts(content: string, template?: "vue" | "svelte"): string | undefined {
   const lower = content.replace(/[A-Z]/g, (c) => c.toLowerCase())
   const blocks: { start: number; end: number }[] = []
   let i = 0
@@ -2815,5 +2819,5 @@ function extractComponentScripts(content: string, template: boolean): string | u
     masked += content.slice(last, block.start).replace(/[^\n\r]/g, " ") + content.slice(block.start, block.end) + ";"
     last = block.end + 1
   }
-  return template ? projectTemplate(content, masked, blocks) : masked
+  return template ? projectTemplate(content, masked, blocks, template) : masked
 }

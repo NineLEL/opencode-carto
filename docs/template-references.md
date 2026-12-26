@@ -8,3 +8,10 @@ reads preserve source positions and do not add caller edges. Kebab-case tags
 map to PascalCase. `v-for` and slot names shadow outer bindings in their subtree.
 The static scan handles direct script bindings, not implicit Options API state,
 runtime registrations, dynamic component names or arbitrary JavaScript syntax.
+
+In Svelte, try `references` on the imported function behind `<Panel />`,
+`on:click={submit}` or `onclick={submit}`. Use `usages` for `bind:value={title}`,
+`{title}` and shorthand props. The scan respects `#each` names, `#await`
+branches and slot `let:` bindings. It handles simple brace expressions and
+one level of nested braces; deeply nested expressions and snippet parameters
+are outside this static subset.

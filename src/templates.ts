@@ -18,7 +18,8 @@ const tokens =
 const reserved =
   /^(?:true|false|null|undefined|this|new|typeof|instanceof|in|void|delete|return|if|else|await|async|function|let|var|const|class|throw|yield|of|as|default|import|export|super|switch|case|for|while|break|continue|try|catch|finally|do|with|debugger|enum|extends)$/
 
-export function projectTemplate(source: string, script: string, blocks: Range[]) {
+export function projectTemplate(source: string, script: string, blocks: Range[], dialect: "vue" | "svelte") {
+  const svelte = dialect === "svelte"
   const stack: Frame[] = []
   const spans: (Range & { name: string })[] = []
   const shadowed = (name: string) => stack.some((frame) => frame.locals.has(name))
@@ -43,9 +44,7 @@ export function projectTemplate(source: string, script: string, blocks: Range[])
   const vue = (attrs: Attribute[], frame: Frame) => {
     const loop = attrs.find((a) => a.name === "v-for")
     if (loop) {
-      const match =
-        /^(.+?\S)\s+(?:in|of)\s+([^]+)$/s.exec(loop.value.trimStart()) ??
-        /^(\S)\s+(?:in|of)\s+([^]+)$/.exec(loop.value.trimStart())
+      const match = /^(.*?\S)\s+(?:in|of)\s+([^]+)$/s.exec(loop.value.trimStart())
       if (!match) return
       expression(match[2], loop.start + loop.value.length - match[2].length)
       bind(frame, match[1])
@@ -60,8 +59,49 @@ export function projectTemplate(source: string, script: string, blocks: Range[])
     for (const a of attrs) if (/^(?:#|v-slot(?:[:.]|$))/.test(a.name)) bind(frame, a.value)
   }
 
-  const tags =
-    /<!--[^]*?(?:-->|$)|<\/?([a-zA-Z][\w:.-]*)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>|\{\{([^]*?)(?:\}\}|$)/g
+  const directive = (body: string, start: number) => {
+    const parent = stack.at(-1)
+    if (body.startsWith("/")) {
+      if (parent?.tag === "#" + body.slice(1).trim()) stack.pop()
+      return
+    }
+    if (body.startsWith(":")) {
+      if (!parent?.tag.startsWith("#")) return
+      parent.locals.clear()
+      if (/^:(?:then|catch)\s/.test(body)) bind(parent, body.slice(body.indexOf(" ") + 1))
+      if (body.startsWith(":else if ")) expression(body.slice(9), start + 9)
+      return
+    }
+    if (body.startsWith("#")) {
+      const tag = body.split(/\s/, 1)[0]
+      const frame: Frame = { tag, locals: new Set(), skip: false }
+      const value = body.slice(tag.length)
+      const separator =
+        tag === "#each" ? /\s+as\s+/.exec(value) : tag === "#await" ? /\s+(?:then|catch)\s+/.exec(value) : null
+      expression(value.slice(0, separator?.index), start + tag.length)
+      if (separator) {
+        const pattern = value.slice(separator.index + separator[0].length)
+        bind(frame, pattern.split("(", 1)[0])
+        stack.push(frame)
+        if (pattern.includes("(")) {
+          const key = pattern.slice(pattern.indexOf("("))
+          expression(key, start + body.length - key.length)
+        }
+      } else stack.push(frame)
+      return
+    }
+    if (body.startsWith("@const ") && parent) {
+      const eq = body.indexOf("=")
+      if (eq > 0) {
+        expression(body.slice(eq + 1), start + eq + 1)
+        bind(parent, body.slice(7, eq))
+      }
+    } else expression(body, start)
+  }
+
+  const tags = svelte
+    ? /<!--[^]*?(?:-->|$)|<\/?([a-zA-Z][\w:.-]*)(?=[\s/>])((?:[^<>"'{]|"[^"]*"|'[^']*'|\{(?:[^{}]|\{[^{}]*\})*\})*)>|\{((?:[^{}]|\{[^{}]*\})*)\}/g
+    : /<!--[^]*?(?:-->|$)|<\/?([a-zA-Z][\w:.-]*)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>|\{\{([^]*?)(?:\}\}|$)/g
   let block = 0
   for (let m; (m = tags.exec(source));) {
     if (tags.lastIndex === blocks[block]?.start && m[1]?.toLowerCase() === "script") {
@@ -71,7 +111,9 @@ export function projectTemplate(source: string, script: string, blocks: Range[])
     if (m[0].startsWith("<!--")) continue
     const parent = stack.at(-1)
     if (m[3] !== undefined) {
-      if (parent && !parent.skip) expression(m[3], m.index + 2)
+      if (stack.length >= 128) break
+      if (svelte && !parent?.skip) directive(m[3], m.index + 1)
+      else if (parent && !parent.skip) expression(m[3], m.index + 2)
       continue
     }
     const tag = m[1]
@@ -80,8 +122,29 @@ export function projectTemplate(source: string, script: string, blocks: Range[])
       continue
     }
     if (stack.length >= 128) break
-    const frame: Frame = { tag, locals: new Set(), skip: parent ? parent.skip : tag !== "template" }
+    const frame: Frame = {
+      tag,
+      locals: new Set(),
+      skip: svelte ? !!parent?.skip || tag === "style" || tag === "script" : parent ? parent.skip : tag !== "template",
+    }
     stack.push(frame)
+    if (svelte) {
+      if (!frame.skip) {
+        if (/^[A-Z]/.test(tag)) add(tag, m.index + 1)
+        const offset = m.index + 1 + tag.length
+        const locals: string[] = []
+        for (const a of m[2].matchAll(
+          /(?:let:([\w$]+)\s*=\s*)?\{((?:[^{}]|\{[^{}]*\})*)\}|(?:let|bind|class):([\w$]+)(?![\w$]|\s*=)/g,
+        )) {
+          if (a[1] || a[0].startsWith("let:")) locals.push(a[2] ?? a[3])
+          else if (a[3]) add(a[3], offset + a.index + a[0].indexOf(":") + 1)
+          else expression(a[2], offset + a.index + 1)
+        }
+        for (const local of locals) bind(frame, local)
+      }
+      if (m[0].endsWith("/>") || voidTag.test(tag)) stack.pop()
+      continue
+    }
     const attrs: Attribute[] = []
     for (const a of m[2].matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
       const value = a[2] ?? a[3] ?? a[4] ?? ""

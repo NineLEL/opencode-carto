@@ -5,6 +5,41 @@ import { join } from "node:path"
 import { map } from "../src/map"
 import type { GraphHit } from "../src/graph"
 
+test("Svelte aliases, event props, directives, shorthand and interpolation resolve to script bindings", () =>
+  check(
+    "View.svelte",
+    `<script lang="ts">
+import { Card as Panel, save as submit } from './ui'
+let title = ''
+</script>
+<Panel on:save|once={submit} {title} />
+<input bind:value={title} />
+<button onclick={() => submit()}>{title}</button>
+<!-- {submit} --> <style>button { color: submit }</style>`,
+    async (find) => {
+      expect(await find("Card")).toMatchObject([{ line: 5, kind: "references", target: "ui.ts:Card" }])
+      expect((await find("save")).map((h) => h.line)).toEqual([5, 7])
+      expect((await find("title", "usages")).map((h) => h.line)).toEqual([5, 6, 7])
+      expect(await find("save", "callers")).toHaveLength(0)
+    },
+  ))
+
+test("Svelte each, await and let locals shadow only inside the active block", () =>
+  check(
+    "View.svelte",
+    `<script>import {save} from './ui'</script>
+{#each items as {save}, i (i)}<button on:click={save}/>
+{:else}{save}{/each}
+<Panel let:save><button onclick={save}/></Panel>
+{#await request then save}{save}{:catch save}{save}{/await}
+<Panel let:value={save}>{save}</Panel>
+<button onclick={save} />`,
+    async (find) => {
+      expect((await find("save")).map((h) => h.line)).toEqual([3, 7])
+      expect((await find("save", "usages")).map((h) => h.line)).toEqual([3, 7])
+    },
+  ))
+
 async function check(
   file: string,
   source: string,
