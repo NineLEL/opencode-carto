@@ -4,13 +4,13 @@
 
 `opencode-carto` registers a `carto` tool and read-only `carto` subagent inside OpenCode V2. Instead of spending context on repeated `grep` + full-file `read` loops, Carto answers plain-English navigation questions in one shot with exact `file:line:col` coordinates, statically resolved import/call/type graphs, confidence markers (`D` / `R` / `H`), and strict UTF-8 byte budgets.
 
-### Highlights in `5.7.0`
+### Highlights in `5.7.1`
 
+- **Breakthrough native Rust (`oxc`) speed & lowest memory ever:** Modular `fastGraphMap()` dispatch, pre-compiled Rust `CompiledGraph` snapshots (`EdgeProfile` including `dependents` and `impact`), integer `snapshotId` handles, 4-thread parallel Rust disk read + slim batch parsing, per-session stat warm caching, and zero-callback native term matching make `5.7.1` the fastest release across every metric — **2.3×–3.6× faster cold** (`30–39 ms`), **13×–26× faster warm** (`1.59–1.85 ms` p50, `2.43–3.17 ms` p95), and **11–17% lower peak RSS** (`84–87 MiB`) than `5.6.2`/`5.7.0` (and **23×–31× faster cold**, **94×–143× faster warm**, **~73% less memory** than `3.2.7`/`4.0.0`) with zero functionality loss.
 - **One-shot natural-language & explicit routing:** Plain questions (`Who calls X?`, `Where is X used?`, `Who imports path/file.ts?`, `How does A reach B?`, `A → B`) normalize cleanly even when an explicit `intent` (`usages`, `trace`, `path`, `module-path`, `cycles`, `dependents`) is passed — eliminating keyword false positives and reporting `routed` when auto-routed.
 - **Injected receivers, singletons & dynamic `path` candidates:** Follows typed property chains (`client.wordForge?.handle(...)`), ambient `declare module "..."` interface augmentations, exported singletons (`export const mgr = new Manager()`), static factories (`Manager.getInstance().method()`), and callable object properties (`execute: async (msg) => ...`), and surfaces `H` dynamic-receiver candidates with exact coordinates when static routes do not exist.
 - **Clean signal by default:** Excludes test/spec files by default in OpenCode plugin graph queries (`callers`, `usages`, `references`, `trace`, `dependents`, etc.) with `includeTests: true` opt-in, groups duplicate `dependents` imports per file with line lists, includes candidate `file:line` locations on ambiguous definitions, and summarizes top-level source subsystems in `architecture`.
 - **Generous defaults & resilient warm sessions:** Defaults OpenCode tool responses to `2048` bytes (text) / `4096` bytes (JSON, up to `8192` bytes) with `shown`/`total` reporting, merges warm session graph caches across multi-page scans, ignores non-eligible directory churn (logs, lockfiles, `.sqlite-wal`) on cursors, transparently retries a stale cursor once, and resolves TS ESM `.js` → `.ts` path aliases in 2 probes instead of 18.
-- **Native Rust (`oxc`) performance:** Compared to `3.2.7` and `4.0.0` (TypeScript compiler), `5.7.0` runs **8–9× faster** on first search, **12–13× faster** on warm queries, and uses **~71% less peak memory** (`~90 MiB` vs `~310 MiB`) with zero `typescript` runtime dependency.
 
 ---
 
@@ -102,8 +102,8 @@ Ask OpenCode a plain question without choosing an intent:
 Output in Carto's own repository:
 
 ```text
-R src/map.ts:253 hop=1 map calls src/config.ts:loadCartoConfig
-  253 |     const config = await loadCartoConfig(base, authorize, signal)
+R src/map.ts:285 hop=1 map calls src/config.ts:loadCartoConfig
+  285 |     const config = await loadCartoConfig(base, authorize, signal)
 STOP complete 27/512
 STAMP s_...
 ```
@@ -193,7 +193,7 @@ Carto uses a two-layer hybrid architecture (see [docs/architecture.md](docs/arch
 ### Output Formats
 
 - **`default`** — Compact human- and LLM-readable lines with optional `peek` snippets and `@ dir/` prefix compaction (`compact: true`).
-- **`pointer`** — Ultra-compact coordinate lines (`R src/map.ts:253:26 map ->src/config.ts:loadCartoConfig #1`).
+- **`pointer`** — Ultra-compact coordinate lines (`R src/map.ts:285:26 map ->src/config.ts:loadCartoConfig #1`).
 - **`json`** — Strict UTF-8-bounded JSON with `stop`, `hits` (`file`, `line`, `col`, `kind`, `symbol`, `target`, `hop`, `conf`, `detail`), plus optional `cursor`, `routed`, `excludedTests`, `shown`, `total`, `remaining`, `suggestions`, `stats`, `coverage`, `stamp`, `stale`, `hint`, and `shards`.
 
 ### Stop Reasons & Footers
@@ -371,39 +371,39 @@ Optional read-only project config at the repository root (symlink-guarded; canno
 
 ## Benchmarks
 
-### Five Versions on the Same Source Tree (`3.2.7` → `4.0.0` → `5.0.0` → `5.6.2` → `5.7.0`)
+### Six Versions on the Same Source Tree (`3.2.7` → `4.0.0` → `5.0.0` → `5.6.2` → `5.7.0` → `5.7.1`)
 
-Measured across **10,100 searches** (5 rotated fresh Bun 1.4.5 processes × 101 searches × 4 workloads × 5 versions) on the same `5.7.0` `src/` corpus (Windows x64, Intel Core i5-11400H). All four workloads query `loadCartoConfig`.
+Measured across **12,120 searches** (5 rotated fresh Bun 1.4.5 processes × 101 searches × 4 workloads × 6 versions) on the same `5.7.1` `src/` corpus (Windows x64, Intel Core i5-11400H). All four workloads query `loadCartoConfig`.
 
-| Workload | Metric | `3.2.7` (TS) | `4.0.0` (TS) | `5.0.0` (Rust) | `5.6.2` (Rust) | **`5.7.0` (Rust)** | `5.7.0` vs `3.2.7` / `4.0.0` |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **Callers (`default`)** | First / Warm p50 / p95 | `782.4` / `170.6` / `229.4 ms` | `747.8` / `169.6` / `221.5 ms` | `90.1` / `40.1` / `49.6 ms` | `81.6` / `12.2` / `14.6 ms` | **`87.4` / `12.8` / `15.1 ms`** | **8.6–9.0× cold · 13.2× warm · -71% RSS** |
-| **Callers (`pointer`)** | First / Warm p50 / p95 | `733.4` / `172.0` / `230.3 ms` | `740.0` / `170.9` / `224.3 ms` | `89.1` / `39.9` / `48.8 ms` | `79.7` / `12.2` / `15.0 ms` | **`88.6` / `13.0` / `16.5 ms`** | **8.3–8.4× cold · 13.1× warm · -72% RSS** |
-| **Trace (`full`)** | First / Warm p50 / p95 | `732.0` / `172.0` / `218.6 ms` | `752.9` / `170.5` / `224.0 ms` | `90.4` / `40.8` / `49.5 ms` | `81.2` / `12.6` / `15.2 ms` | **`93.5` / `13.4` / `15.7 ms`** | **7.8–8.1× cold · 12.7× warm · -72% RSS** |
-| **Dependents (`zoom: 2`)** | First / Warm p50 / p95 | `738.2` / `174.0` / `223.6 ms` | `742.1` / `171.5` / `222.5 ms` | `92.1` / `42.1` / `52.3 ms` | `80.7` / `13.8` / `16.9 ms` | **`93.9` / `14.6` / `17.0 ms`** | **7.9× cold · 11.7× warm · -71% RSS** |
-| **Peak RSS** | Median across workloads | `295–319 MiB` | `302–325 MiB` | `181–192 MiB` | `88–90 MiB` | **`88–92 MiB`** | **3.3–3.6× lower memory (`2×` vs `5.0.0`)** |
+| Workload | Metric | `3.2.7` (TS) | `4.0.0` (TS) | `5.0.0` (Rust) | `5.6.2` (Rust) | `5.7.0` (Rust) | **`5.7.1` (Rust)** | `5.7.1` vs `5.6.2` / `5.7.0` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| **Callers (`default`)** | First / Warm p50 / p95 | `927.1` / `217.8` / `289.3 ms` | `889.9` / `227.5` / `301.2 ms` | `97.6` / `46.4` / `61.9 ms` | `98.6` / `41.9` / `47.9 ms` | `108.7` / `41.4` / `49.4 ms` | **`30.3` / `1.59` / `2.43 ms`** | **3.3–3.6× cold · 20–26× warm** |
+| **Callers (`pointer`)** | First / Warm p50 / p95 | `890.3` / `215.3` / `269.5 ms` | `930.0` / `223.6` / `341.4 ms` | `96.1` / `45.2` / `58.5 ms` | `96.7` / `39.9` / `47.5 ms` | `106.1` / `40.5` / `46.9 ms` | **`31.2` / `1.65` / `2.81 ms`** | **3.1–3.4× cold · 17–24× warm** |
+| **Trace (`full`)** | First / Warm p50 / p95 | `919.5` / `220.9` / `298.0 ms` | `1,014.5` / `219.4` / `313.4 ms` | `97.8` / `46.4` / `58.0 ms` | `90.9` / `33.9` / `40.0 ms` | `120.6` / `38.9` / `44.9 ms` | **`39.2` / `1.70` / `3.17 ms`** | **2.3–3.1× cold · 13–23× warm** |
+| **Dependents (`zoom: 2`)** | First / Warm p50 / p95 | `914.3` / `219.1` / `281.0 ms` | `905.1` / `214.2` / `275.6 ms` | `104.5` / `48.1` / `69.4 ms` | `94.9` / `36.3` / `43.1 ms` | `104.2` / `37.1` / `44.5 ms` | **`37.3` / `1.85` / `2.86 ms`** | **2.5–2.8× cold · 15–20× warm** |
+| **Peak RSS** | Median across workloads | `298–320 MiB` | `306–326 MiB` | `181–186 MiB` | `97–100 MiB` | `98–102 MiB` | **`84–87 MiB`** | **-11% to -17% RSS (-73% vs 3.x/4.x)** |
 
-![Carto 3.2.7, 4.0.0, 5.0.0, 5.6.2 and 5.7.0: first search, warm p95, peak memory and response size](bench/versions.svg)
+![Carto 3.2.7, 4.0.0, 5.0.0, 5.6.2, 5.7.0 and 5.7.1: first search, warm p95, peak memory and response size](bench/versions.svg)
 
-See [bench/versions.json](bench/versions.json) for raw per-batch timings, commit SHAs, and hardware details. To reproduce, pass five prepared checkout paths in version order to `bun run bench:versions`.
+See [bench/versions.json](bench/versions.json) for raw per-batch timings, commit SHAs, and hardware details. To reproduce, pass six prepared checkout paths in version order to `bun run bench:versions`.
 
 ### Local Single-Process Benchmark (`bun run bench`)
 
-Measured on `5.7.0`'s own `src/` (`26` files, `307,481` source bytes):
+Measured on `5.7.1`'s own `src/` (`26` files, `337,983` source bytes):
 
 | Intent | First search | Warm median / p95 / p99 | Response | Payload reduction |
 | --- | ---: | ---: | ---: | ---: |
-| `trace` | `96.58 ms` | `13.58` / `17.34` / `18.08 ms` | `258 B` (~65 tok) | **99.92%** |
-| `callers` | `21.72 ms` | `13.31` / `16.45` / `18.06 ms` | `195 B` (~49 tok) | **99.94%** |
-| `dependents` | `17.84 ms` | `14.61` / `18.08` / `19.68 ms` | `143 B` (~36 tok) | **99.95%** |
+| `trace` | `80.79 ms` | `3.04` / `5.05` / `7.29 ms` | `258 B` (~65 tok) | **99.92%** |
+| `callers` | `8.73 ms` | `3.00` / `4.76` / `6.41 ms` | `195 B` (~49 tok) | **99.94%** |
+| `dependents` | `7.99 ms` | `3.19` / `5.33` / `7.61 ms` | `143 B` (~36 tok) | **99.96%** |
 
 ![Median and 95th-percentile warm latency and maximum response size for trace, callers, and dependents queries.](bench/results.svg)
 
 ### Competitive Comparison (`bun run bench:compare` & `bun run bench:accuracy`)
 
 - **Accuracy (`bun run bench:accuracy`):** **Precision `1.00`, Recall `1.00`** across **210** labeled TypeScript call-site examples (aliases, barrels, namespaces, typed arrows, shadowing, callbacks, constructs, lookalikes).
-- **Context size:** **194–258 bytes** per resolved query vs `156–235 KiB` for `grep` + `read` (**702×–1,213× smaller**).
-- **Latency:** Warm Carto `trace` (`13.32 ms` median / `15.07 ms` p95) and `callers` (`14.17 ms` / `18.44 ms`) outpace spawning `rg` (`17.76 ms` / `19.21 ms`) and are **~125× faster** than `ts.createProgram` (`1,753 ms` median).
+- **Context size:** **194–258 bytes** per resolved query vs `177–264 KiB` for `grep` + `read` (**782×–1,360× smaller**).
+- **Latency:** Warm Carto `trace` (`2.91 ms` median / `5.04 ms` p95), `callers` (`3.36 ms` / `7.21 ms`), and semantic `usages` (`13.21 ms` / `16.43 ms`) all outpace spawning `rg` (`21.57 ms` / `25.68 ms` — **6.4×–7.4× faster**) and are **~700×–800× faster** than `ts.createProgram` (`2,337 ms` median).
 
 ![Call-site precision, recall, and F1 comparison across Carto, TypeScript compiler API, regex call search, and ripgrep.](bench/compare-accuracy.svg)
 
@@ -415,12 +415,12 @@ Measured on `5.7.0`'s own `src/` (`26` files, `307,481` source bytes):
 
 ## Upgrading & Rollback
 
-### Upgrading to `5.7.0`
+### Upgrading to `5.7.1`
 
-1. Update: `bun add opencode-carto@5.7.0` (or `npm install opencode-carto@5.7.0`).
+1. Update: `bun add opencode-carto@5.7.1` (or `npm install opencode-carto@5.7.1`).
 2. Keep a single `opencode-carto` entry in `opencode.json`, reload OpenCode (`/reload`), and start a fresh session.
 3. No `typescript` runtime dependency or manual cache cleanup is needed (`CARTO_PERSIST_INDEX=1` invalidates older schemas automatically).
-4. **Notable defaults in `5.7.0`:** OpenCode tool calls default to `2048` text bytes / `4096` JSON bytes and exclude test files from production graph queries unless `includeTests: true` is passed.
+4. **Notable defaults in `5.7.x`:** OpenCode tool calls default to `2048` text bytes / `4096` JSON bytes and exclude test files from production graph queries unless `includeTests: true` is passed.
 
 ### Testing a Local Source Checkout
 
@@ -447,6 +447,7 @@ Pin `opencode-carto@5.6.2` (or `4.0.0` for the pure-JS fallback), reload OpenCod
 
 | `opencode-carto` | `@opencode/plugin` | Runtime & Platforms |
 | --- | --- | --- |
+| `5.7.1` | `2.6.2` | Node 20+ / Bun 1.4.5 (all 8 prebuilt native Rust targets; modular `fastGraphMap`, compiled Rust graph snapshots, snapshot-ID handles, 4-thread parallel disk batch parsing, zero-callback native matching) |
 | `5.7.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (all 8 prebuilt native Rust targets; one-shot `usages`/`trace`/`dependents` routing, typed & dynamic injected-receiver paths, `from`/`includeTests`, generous defaults) |
 | `5.6.x` | `2.6.2` | Node 20+ / Bun 1.4.5 (all 8 prebuilt native Rust targets; `context`, typed dispatch/events, HTTP/Prisma, LSP discovery, Git diff review) |
 | `5.4.0–5.5.0` | `2.6.2` | Node 20+ / Bun 1.4.5 (all 8 prebuilt native Rust targets; targeted 128 KiB discovery, definition suggestions, ranking & pagination) |
