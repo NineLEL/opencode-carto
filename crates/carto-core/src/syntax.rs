@@ -1687,6 +1687,10 @@ pub fn parse_typescript(file: &str, text: &str) -> ParseResult {
                     }
                 }
                 MemberObj::Other => {}
+                // Preserve an ambient member call as a discovery hint. A bound but
+                // unresolved receiver may be shadowed or reassigned and must still
+                // pass the scoped receiver checks below.
+                MemberObj::Ident(rid) if scoping.get_reference(rid).symbol_id().is_none() => {}
                 other => match receivers.resolve(other, item.enclosing_class.as_ref()) {
                     Some(receivers::Target::Instance(name, typed)) => {
                         class_name = Some(name);
