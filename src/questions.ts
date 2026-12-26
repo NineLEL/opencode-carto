@@ -88,11 +88,20 @@ const fileTargetIntents = new Set([
   "related",
 ])
 
+const genericSelfListQuery =
+  /^(?:(?:show|list|find|get|display|map|inspect|summarize)\s+)?(?:the\s+|all\s+|this\s+)?(?:(?:repo|repository|project|codebase|app|application|dashboard|http|api)\s+)*(?:layout|architecture|structure|overview|subsystems?|routes?|endpoints?|modules?|boundaries|diagram|health|cycles?|unused(?:\s+exports?)?)\s*\??$/i
+
 export function prepareQuery(input: Query, meta?: CursorMeta): Query {
-  // Treat `{ intent: "diagram", query: "diagram" }` (etc.) as a repo-wide listing instead of filename search.
+  // Treat `{ intent: "diagram", query: "diagram" }` or `{ intent: "routes", query: "Show routes" }`
+  // or `{ intent: "architecture", query: "Show repository layout" }` as a listing instead of a keyword filter.
   if (input.intent && selfListIntents.has(input.intent) && !input.strict && input.match !== "exact") {
     const q = input.query.trim().toLowerCase()
-    if (!q || q === input.intent || (input.intent === "unused-exports" && q === "unused exports")) {
+    if (
+      !q ||
+      q === input.intent ||
+      (input.intent === "unused-exports" && q === "unused exports") ||
+      genericSelfListQuery.test(q)
+    ) {
       input = { ...input, query: "*" }
     }
   }

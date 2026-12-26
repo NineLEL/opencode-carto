@@ -647,7 +647,7 @@ test("file-path normalization, Elysia routes, exact-first usages, auto preset, e
     await put(
       root,
       "src/lib/wordForge/WordForgeManager.ts",
-      "import { MAX_ROUNDS } from '../rules.js'\nexport class WordForgeManager { start() { return MAX_ROUNDS } }\n",
+      "import { MAX_ROUNDS } from '../rules.js'\nexport class WordForgeManager { key() { return 'k' } start() { return this.key() + MAX_ROUNDS } }\n",
     )
     await put(
       root,
@@ -717,7 +717,7 @@ test("file-path normalization, Elysia routes, exact-first usages, auto preset, e
     expect(testsOut).toContain("tests/music-lyrics.test.ts")
     expect(testsOut).not.toContain("tests/chatbot.test.ts")
 
-    // P0: file-path query on dependents returns only incoming importers, never outgoing imports of the file
+    // P0: file-path query on dependents returns only incoming importers, never outgoing imports or internal calls
     const depsOut = await map(
       root,
       { query: "src/lib/wordForge/WordForgeManager.ts", intent: "dependents" },
@@ -727,6 +727,7 @@ test("file-path normalization, Elysia routes, exact-first usages, auto preset, e
     )
     expect(depsOut).toContain("src/bootstrap/gameManagers.ts")
     expect(depsOut).not.toContain("src/lib/rules.ts")
+    expect(depsOut).not.toContain("WordForgeManager.ts:2")
 
     // P0: missing file-path root fails fast instead of broadening repo-wide
     const missingRoot = await map(
@@ -739,10 +740,10 @@ test("file-path normalization, Elysia routes, exact-first usages, auto preset, e
     expect(missingRoot).toContain("STOP no_matches")
     expect(missingRoot).toContain("not found in scanned files")
 
-    // P1: Elysia fluent chained routes extracted with prefixes and ranked above React hooks
+    // P1: Elysia fluent chained routes extracted with prefixes and ranked above React hooks, including NL "Show routes"
     const routesOut = await map(
       root,
-      { query: "*", intent: "routes", scope: "src/dashboard" },
+      { query: "Show routes", intent: "routes", scope: "src/dashboard" },
       async () => {},
       AbortSignal.timeout(15000),
       pluginOpts,
@@ -753,6 +754,16 @@ test("file-path normalization, Elysia routes, exact-first usages, auto preset, e
     const routeIdx = routesOut.indexOf("route GET /api/auth/login")
     const hookIdx = routesOut.indexOf("react hook useHaptics")
     if (hookIdx >= 0) expect(routeIdx).toBeLessThan(hookIdx)
+
+    // P2: NL "Show repository layout" with explicit architecture intent resolves on first pass
+    const archNl = await map(
+      root,
+      { query: "Show repository layout", intent: "architecture" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(archNl).toContain("subsystem")
 
     // P1: exact-first usages excludes prefix-matched BuildStarboardEmbedInput
     const usagesOut = await map(
@@ -765,16 +776,28 @@ test("file-path normalization, Elysia routes, exact-first usages, auto preset, e
     expect(usagesOut).toContain("buildStarboardEmbed")
     expect(usagesOut).not.toContain("BuildStarboardEmbedInput")
 
-    // P1: preset:"auto" resolves callers in one pass without stalling on graph pending
-    const autoCallers = await map(
+    // P1: explicit presets (tiny, quick, normal, auto) all resolve callers in 1 call without graph pending
+    for (const preset of ["tiny", "quick", "normal", "auto"] as const) {
+      const presetCallers = await map(
+        root,
+        { query: "startSyncedLyrics", intent: "callers", preset },
+        async () => {},
+        AbortSignal.timeout(15000),
+        pluginOpts,
+      )
+      expect(presetCallers).toContain("src/commands/music/lyrics.ts")
+      expect(presetCallers).not.toContain("graph pending")
+    }
+
+    // P1: singular test intent expands search and finds startSyncedLyrics in 1 call
+    const testSingular = await map(
       root,
-      { query: "startSyncedLyrics", intent: "callers", preset: "auto" },
+      { query: "startSyncedLyrics", intent: "test" },
       async () => {},
       AbortSignal.timeout(15000),
       pluginOpts,
     )
-    expect(autoCallers).toContain("STOP complete")
-    expect(autoCallers).toContain("src/commands/music/lyrics.ts")
+    expect(testSingular).toContain("startSyncedLyrics")
 
     // P1: error intent finds error codes without bogus truncated >32KB hits
     const errOut = await map(

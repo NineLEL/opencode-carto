@@ -2,8 +2,8 @@ use crate::scan::{is_typescript_like, strip_comments_and_strings};
 use crate::utf16::{LineIndex, slice_utf16};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, CallExpression, Decorator, Expression, Function, NewExpression, ObjectPropertyKind,
-    PropertyKey, ThrowStatement, VariableDeclarator,
+    Argument, ArrowFunctionExpression, CallExpression, Decorator, Expression, FormalParameters,
+    Function, NewExpression, ObjectPropertyKind, PropertyKey, ThrowStatement, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -11,6 +11,7 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,11 +48,10 @@ fn is_http_method(s: &str) -> bool {
 }
 
 fn is_valid_route_path(s: &str) -> bool {
-    if !s.starts_with('/') {
+    if !s.starts_with('/') && !s.contains('/') {
         return false;
     }
-    let rest = &s[1..];
-    rest.chars().count() <= 255 && !rest.chars().any(|c| c.is_control())
+    s.chars().count() <= 255 && !s.chars().any(|c| c.is_control())
 }
 
 fn extract_string_expr(expr: &Expression<'_>) -> Option<String> {
@@ -68,6 +68,24 @@ fn extract_string_expr(expr: &Expression<'_>) -> Option<String> {
                     .or(Some(q.value.raw.as_str()))
             })
             .map(str::to_string),
+        Expression::TemplateLiteral(tpl) => {
+            let mut out = String::new();
+            for (idx, q) in tpl.quasis.iter().enumerate() {
+                if let Some(s) = q
+                    .value
+                    .cooked
+                    .as_ref()
+                    .and_then(|c| c.as_str())
+                    .or(Some(q.value.raw.as_str()))
+                {
+                    out.push_str(s);
+                }
+                if idx < tpl.expressions.len() {
+                    out.push_str("${...}");
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
         _ => None,
     }
 }
@@ -76,26 +94,30 @@ fn extract_string_arg(arg: &Argument<'_>) -> Option<String> {
     arg.as_expression().and_then(extract_string_expr)
 }
 
-fn extract_prefix_option(arg: &Argument<'_>) -> Option<String> {
+fn extract_object_string_prop(arg: &Argument<'_>, keys: &[&str]) -> Option<String> {
     let Expression::ObjectExpression(obj) = arg.as_expression()? else {
         return None;
     };
     for prop in &obj.properties {
         if let ObjectPropertyKind::ObjectProperty(p) = prop {
-            let is_prefix = match &p.key {
-                PropertyKey::StaticIdentifier(id) => id.name == "prefix",
-                PropertyKey::StringLiteral(s) => s.value == "prefix",
-                _ => false,
+            let key_name = match &p.key {
+                PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
+                PropertyKey::StringLiteral(s) => s.value.as_str(),
+                _ => None,
             };
-            if is_prefix
+            if let Some(kn) = key_name
+                && keys.contains(&kn)
                 && let Some(val) = extract_string_expr(&p.value)
-                && is_valid_route_path(&val)
             {
                 return Some(val);
             }
         }
     }
     None
+}
+
+fn extract_prefix_option(arg: &Argument<'_>) -> Option<String> {
+    extract_object_string_prop(arg, &["prefix"]).filter(|val| is_valid_route_path(val))
 }
 
 fn join_route_parts(parts: &[&str]) -> String {
@@ -111,13 +133,21 @@ fn join_route_parts(parts: &[&str]) -> String {
     if out.is_empty() { "/".to_string() } else { out }
 }
 
-fn chain_root_info(expr: &Expression<'_>) -> Option<Option<String>> {
+fn chain_root_info(
+    expr: &Expression<'_>,
+    router_vars: &HashMap<String, Option<String>>,
+) -> Option<Option<String>> {
     match expr {
-        Expression::ParenthesizedExpression(p) => chain_root_info(&p.expression),
-        Expression::TSAsExpression(t) => chain_root_info(&t.expression),
-        Expression::TSSatisfiesExpression(t) => chain_root_info(&t.expression),
-        Expression::TSNonNullExpression(t) => chain_root_info(&t.expression),
-        Expression::Identifier(id) => is_http_receiver(id.name.as_str()).then_some(None),
+        Expression::ParenthesizedExpression(p) => chain_root_info(&p.expression, router_vars),
+        Expression::TSAsExpression(t) => chain_root_info(&t.expression, router_vars),
+        Expression::TSSatisfiesExpression(t) => chain_root_info(&t.expression, router_vars),
+        Expression::TSNonNullExpression(t) => chain_root_info(&t.expression, router_vars),
+        Expression::Identifier(id) => {
+            if let Some(prefix) = router_vars.get(id.name.as_str()) {
+                return Some(prefix.clone());
+            }
+            is_http_receiver(id.name.as_str()).then_some(None)
+        }
         Expression::StaticMemberExpression(mem) => {
             is_http_receiver(mem.property.name.as_str()).then_some(None)
         }
@@ -145,7 +175,7 @@ fn chain_root_info(expr: &Expression<'_>) -> Option<Option<String>> {
                 if prop == "Router" {
                     return Some(None);
                 }
-                let base_prefix = chain_root_info(&inner.object)?;
+                let base_prefix = chain_root_info(&inner.object, router_vars)?;
                 if matches!(prop, "basePath" | "prefix")
                     && let Some(arg) = ce.arguments.first().and_then(extract_string_arg)
                     && is_valid_route_path(&arg)
@@ -162,6 +192,10 @@ fn chain_root_info(expr: &Expression<'_>) -> Option<Option<String>> {
         },
         _ => None,
     }
+}
+
+fn is_router_type_text(text: &str) -> bool {
+    re!(r"\b(?:Elysia|Hono|FastifyInstance|Fastify|Router|Express|Application)\b").is_match(text)
 }
 
 fn is_error_ctor(name: &str) -> bool {
@@ -187,10 +221,26 @@ struct FrameworkVisitor<'a> {
     source: &'a str,
     line_index: &'a LineIndex<'a>,
     prefixes: Vec<String>,
+    router_vars: HashMap<String, Option<String>>,
     hits: Vec<FrameworkHit>,
 }
 
 impl<'a> FrameworkVisitor<'a> {
+    fn register_typed_router_params(&mut self, params: &FormalParameters<'a>) {
+        if self.mode != Mode::Routes {
+            return;
+        }
+        for item in &params.items {
+            if let Some(id) = item.pattern.get_binding_identifier()
+                && let Some(ann) = &item.type_annotation
+                && is_router_type_text(self.span_text(ann.span))
+            {
+                self.router_vars
+                    .entry(id.name.to_string())
+                    .or_insert(None);
+            }
+        }
+    }
     fn add(&mut self, byte_offset: u32, label: String, score_boost: i32) {
         let (line, _) = self.line_index.line_col_utf16(byte_offset as usize);
         self.hits.push(FrameworkHit {
@@ -213,7 +263,7 @@ impl<'a> Visit<'a> for FrameworkVisitor<'a> {
             Mode::Routes => {
                 if let Expression::StaticMemberExpression(member) = &node.callee {
                     let method = member.property.name.as_str();
-                    if let Some(chain_prefix) = chain_root_info(&member.object) {
+                    if let Some(chain_prefix) = chain_root_info(&member.object, &self.router_vars) {
                         if method == "group"
                             && let Some(arg) = node.arguments.first()
                             && let Some(group_path) = extract_string_arg(arg)
@@ -229,12 +279,54 @@ impl<'a> Visit<'a> for FrameworkVisitor<'a> {
                             self.prefixes.push(group_path);
                             pushed += 1;
                             for a in &node.arguments {
+                                // Register callback's first parameter (e.g. `(sub) => sub.get(...)`) as a router var.
+                                if let Some(expr) = a.as_expression() {
+                                    let cb_param = match expr {
+                                        Expression::ArrowFunctionExpression(af) => af
+                                            .params
+                                            .items
+                                            .first()
+                                            .and_then(|p| p.pattern.get_binding_identifier())
+                                            .map(|id| id.name.to_string()),
+                                        Expression::FunctionExpression(fe) => fe
+                                            .params
+                                            .items
+                                            .first()
+                                            .and_then(|p| p.pattern.get_binding_identifier())
+                                            .map(|id| id.name.to_string()),
+                                        _ => None,
+                                    };
+                                    if let Some(name) = cb_param {
+                                        self.router_vars.entry(name).or_insert(None);
+                                    }
+                                }
                                 self.visit_argument(a);
                             }
                             for _ in 0..pushed {
                                 self.prefixes.pop();
                             }
                             return;
+                        }
+                        if method == "route"
+                            && let Some(arg) = node.arguments.first()
+                            && let Some(p) = extract_object_string_prop(arg, &["url", "path"])
+                            && is_valid_route_path(&p)
+                        {
+                            let verb = extract_object_string_prop(arg, &["method"])
+                                .unwrap_or_else(|| "ALL".to_string())
+                                .to_uppercase();
+                            let mut parts: Vec<&str> =
+                                self.prefixes.iter().map(|s| s.as_str()).collect();
+                            if let Some(cp) = chain_prefix.as_deref() {
+                                parts.push(cp);
+                            }
+                            parts.push(p.as_str());
+                            let full_path = join_route_parts(&parts);
+                            self.add(
+                                member.property.span.start,
+                                format!("route {verb} {full_path}"),
+                                45,
+                            );
                         }
                         if is_http_method(method)
                             && let Some(arg) = node.arguments.first()
@@ -275,6 +367,7 @@ impl<'a> Visit<'a> for FrameworkVisitor<'a> {
     }
 
     fn visit_function(&mut self, node: &Function<'a>, flags: ScopeFlags) {
+        self.register_typed_router_params(&node.params);
         if self.mode == Mode::Routes
             && node.is_declaration()
             && node.body.is_some()
@@ -286,17 +379,26 @@ impl<'a> Visit<'a> for FrameworkVisitor<'a> {
         walk::walk_function(self, node, flags);
     }
 
+    fn visit_arrow_function_expression(&mut self, node: &ArrowFunctionExpression<'a>) {
+        self.register_typed_router_params(&node.params);
+        walk::walk_arrow_function_expression(self, node);
+    }
+
     fn visit_variable_declarator(&mut self, node: &VariableDeclarator<'a>) {
         if self.mode == Mode::Routes
             && let Some(init) = &node.init
-            && matches!(
+            && let Some(id) = node.id.get_binding_identifier()
+        {
+            if let Some(prefix) = chain_root_info(init, &self.router_vars) {
+                self.router_vars.insert(id.name.to_string(), prefix);
+            }
+            if matches!(
                 init,
                 Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-            )
-            && let Some(id) = node.id.get_binding_identifier()
-            && re!(r"^use[A-Z]").is_match(id.name.as_str())
-        {
-            self.add(node.span.start, format!("react hook {}", id.name), 12);
+            ) && re!(r"^use[A-Z]").is_match(id.name.as_str())
+            {
+                self.add(node.span.start, format!("react hook {}", id.name), 12);
+            }
         }
         walk::walk_variable_declarator(self, node);
     }
@@ -338,6 +440,7 @@ fn syntax_hits(file: &str, text: &str, mode: Mode, hits: &mut Vec<FrameworkHit>)
         source: text,
         line_index: &line_index,
         prefixes: Vec::new(),
+        router_vars: HashMap::new(),
         hits: Vec::new(),
     };
     visitor.visit_program(&ret.program);
@@ -458,6 +561,22 @@ mod tests {
         assert!(hits.iter().any(|h| h.label == "route PATCH /api/auth/admin/users/:id" && h.line == 4));
         assert!(hits.iter().any(|h| h.label == "route DELETE /v1/items/:id" && h.line == 5));
         assert!(hits.iter().all(|h| h.score_boost >= 45));
+    }
+
+    #[test]
+    fn detects_local_elysia_vars_typed_params_and_route_objects() {
+        let lines: Vec<String> = vec![
+            "const auth = new Elysia({ prefix: '/api/auth' });".into(),
+            "auth.get('/me', getMe);".into(),
+            "export function registerDashboard(dashboard: Elysia) {".into(),
+            "  dashboard.post('/api/settings', saveSettings);".into(),
+            "  dashboard.route({ method: 'PUT', url: '/api/theme' });".into(),
+            "}".into(),
+        ];
+        let hits = detect_framework_hits("src/dashboard/routes/api/auth.ts", &lines, "routes");
+        assert!(hits.iter().any(|h| h.label == "route GET /api/auth/me" && h.line == 2));
+        assert!(hits.iter().any(|h| h.label == "route POST /api/settings" && h.line == 4));
+        assert!(hits.iter().any(|h| h.label == "route PUT /api/theme" && h.line == 5));
     }
 
     #[test]

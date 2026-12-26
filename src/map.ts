@@ -395,7 +395,8 @@ async function fastGraphMap(
   const format = input.format ?? "default"
   const preset = input.preset ?? config.preset
   const defaults = resolvePreset(preset)
-  const defaultSteps = preset === undefined ? 512 : defaults.steps
+  const warmSessionGraph = Boolean(options?.session && hasWarmGraph(base, options.session))
+  const defaultSteps = preset === undefined || preset === "auto" || warmSessionGraph ? 512 : defaults.steps
   const steps = limit(input.steps, 1, 512, defaultSteps)
   const minBytes = limit(input.minBytes, 128, 8192, 128)
   const defaultBudget = preset === undefined ? (options?.defaultBytes ?? defaults.bytes) : defaults.bytes
@@ -797,6 +798,9 @@ async function fastGraphMap(
       },
     )
   }
+  if (intent === "dependents" && input.targetFile) {
+    edges = edges.filter((e) => e.file !== input.targetFile)
+  }
   for (const edge of edges) hits.push(edge)
   if (!hits.length) return undefined
 
@@ -1166,13 +1170,21 @@ async function mapFull(
   const graphOnly = graphIntents.has(intent)
   const context = intent === "context"
   const graphBudget = graphOnly || intent === "impact" || intent === "dependents"
+  const warmSessionGraph = Boolean(options?.session && cacheEnabled && hasWarmGraph(base, options.session))
+  const graphAuto =
+    graphBudget &&
+    (rawPreset === undefined || rawPreset === "auto" || warmSessionGraph) &&
+    input.steps === undefined &&
+    meta?.steps === undefined &&
+    !meta?.shard &&
+    (input.shards ?? 1) === 1
   const automatic =
     (rawPreset === undefined || rawPreset === "auto") &&
     input.steps === undefined &&
     meta?.steps === undefined &&
     !meta?.shard &&
     (input.shards ?? 1) === 1
-  const defaultSteps = (rawPreset === undefined || rawPreset === "auto") && graphBudget ? 512 : presetObj.steps
+  const defaultSteps = graphAuto ? 512 : presetObj.steps
   const maxStepsAllowed = graphBudget ? 512 : 64
   const ceilingSteps = limit(input.steps ?? meta?.steps, 1, maxStepsAllowed, defaultSteps)
   const ceilingBytes = earlyBytes
@@ -2416,7 +2428,7 @@ async function mapFull(
     intent !== "error"
   // Continue in-place across empty batches. Re-entering map via a cursor
   // would reauthorize every earlier file and rebuild the module resolver.
-  const expandGraph = automatic && graphBudget
+  const expandGraph = graphAuto
   const warm =
     automatic &&
     (useGraph || intent === "dependents") &&
@@ -2442,6 +2454,7 @@ async function mapFull(
       intent === "related" ||
       intent === "debug" ||
       intent === "extend" ||
+      intent === "test" ||
       (targeted && (intent === "concept" || includeList.length || excludeList.length || terms.length > 1)))
   while (queue.length) {
     if (
@@ -3566,6 +3579,9 @@ async function mapFull(
     if (tryExactFirst && !edges.length) {
       edges = runAnalyze(undefined)
     }
+    if (intent === "dependents" && cursorMeta.targetFile) {
+      edges = edges.filter((e) => e.file !== cursorMeta.targetFile)
+    }
     if (intent === "module-path" && !edges.length && !clarification) {
       const rawFrom = cursorMeta.targetFile ?? input.query
       const rawTo = cursorMeta.toFile ?? cursorMeta.to ?? ""
@@ -3577,6 +3593,9 @@ async function mapFull(
             : !endFile
               ? `Destination module missing (${rawTo}); pass repository-relative destination path in toFile`
               : `No static import path from ${fromFile} to ${endFile} within ${depth} hops; check dynamic loading and aliases`
+    }
+    if (intent === "dependents" && input.targetFile) {
+      edges = edges.filter((e) => e.file !== input.targetFile)
     }
     for (const edge of edges) hits.push(edge)
     if (intent === "path" && !edges.length && !clarification && !retry.size && !wildcard && cursorMeta.to) {
@@ -4163,6 +4182,8 @@ async function mapFull(
     if (excludedTests > 0 && stop === "complete")
       return `${excludedTests} test site${excludedTests === 1 ? "" : "s"} excluded; set includeTests:true to include`
     if (onlyTestMatches && stop === "complete") return "Only test sites matched; set includeTests:true or check scope"
+    if (stop === "no_matches" && cursorMeta.shard)
+      return "No matches in this shard; check remaining shards or omit shards"
     const baseHint = nextStep(stop, intent)
     if (stop === "no_matches" && routedIntent) return `Routed to ${routedIntent}${baseHint ? `; ${baseHint}` : ""}`
     return baseHint
@@ -4332,6 +4353,7 @@ async function mapFull(
         unresolved,
         diagnostics,
       })
+    if (cursorMeta.shard) append("shard", true)
     if (explain)
       append("plan", {
         intent,
@@ -4622,6 +4644,9 @@ const ignoreRuleCache = new Map<string, { mtimeMs: number; size: number; ctimeMs
 // Share immutable, unresolved graph records between queries. Rebuild the file
 // list and import targets each time so additions, aliases and permissions apply.
 const graphs = new Map<string, Map<string, GraphFile>>()
+function hasWarmGraph(base: string, session: string | undefined): boolean {
+  return (graphs.get(JSON.stringify([base, session]))?.size ?? 0) > 0
+}
 function graphSnapshot(base: string, session: string | undefined) {
   const id = JSON.stringify([base, session])
   const prior = graphs.get(id)
