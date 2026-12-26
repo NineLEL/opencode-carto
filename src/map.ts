@@ -41,6 +41,7 @@ import {
   type GraphIntent,
 } from "./graph"
 import { semanticIntents, semanticReport } from "./semantic"
+import { projectTemplate } from "./templates"
 import { isTypeScriptLike, scoreTerm, addConceptDocs, conceptScores, type ConceptDoc, type MatchMode } from "./scan"
 import { changedRanges, symbolHistory } from "./git"
 import { factStore, type IndexStorage } from "./facts"
@@ -1674,7 +1675,10 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         const component = /\.(?:vue|svelte)$/i.test(item.path)
         const parsePath = component ? item.path + ".ts" : item.path
         if (component) {
-          const masked = extractComponentScripts(content)
+          const masked = extractComponentScripts(
+            content,
+            /\.vue$/i.test(item.path) && (intent === "references" || intent === "usages" || intent === "unused"),
+          )
           if (!masked) continue
           content = masked
           contentHash = hashContent(content)
@@ -2739,8 +2743,8 @@ function diversify(hits: Hit[], single: boolean, limit: number) {
   return order.map((i) => hits[i])
 }
 
-function extractComponentScripts(content: string): string | undefined {
-  const lower = content.toLowerCase()
+function extractComponentScripts(content: string, template: boolean): string | undefined {
+  const lower = content.replace(/[A-Z]/g, (c) => c.toLowerCase())
   const blocks: { start: number; end: number }[] = []
   let i = 0
   while (i < content.length) {
@@ -2811,5 +2815,5 @@ function extractComponentScripts(content: string): string | undefined {
     masked += content.slice(last, block.start).replace(/[^\n\r]/g, " ") + content.slice(block.start, block.end) + ";"
     last = block.end + 1
   }
-  return masked
+  return template ? projectTemplate(content, masked, blocks) : masked
 }
