@@ -1497,6 +1497,46 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       intent !== "error" &&
       !deepCheck
 
+    // Overlap bounded reads for consecutive graph files. Permissions and result
+    // consumption stay in traversal order. Never read beyond the page budget.
+    const readHead = async (path: string) => {
+      const [canonical, stat] = await Promise.all([realpath(path), lstat(path)])
+      if (canonical !== path || !stat.isFile() || stat.isSymbolicLink()) return
+      signal.throwIfAborted()
+      const cached =
+        useFileCache && stat.size <= Math.min(readLimit, RELATION_BYTES)
+          ? sessionFileCache.get(path, stat.mtimeMs, stat.size, stat.ctimeMs)
+          : undefined
+      if (cached && !cached.truncated) return { stat, cached }
+      const handle = await open(path, "r")
+      try {
+        const info = await handle.stat()
+        if (!info.isFile()) return
+        signal.throwIfAborted()
+        const buf = Buffer.alloc(Math.min(info.size, readLimit))
+        const { bytesRead } = await handle.read(buf, 0, buf.length, 0)
+        const binary = buf.subarray(0, bytesRead).includes(0)
+        const content = binary ? "" : buf.toString("utf8", 0, bytesRead)
+        return {
+          stat: info,
+          cached: {
+            content,
+            binary,
+            truncated: bytesRead < info.size,
+            hash: binary ? "" : hashContent(content),
+            size: info.size,
+            mtimeMs: info.mtimeMs,
+            ctimeMs: info.ctimeMs,
+          },
+          fresh: true,
+        }
+      } finally {
+        await handle.close()
+      }
+    }
+    const heads = new Map<string, ReturnType<typeof readHead>>()
+    const batchHeads =
+      useGraph && !canUsePersistedMeta && reqOffset === 0 && sampleMode !== "tail" && readLimit <= WIDE_BYTES
     while (queue.length) {
       if (
         graphOnly &&
@@ -1547,13 +1587,51 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         }
         continue
       }
-      await authorize("read", full)
+      if (batchHeads && !heads.has(full)) {
+        const paths = [full]
+        for (let n = 1; n < 8 && n <= queue.length && used + n <= steps; n++) {
+          const next = queue[queue.length - n]
+          if (next.directory || next.offset || visited.has(next.path)) break
+          paths.push(join(base, next.path))
+        }
+        for (const path of paths) {
+          signal.throwIfAborted()
+          await authorize("read", path)
+          // Capture identity before another permission callback can mutate the file.
+          const before = await lstat(path).catch(() => undefined)
+          if (before) negSnapshots.set(path, { mtimeMs: before.mtimeMs, size: before.size, ctimeMs: before.ctimeMs })
+        }
+        for (const path of paths)
+          heads.set(
+            path,
+            readHead(path).catch(() => undefined),
+          )
+      } else if (!batchHeads) await authorize("read", full)
       try {
         const fromStart = reqOffset === 0 && sampleMode !== "tail"
-        const [canonical, statInfo] = await Promise.all([
-          realpath(full),
-          fromStart && (useFileCache || usePersistent) ? lstat(full).catch(() => undefined) : undefined,
-        ])
+        const head = batchHeads ? await heads.get(full) : undefined
+        heads.delete(full)
+        signal.throwIfAborted()
+        const original = negSnapshots.get(full)
+        if (
+          head &&
+          original &&
+          (original.mtimeMs !== head.stat.mtimeMs ||
+            original.size !== head.stat.size ||
+            original.ctimeMs !== head.stat.ctimeMs)
+        )
+          return stopEarly("stale_cursor")
+        if (batchHeads && !head) {
+          partial = true
+          note("file_error")
+          continue
+        }
+        const [canonical, statInfo] = head
+          ? ([full, head.stat] as const)
+          : await Promise.all([
+              realpath(full),
+              fromStart && (useFileCache || usePersistent) ? lstat(full).catch(() => undefined) : undefined,
+            ])
         if (canonical !== full) {
           partial = true
           continue
@@ -1632,10 +1710,12 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         let fileMtimeMs = statInfo?.mtimeMs ?? 0
         let fileSize = statInfo?.size ?? 0
         const cached =
-          cacheContent && statInfo
+          head?.cached ??
+          (cacheContent && statInfo
             ? sessionFileCache.get(full, statInfo.mtimeMs, statInfo.size, statInfo.ctimeMs)
-            : undefined
-        if (cached && !cached.truncated) {
+            : undefined)
+        if (cached && (head || !cached.truncated)) {
+          if (head && "fresh" in head && cacheContent && !cached.truncated) sessionFileCache.set(full, cached)
           content = cached.content
           isTruncated = cached.truncated
           isBinary = cached.binary
@@ -2366,7 +2446,9 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
         ? 0
         : (cursorMeta.peek ?? (singleResult ? 3 : sorted.length > 3 || queue.length ? 0 : peekLines))
     const status = (reason: string, count: number, pending: number) =>
-      `STOP ${reason} ${used}/${steps}${pending ? " clipped" : ""} steps results=${count}${pending ? " bytes" : ""}${pending && !queue.length && !partial ? ` remaining=${pending}` : ""}`
+      reason === "complete" && !pending
+        ? `STOP complete ${used}/${steps}`
+        : `STOP ${reason} ${used}/${steps}${pending ? " clipped" : ""} steps results=${count}${pending ? " bytes" : ""}${pending && !queue.length && !partial ? ` remaining=${pending}` : ""}`
     const staleLines = [...stalePaths]
       .sort(compare)
       .slice(0, 4)
