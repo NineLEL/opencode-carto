@@ -1,6 +1,9 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**'] # Tags already run the full native pipeline in Publish.
+  pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -25,7 +28,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ci-check-${{ matrix.os }}
+          shared-key: host-${{ matrix.os }}
+          cache-workspace-crates: true
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
@@ -50,6 +54,7 @@ jobs:
         run: bun run bench:scale
 
   package:
+    needs: linux-x64
     timeout-minutes: 15
     env:
       CARGO_NET_RETRY: "5"
@@ -61,28 +66,16 @@ jobs:
         node: [20, 22, 24]
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
         with:
-          key: ci-package-node-${{ matrix.node }}
+          name: node-package
+          path: package-test
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - name: Install JS dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            bun install --frozen-lockfile && break
-            [ "$attempt" -eq 3 ] && exit 1
-            sleep $((attempt * 5))
-          done
-      - run: bun run build
-      - run: node scripts/verify-native.mjs
       - name: Smoke test packed plugin on Node ${{ matrix.node }}
+        env:
+          CARTO_SMOKE_PACKAGE: package-test/candidate.tgz
         shell: bash
         run: |
           set -euo pipefail
@@ -92,14 +85,27 @@ jobs:
             sleep $((attempt * 5))
           done
 
-  native:
+  linux-x64:
     uses: ./.github/workflows/native-pipeline.yml
     with:
-      cache_prefix: ci-native
-      artifact_retention_days: 1
+      platform: linux-x64
+
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [darwin, win32-x64, win32-arm64]
+    uses: ./.github/workflows/native-pipeline.yml
+    with:
+      platform: ${{ matrix.platform }}
+
+  linux-arm64:
+    uses: ./.github/workflows/native-pipeline.yml
+    with:
+      platform: linux-arm64
 
   smoke-linux-arm64:
-    needs: native
+    needs: linux-arm64
     runs-on: ubuntu-24.04-arm
     continue-on-error: true
     timeout-minutes: 15

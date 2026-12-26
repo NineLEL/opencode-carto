@@ -15,17 +15,27 @@ permissions:
 
 jobs:
   native:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x64, darwin, win32-x64, win32-arm64]
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: read
     uses: ./.github/workflows/native-pipeline.yml
     with:
-      cache_prefix: publish
+      platform: ${{ matrix.platform }}
+      artifact_retention_days: 7
+
+  linux-arm64:
+    uses: ./.github/workflows/native-pipeline.yml
+    with:
+      platform: linux-arm64
       artifact_retention_days: 7
 
   smoke-linux-arm64:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    needs: native
+    needs: linux-arm64
     runs-on: ubuntu-24.04-arm
     continue-on-error: true
     timeout-minutes: 15
@@ -92,7 +102,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    needs: native
+    needs: [native, linux-arm64]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

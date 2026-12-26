@@ -59,7 +59,7 @@ jobs:
       - name: Download cross-compiled win32 native artifacts
         uses: actions/download-artifact@v4
         with:
-          name: carto-native-win32
+          name: carto-native-win32-arm64-msvc
           path: native
           github-token: ${{ secrets.GITHUB_TOKEN }}
           run-id: ${{ steps.source.outputs.run_id }}
