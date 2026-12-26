@@ -897,11 +897,27 @@ async function mapFull(
   const format = input.format ?? meta?.format ?? "default"
   const earlyPreset = input.preset ?? meta?.preset ?? config.preset
   const minBytes = limit(input.minBytes ?? meta?.minBytes, 128, 8192, 128)
+  const earlyIntent = input.intent ?? meta?.intent ?? "understand"
+  const isSummaryIntent =
+    earlyIntent === "health" ||
+    earlyIntent === "modules" ||
+    earlyIntent === "boundaries" ||
+    earlyIntent === "diagram" ||
+    earlyIntent === "unused-exports" ||
+    earlyIntent === "unused" ||
+    earlyIntent === "architecture" ||
+    earlyIntent === "routes"
   const defaultBudget =
     earlyPreset === undefined
       ? format === "json" && options?.defaultJsonBytes
-        ? options.defaultJsonBytes
-        : (options?.defaultBytes ?? resolvePreset(earlyPreset).bytes)
+        ? isSummaryIntent
+          ? Math.max(options.defaultJsonBytes, 6144)
+          : options.defaultJsonBytes
+        : options?.defaultBytes
+          ? isSummaryIntent && options.defaultBytes >= 2048
+            ? Math.max(options.defaultBytes, 4096)
+            : options.defaultBytes
+          : resolvePreset(earlyPreset).bytes
       : resolvePreset(earlyPreset).bytes
   const earlyBytes = limit(input.bytes ?? meta?.bytes, 128, 8192, Math.max(minBytes, defaultBudget))
   const stopEarly = (stop: string, hint = nextStep(stop, input.intent ?? meta?.intent)) => {
@@ -1303,15 +1319,8 @@ async function mapFull(
   const sample = input.sample ?? meta?.sample
   const sampled = sample !== undefined || input.offset !== undefined || meta?.offset !== undefined
   const sampleMode = sample === "tail" ? "tail" : "head"
-  const wide = meta?.wide ?? (graphOnly || rawPreset === "deep" || rawPreset === "full")
+  let wide = meta?.wide ?? (graphOnly || rawPreset === "deep" || rawPreset === "full")
   const targeted = discovery && !layout && !all && terms.length > 0
-  const readLimit = sampled
-    ? SAMPLE_BYTES
-    : wide
-      ? WIDE_BYTES
-      : zoom === 2 || isRelIntent || targeted
-        ? RELATION_BYTES
-        : SAMPLE_BYTES
 
   // A near match is safe to offer only after a complete scan. Do not
   // retain source-derived names outside their authorized discovery page.
@@ -1403,10 +1412,22 @@ async function mapFull(
     }
   }
 
+  if (!meta?.wide && !singleFile && automatic && (intent === "impact" || intent === "dependents")) {
+    wide = true
+    cursorMeta.wide = true
+  }
+  const readLimit = sampled
+    ? SAMPLE_BYTES
+    : wide
+      ? WIDE_BYTES
+      : zoom === 2 || isRelIntent || targeted
+        ? RELATION_BYTES
+        : SAMPLE_BYTES
+
   const isNarrow = !isBroadIntent && terms.length <= 1 && (matchMode === "exact" || singleFile)
   let steps = ceilingSteps
   let bytes = ceilingBytes
-  let maxRows = presetObj.rows
+  let maxRows = ceilingRows
   if (isAdaptive) {
     if (isNarrow) {
       steps = Math.min(ceilingSteps, Math.max(4, Math.floor(ceilingSteps * 0.35)))
@@ -2676,13 +2697,15 @@ async function mapFull(
         note("clipped_windows")
         if (!sampled && readLimit < WIDE_BYTES && !isBinary) retry.add(item.path)
         else partial = true
-        hits.push({
-          file: item.path,
-          text: `H ${item.path}:1 truncated >${readLimit / 1024}KB`,
-          score: item.score - 20,
-          conf: "H",
-          line: 1,
-        })
+        if (singleFile || sampled || (!graphOnly && intent !== "impact" && intent !== "dependents")) {
+          hits.push({
+            file: item.path,
+            text: `H ${item.path}:1 truncated >${readLimit / 1024}KB`,
+            score: item.score - 20,
+            conf: "H",
+            line: 1,
+          })
+        }
       }
       if (isBinary) {
         note("binary")
@@ -3763,6 +3786,10 @@ async function mapFull(
     "module-path",
     "unused",
     "unused-exports",
+    "health",
+    "modules",
+    "boundaries",
+    "diagram",
   ])
   const allRanked = [...new Map(hits.map((h) => [identity(h), h])).values()]
     .filter((h) => !emitted.has(identity(h)))
@@ -3818,7 +3845,9 @@ async function mapFull(
     if (stop === "partial" && diagnostics.clipped_windows)
       return sampled
         ? "Remove sample and offset; try preset:'deep' for a wider scan"
-        : "Try sample:'tail' or offset for the clipped file"
+        : !sorted.length && (graphOnly || intent === "impact" || intent === "dependents")
+          ? "No static matches; large file(s) exceeded scan window — check dynamic registration or narrow scope"
+          : "Try sample:'tail' or offset for the clipped file"
     if (stop === "partial" && diagnostics.parse_incomplete)
       return "Check syntax in the affected file; use stats:true for coverage"
     if (excludedTests > 0 && stop === "complete")

@@ -419,3 +419,60 @@ test("normalizes usages and trace questions, resolves injected receivers, filter
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("multi-file impact skips bogus truncated-file hits and health uses generous test-filtered summary budget", async () => {
+  const root = await mkdtemp(join(tmpdir(), "carto-impact-health-"))
+  try {
+    await put(
+      root,
+      "src/events/messageCreate.ts",
+      "export function handleMessageCreate(msg: unknown) { return Boolean(msg) }\n",
+    )
+    // Large (>128KB) unrelated frontend bundle must be scanned cleanly without returning a bogus truncated hit
+    await put(root, "src/dashboard/public/js/dashboard.js", "// ui bundle\n".repeat(15000) + "export const ui = 1\n")
+    // Huge (>1MB) unrelated bundle must also never appear as a bogus impact hit
+    await put(root, "src/dashboard/public/js/vendor.js", "// vendor\n".repeat(120000) + "export const v = 1\n")
+    // 32 small production modules + 10 test modules to verify health excludes tests and fits in one shot
+    for (let i = 0; i < 32; i++) {
+      await put(root, `src/lib/mod${String(i).padStart(2, "0")}.ts`, `export function fn${i}() { return ${i} }\n`)
+    }
+    for (let i = 0; i < 10; i++) {
+      await put(root, `tests/mod${String(i).padStart(2, "0")}.test.ts`, `export function t${i}() { return ${i} }\n`)
+    }
+
+    const pluginOpts = {
+      session: "impact-health",
+      readOnly: true,
+      defaultBytes: 2048,
+      defaultJsonBytes: 4096,
+      defaultIncludeTests: false,
+    }
+    const impactOut = await map(
+      root,
+      { query: "handleMessageCreate", intent: "impact" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(impactOut).not.toContain("dashboard.js:1 truncated")
+    expect(impactOut).not.toContain("vendor.js:1 truncated")
+    expect(impactOut).toContain("No static matches; large file(s) exceeded scan window")
+
+    // Remove the >1MB vendor bundle so health completes cleanly across all 34 production files + 10 excluded tests
+    await rm(join(root, "src/dashboard/public/js/vendor.js"))
+    const healthOut = await map(
+      root,
+      { query: "*", intent: "health" },
+      async () => {},
+      AbortSignal.timeout(15000),
+      pluginOpts,
+    )
+    expect(healthOut).toContain("STOP complete")
+    expect(healthOut).not.toContain("NEXT ")
+    expect(healthOut).not.toContain("tests/mod00.test.ts")
+    expect(healthOut).toContain("10 test sites excluded")
+    expect(healthOut).toContain("mod31.ts")
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
