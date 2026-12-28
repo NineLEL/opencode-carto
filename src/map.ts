@@ -2739,7 +2739,11 @@ async function mapFull(
         }
       }
       if (prior && prior.scope === scopePath && prior.complete && !prior.files.has(item.path)) stalePaths.add(item.path)
-      if ((cacheEnabled || deepCheck || cursorMeta.lsp) && fromStart && !isBinary) {
+      if (
+        (cacheEnabled || deepCheck || (cursorMeta.lsp ?? /.(?:py|go|rs)$/i.test(cursorMeta.targetFile ?? ""))) &&
+        fromStart &&
+        !isBinary
+      ) {
         const stamp: FileStamp = {
           relPath: item.path,
           absPath: full,
@@ -3899,7 +3903,7 @@ async function mapFull(
   }
   const lspBridge = options?.lsp ?? probeLspBridge(options?.hostContext, authorize)
   if (
-    cursorMeta.lsp === true &&
+    (cursorMeta.lsp ?? /.(?:py|go|rs)$/i.test(cursorMeta.targetFile ?? "")) &&
     lspBridge?.discovery &&
     (intent === "references" || intent === "callers") &&
     !queue.length &&

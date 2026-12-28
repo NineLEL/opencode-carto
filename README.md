@@ -365,7 +365,7 @@ Optional read-only project config at the repository root (symlink-guarded; canno
 - **Per-path host authorization:** Batched `glob` and `read` permission checks for every inspected directory, file, config, manifest, and LSP verification target.
 - **Path traversal & symlink defense:** Every resolved path is checked with `lstat` + `realpath`.
 - **Hard capacity caps:** Bounded UTF-8 bytes (`128–8192`), directory batches (`2,048`), queued candidates (`400,000`), retained cursor facts (`500,000`), and JS/TS semantic windows (`16 MiB`).
-- **Git hardening & fail-open integrations:** Git commands disable hooks/fsmonitor/external diffs; missing Git or unavailable host LSP providers fail open safely. Optional LSP discovery (`lsp: true`) is bounded to `400 ms`, `128` sites, `16` files, and `24` probes.
+- **Git hardening & fail-open integrations:** Git commands disable hooks/fsmonitor/external diffs; missing Git or unavailable host LSP providers fail open safely. LSP discovery (automatic for `callers` and `references` with a Python, Go or Rust `targetFile`, disabled by `lsp: false`) is bounded to `400 ms`, `128` sites, `16` files, and `24` probes.
 
 ---
 

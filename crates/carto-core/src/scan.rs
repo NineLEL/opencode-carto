@@ -1724,6 +1724,21 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
                 continue;
             }
             let statement = line.split('#').next().unwrap_or("").trim();
+            // Python permits parenthesized from-imports across physical lines.
+            // Keep the opening coordinate and never bind a truncated group.
+            let mut group = String::new();
+            let statement = if statement.starts_with("from ") && statement.contains('(') && !statement.contains(')') {
+                group.push_str(statement);
+                for next in clean_lines.iter().skip(i + 1).take(64) {
+                    let fragment = next.split('#').next().unwrap_or("").trim();
+                    if group.len() + fragment.len() > 8192 { break; }
+                    group.push(' ');
+                    group.push_str(fragment);
+                    if fragment.contains(')') { break; }
+                }
+                if !group.ends_with(')') { continue; }
+                group.as_str()
+            } else { statement };
             if statement.starts_with("import ") || statement.starts_with("import\t") {
                 for item in statement[6..].split(',') {
                     if let Some(caps) =
@@ -2127,6 +2142,18 @@ mod tests {
         assert_eq!(tokenize("HTTPServer"), vec!["http", "server"]);
         assert_eq!(score_term("carto", "loadCartoConfig", "auto"), 3.0);
         assert_eq!(score_term("lcg", "loadCartoConfig", "fuzzy"), 0.5);
+    }
+
+    #[test]
+    fn python_multiline_imports() {
+        let lines = ["from .api import (", "    save as write, # comment", "    load,", ")"].map(String::from);
+        let imports = extract_imports(&lines, "app.py");
+        assert_eq!(imports[0].line, 1);
+        let bindings = imports[0].bindings.as_ref().unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].local, "write");
+        assert_eq!(bindings[1].original, "load");
+        assert!(extract_imports(&lines[..3], "app.py").is_empty());
     }
 
     #[test]
