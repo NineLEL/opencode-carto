@@ -387,9 +387,22 @@ function loadNative(): CartoNative {
     }
   }
   const hasRustSource = existsSync(join(dir, "..", "Cargo.toml"))
+  if (!hasRustSource) {
+    const manifest = JSON.parse(readFileSync(join(dir, "..", "package.json"), "utf8"))
+    for (const binary of binaries) {
+      const name = "@ninelel/opencode-carto-" + binary.slice(6, -5)
+      if (manifest.optionalDependencies?.[name] !== manifest.version) continue
+      try {
+        if (require(name + "/package.json").version !== manifest.version) throw Error("native version mismatch")
+        return require(name) as CartoNative
+      } catch (error) {
+        loadErrors.push(name + ": " + String(error))
+      }
+    }
+  }
   const recovery = hasRustSource
     ? 'Run "bun run build:native" to compile carto-napi from source.'
-    : "No prebuilt binary is bundled for this platform in this install. Upgrade to the latest opencode-carto release, build from source (https://github.com/NineLEL/opencode-carto), or pin opencode-carto@4.0.0 for pure-JS fallback."
+    : "Reinstall with optional dependencies enabled (npm install --include=optional). Upgrade to the latest opencode-carto release, build from source (https://github.com/NineLEL/opencode-carto), or pin opencode-carto@4.0.0 for pure-JS fallback."
   const libc = process.platform === "linux" ? (isMuslLinux() ? " (musl)" : " (gnu)") : ""
   const errorDetail = loadErrors.length ? `; load errors: ${loadErrors.join(" | ")}` : ""
   throw new Error(

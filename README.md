@@ -46,7 +46,7 @@ bun add opencode-carto
 npm install opencode-carto
 ```
 
-Prebuilt native `.node` binaries are bundled for **Windows x64/arm64**, **Linux x64/arm64 (glibc & musl)**, and **macOS arm64/x64** — no local Rust toolchain required.
+The release workflow stages version-matched `@ninelel/opencode-carto-*` optional dependencies. Keep optional dependencies enabled. Local source builds and older unified packages load bundled binaries. Prebuilt targets include **Windows x64/arm64**, **Linux x64/arm64 (glibc & musl)**, and **macOS arm64/x64** — no local Rust toolchain required.
 
 ### 2. Enable in `opencode.json`
 
@@ -324,7 +324,8 @@ Unconfigured graph queries (`callers`, `callees`, `trace`, `path`, `module-path`
   Extracts `<script>` blocks and template references ([docs/template-references.md](docs/template-references.md)) with preserved line coordinates.
 - **Luau / Roblox (`.luau`, `.lua`) & GDScript / Godot (`.gd`):**
   Native scanners supporting `.luaurc` `@alias/`, Rojo `default.project.json`, `game:GetService`/`script.Parent`, `res://` via `project.godot`, `preload`/`load`/`extends`, annotations, and test/error detection.
-- **Python, Go, Rust, Java, Kotlin, C/C++, C#, PHP, Ruby, Swift, Dart, Scala, Elixir:**
+- **Python, Go and Rust:** Tree-sitter extracts call expressions and enclosing functions. Imports and declarations still use scanners. Malformed source falls back to scanning.
+- **Java, Kotlin, C/C++, C#, PHP, Ruby, Swift, Dart, Scala, Elixir:**
   Native lightweight scanners with comment/string masking, declarations, imports, and call-site heuristics. Verify `H` hits in source.
 - **Unicode:** Full support for Unicode paths and non-BMP identifiers with UTF-16 column alignment matching TypeScript and LSP.
 

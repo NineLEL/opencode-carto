@@ -149,9 +149,17 @@ jobs:
           bun run bench
       - name: Preview package tarball
         run: npm pack --dry-run --json | node scripts/check-pack.mjs --all
-      - name: Publish to npm with provenance
+      - name: Stage and preview platform-specific packages
+        run: |
+          node scripts/stage-native.mjs "$RUNNER_TEMP/carto-packages"
+          for dir in "$RUNNER_TEMP"/carto-packages/*; do (cd "$dir" && npm pack --dry-run); done
+      - name: Publish platform packages before the plugin
         if: github.ref_type == 'tag'
-        run: npm publish --provenance
+        run: |
+          cd "$RUNNER_TEMP/carto-packages"
+          for dir in darwin-* linux-* win32-*; do (cd "$dir" && npm publish --access public --provenance); done
+          cd plugin
+          npm publish --provenance
       - name: Create GitHub Release
         if: github.ref_type == 'tag'
         env:
