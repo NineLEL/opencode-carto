@@ -1885,7 +1885,13 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
 }
 
 /// Complete single-call Rust port of the non-TS branch of `src/graph.ts:parseFile`.
+mod parsed;
+
 pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseResult {
+    parsed::parse(file, content, lines).unwrap_or_else(|| scan_lines(file, lines, content))
+}
+
+fn scan_lines(file: &str, lines: &[String], content: &str) -> ParseResult {
     let stripped = strip_comments_and_strings(content, file);
     let mut decls: Vec<DeclEntry> = Vec::new();
     let imports = extract_imports(lines, file);
