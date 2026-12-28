@@ -148,7 +148,7 @@ jobs:
           bun run bench:workload
           bun run bench
       - name: Preview package tarball
-        run: npm pack --dry-run
+        run: npm pack --dry-run --json | node scripts/check-pack.mjs --all
       - name: Publish to npm with provenance
         if: github.ref_type == 'tag'
         run: npm publish --provenance

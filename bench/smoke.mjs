@@ -23,7 +23,7 @@ try {
   const tarball = process.env.CARTO_SMOKE_PACKAGE
     ? resolve(process.env.CARTO_SMOKE_PACKAGE)
     : phase("pack", () => {
-        const [pkg] = JSON.parse(npm(["pack", "--json", "--pack-destination", cwd], process.cwd()))
+        const [pkg] = Object.values(JSON.parse(npm(["pack", "--json", "--pack-destination", cwd], process.cwd())))
         return join(cwd, pkg.filename)
       })
   phase("install", () =>

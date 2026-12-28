@@ -17,7 +17,7 @@
   },
   "files": [
     "dist",
-    "native",
+    "native/carto.*.node",
     "CHANGELOG.md",
     "bench/results.svg",
     "bench/versions.svg",
