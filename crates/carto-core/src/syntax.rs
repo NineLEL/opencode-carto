@@ -774,7 +774,15 @@ impl<'a> SyntaxCollector<'a> {
                 .id
                 .as_ref()
                 .map(|id| id.name.as_str().to_string())
-                .unwrap_or_else(|| "default".to_string());
+                .unwrap_or_else(|| {
+                    if is_default && is_top_level {
+                        let stem = self.graph.file.rsplit('/').next().and_then(|s| s.rsplit_once('.')).map(|x| x.0);
+                        if let Some(name) = stem.filter(|s| !s.is_empty() && *s != "index" && s.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+                            if !self.names.contains(name) { return name.to_owned(); }
+                        }
+                    }
+                    "default".to_string()
+                });
             self.declare(
                 name,
                 "function",
