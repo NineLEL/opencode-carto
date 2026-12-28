@@ -247,7 +247,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `format` | `"default" \| "pointer" \| "json"` | `"default"` | Output renderer. |
 | `compact` | `boolean` | auto when >3 default rows | Factor out shared directory prefixes (`@ dir/`) when it saves bytes. |
 | `stats` | `boolean` | `false` | Append `STATS` / JSON `coverage` diagnostics. |
-| `explain` | `boolean` | `false` | Include ranking scores, permission checks, and elapsed time. |
+| `explain` | `boolean` | `false` | Include ranking scores, permission checks, and elapsed time. Concept rows show the combined lexical and neighbor contribution as `conceptBoost` in JSON or `concept=+N` in text and pointer output. |
 | `changedOnly` | `boolean` | `false` | Limit `changed-impact` roots to functions intersecting Git diff hunks. |
 | `baseRef` | `string` | none | Compare `changes` or `changed-impact` against a local branch, tag, commit, or `HEAD~N`. |
 | `shards` | `integer` (1–8) | `1` | Partition traversal into disjoint `NEXT cursor=...` shard briefs. |

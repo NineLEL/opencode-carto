@@ -3206,7 +3206,9 @@ async function mapFull(
     const scores = conceptScores(input.query.slice(0, 200), conceptDocs)
     for (const [index, { hit, included }] of conceptCandidates) {
       if (!included && !scores[index]) continue
-      hit.score += scores[index] * 3
+      const boost = (scores[index] ?? 0) * 3
+      if (explain) Object.assign(hit, { conceptBoost: boost })
+      hit.score += boost
       hits.push(hit)
     }
   }
@@ -4270,6 +4272,7 @@ async function mapFull(
       const { file, line, col, kind, symbol, target, conf, hop } = h
       const row = {
         score: explain ? h.score : undefined,
+        ...(explain && "conceptBoost" in h ? { conceptBoost: h.conceptBoost } : {}),
         file,
         line,
         col,
@@ -4385,7 +4388,13 @@ async function mapFull(
   const unemitted: Hit[] = []
   const selected: { hit: Hit; row: string }[] = []
   for (const hit of sorted) {
-    let rowText = formatHit(hit, format) + (explain && format !== "pointer" ? ` score=${hit.score}` : "")
+    let rowText =
+      formatHit(hit, format) +
+      (explain && "conceptBoost" in hit
+        ? " score=" + hit.score + " concept=+" + hit.conceptBoost
+        : explain && format !== "pointer"
+          ? " score=" + hit.score
+          : "")
     if (bytes >= 2048 && Buffer.byteLength(rowText) + 1 > bytes - footerReserve) {
       rowText = sliceUtf8(rowText, Math.max(34, bytes - footerReserve - 6)) + "..."
       partial = true
