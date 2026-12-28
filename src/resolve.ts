@@ -247,10 +247,6 @@ export async function probeGdCandidates(
   return undefined
 }
 
-export function stemName(relPath: string): string {
-  return native.stemName(relPath)
-}
-
 export function isCompanionFile(targetFile: string, candidateFile: string): boolean {
   return native.isCompanionFile(targetFile, candidateFile)
 }

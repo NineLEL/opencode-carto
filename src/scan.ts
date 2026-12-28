@@ -23,10 +23,6 @@ export interface ImportInfo {
   aliases?: string[]
 }
 
-export function tokenize(text: string): string[] {
-  return native.tokenize(text)
-}
-
 export function scoreTerm(term: string, text: string, mode: MatchMode): number {
   if (mode !== "fuzzy" && !text.toLowerCase().includes(term)) return 0
   return native.scoreTerm(term, text, mode)
@@ -88,14 +84,6 @@ export function conceptScores(query: string, docs: ConceptDoc[]) {
   })
 }
 
-export function stripCommentsAndStrings(source: string, filePath: string): string[] {
-  return native.stripCommentsAndStrings(source, filePath)
-}
-
-export function compactSignature(raw: string, nextLine?: string, nextLines?: string[]): string {
-  return native.compactSignature(raw, nextLine ?? null, nextLines ?? null)
-}
-
 export function matchDecl(
   raw: string,
   line: string,
@@ -104,10 +92,6 @@ export function matchDecl(
   nextLines?: string[],
 ): DeclInfo | undefined {
   return native.matchDecl(raw, line, nextLine ?? null, filePath, nextLines ?? null) ?? undefined
-}
-
-export function declarationCallStart(line: string, decl: DeclInfo): number {
-  return native.declarationCallStart(line, decl)
 }
 
 export function extractImports(rawLines: string[], filePath: string): ImportInfo[] {

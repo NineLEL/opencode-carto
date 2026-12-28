@@ -1,6 +1,6 @@
 # Carto Quality & Verification Guide
 
-This document describes the automated test suites, accuracy benchmarks, reliability stress checks, and release verification pipeline for `opencode-carto` v5.0.0. *(For the historical v4.0.0 acceptance checklist, see [v4-acceptance.md](v4-acceptance.md).)*
+This document describes the automated test suites, accuracy benchmarks, reliability stress checks, and release verification pipeline for `opencode-carto`. The v5.0.0 measurements below are historical. See [external benchmark](corpus.md) for pinned checkout instructions. *(For the historical v4.0.0 acceptance checklist, see [v4-acceptance.md](v4-acceptance.md).)*
 
 ---
 
@@ -8,13 +8,13 @@ This document describes the automated test suites, accuracy benchmarks, reliabil
 
 | Command | Scope | What It Verifies |
 | --- | --- | --- |
-| `bun run test:rust` | Rust workspace (`crates/carto-core`, `crates/carto-napi`) | 22 native unit tests covering `oxc` syntax & multi-file semantic analysis, truncated-file recovery, `GraphStore` caching, glob/ignore rules, UTF-16 coordinates, scanner languages, SHA-256 stamps, tsconfig JSONC, Git parsers, and scope/peek helpers. |
+| `bun run test:rust` | Rust workspace (`crates/carto-core`, `crates/carto-napi`) | Native tests covering `oxc` syntax & multi-file semantic analysis, truncated-file recovery, `GraphStore` caching, glob/ignore rules, UTF-16 coordinates, scanner languages, SHA-256 stamps, tsconfig JSONC, Git parsers, and scope/peek helpers. |
 | `bun run lint` | `oxlint --deny-warnings src test bench` | Zero warnings and zero errors across all TS/JS sources, tests, and benchmarks. |
 | `bun run format:check` | `prettier --check` | Consistent formatting across `src/`, `test/`, `bench/`, and `scripts/`. |
 | `bun run typecheck` | `tsc --noEmit` | Strict TypeScript type safety across `src/` and `test/`. |
-| `bun test` | 20 test files (`test/*.test.ts`) | 183 integration, security, pagination, dispatch, barrel, question, and contract tests (2,398 assertions). |
+| `bun test` | `test/*.test.ts` | Integration, security, pagination, dispatch, barrel, question, and contract tests. |
 | `bun run bench:accuracy` | `bench/accuracy.ts` | 210 labeled TypeScript call-site examples (10 hand-written + 200 generated combinations of import styles, call forms, and lexical contexts); requires **precision 1.00** and **recall 1.00**. |
-| `bun run release:verify` | `release:check` + `bench/installed.ts` | Packs the built package (including `dist/` and `native/*.node`), installs it into an isolated temp project with **zero `typescript` runtime dependency**, and runs all 6 OpenCode plugin host tests against the installed package. |
+| `bun run release:verify` | `release:check` + `bench/installed.ts` | Packs the built package (including `dist/` and `native/*.node`), installs it into an isolated temp project with **zero `typescript` runtime dependency**, and runs OpenCode plugin host tests against the installed package. |
 | `node bench/smoke.mjs` | Node.js 20, 22, 24 | Packs, installs, and exercises the native N-API addon under Node.js (verifying Node-API ABI compatibility outside Bun). |
 | `bun bench/installed.ts --live 2.6.2 2.6.7` | Live OpenCode V2 CLI hosts | Installs pinned OpenCode V2 platform binaries in temp dirs and tests tool/agent registration, caller coordinates, permission denial, cancellation, reload, and cleanup. |
 | `bun run bench:reliability` | `bench/reliability.ts` | Seeded stress harness across 4 cache modes (`disabled`, `memory`, `host`, `persistent`) checking concurrent sessions, conflicting resumes, cancellation, same-size/same-mtime edits, renames, deletions, recreations, eviction, and fresh-scan parity. |
@@ -46,7 +46,7 @@ Measured on Windows x64 (`Bun 1.4.5`, `rustc 1.99.1`, `opencode-carto@5.0.0`):
 
 ## Contract Invariants Enforced by Tests
 
-- **Intent Table Parity (`test/contracts.test.ts`):** Every runtime intent in `validIntents` (all 37) must be documented in `README.md`'s `### Intents` table, `CHANGELOG.md` must lead with the current `package.json` version, and all presets must fit published byte/step ceilings.
+- **Intent Table Parity (`test/contracts.test.ts`):** Every runtime intent in `validIntents` must be documented in `README.md`'s `### Intents` table, `CHANGELOG.md` must lead with the current `package.json` version, and all presets must fit published byte/step ceilings.
 - **Exact Budget & JSON Validity:** Every public intent is tested at minimum (`128 B`) and maximum (`2048 B`) budgets across `default`, `pointer`, and `json` formats — verifying valid UTF-8, valid JSON, and zero silent truncation.
 - **Security & Isolation:** Denied `glob`/`read` permissions must block metadata, content, workspace resolution, negative caches, and LSP probes. Foreign or stale cursors cannot leak cross-session data.
 - **Truncated-Window Recovery:** When a large JS/TS file is clipped at a 32 KiB head boundary mid-block, `oxc_parser` diagnostics trigger scanner fallback recovery so top-level declarations remain visible while reporting `incomplete: true`.

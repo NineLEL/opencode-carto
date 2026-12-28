@@ -243,7 +243,7 @@ STOP <complete|partial|steps|output|no_matches|invalid_scope|invalid_cursor|stal
 | `zoom` | `0 \| 1 \| 2` | `1` | `0` layout/manifests, `1` declarations/imports, `2` declarations + imports + call hints. |
 | `steps` | `integer` (1–64 discovery; 1–512 graph) | `512` (auto-expands to `16,384`) for unconfigured graphs | Traversal steps per page. Explicit `steps` overrides `preset`. |
 | `signatures` | `boolean` | `false` | Append compact declaration signatures (up to 72 chars). |
-| `lsp` | `boolean` | `false` | Supplement `references` or `callers` with authorized host LSP discovery for one symbol. |
+| `lsp` | `boolean` | automatic for `.py`, `.go`, `.rs` target files | Supplement `references` or `callers` with authorized host LSP discovery for one symbol. |
 | `format` | `"default" \| "pointer" \| "json"` | `"default"` | Output renderer. |
 | `compact` | `boolean` | auto when >3 default rows | Factor out shared directory prefixes (`@ dir/`) when it saves bytes. |
 | `stats` | `boolean` | `false` | Append `STATS` / JSON `coverage` diagnostics. |
@@ -489,7 +489,7 @@ Requires **Rust stable** (`cargo` / `rustc`), **Bun 1.4.5+**, and **Node 20+**.
 bun install --frozen-lockfile
 bun run build:native      # compiles crates/carto-napi -> native/carto.<platform>.node
 bun run build             # builds native addon + dist/index.js + dist/*.d.ts
-bun run test:rust         # runs cargo test --workspace (36 unit tests)
+bun run test:rust         # runs cargo test --workspace
 bun run release:check     # test:rust + lint + format:check + typecheck + build + bun test + bench:accuracy
 bun run release:verify    # release:check + packs & installs tarball + runs installed tests
 node bench/smoke.mjs      # packs, installs, and verifies Node.js N-API loading

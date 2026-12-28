@@ -1,6 +1,8 @@
-# Carto 5.0 Architecture
+# Carto Architecture
 
-`opencode-carto` v5.0.0 combines a **thin TypeScript/ESM OpenCode host layer** with a **native Rust N-API core** (`crates/carto-core` + `crates/carto-napi`). This document explains why the split exists, what each crate and module owns, and how a query executes end-to-end.
+Graph queries share `CompiledGraph::build` and `query`. The snapshot cache reuses compiled profiles by snapshot ID. Module reports and cycles operate on imports directly.
+
+`opencode-carto` combines a **thin TypeScript/ESM OpenCode host layer** with a **native Rust N-API core** (`crates/carto-core` + `crates/carto-napi`). This document explains why the split exists, what each crate and module owns, and how a query executes end-to-end.
 
 ---
 
@@ -44,7 +46,7 @@ All core logic lives in `crates/carto-core` with **no N-API dependency**, allowi
 | `graph.rs` | Graph analyzer powering `callers`, `callees`, `references`, `trace`, `tests`, `changed-impact`, `cycles`, `unused`, `path`, `call-tree`, `dependents`, and `impact`. Includes cycle-safe barrel re-export resolution, ambiguity preservation on conflicting `export *`, and class inheritance method dispatch. |
 | `modules.rs` | Generic BFS `shortest()` path finder and `module_report()` (`module-path`, `modules`, `diagram`, `boundaries`, `health`, `unused-exports`). |
 | `store.rs` | Thread-safe Rust-resident LRU `GraphStore` caching `Arc<ParseResult>` keyed by session/root/path/content-hash. Powers `analyze_cached` and `ambiguity_cached` by applying per-request authorized import target overlays without re-serializing `GraphFile[]` across N-API. |
-| `questions.rs` | Natural-language question interpreter for all 37 intents (`interpret`, `prepare_query`, `needs_symbol`, `guidance`, `ambiguity`, `next_step`). Returns `None` when unchanged so JS callers preserve object reference identity. |
+| `questions.rs` | Natural-language question interpreter for the supported intents (`interpret`, `prepare_query`, `needs_symbol`, `guidance`, `ambiguity`, `next_step`). Returns `None` when unchanged so JS callers preserve object reference identity. |
 | `budget.rs` | Budget preset resolver (`resolve_preset`), UTF-8 boundary-safe truncation (`slice_utf8`), and shared-directory row compaction (`compact_rows`). |
 | `glob.rs` | `.gitignore`/`.cartoignore` line parser, glob-to-regex compiler, and cached regex matcher (`OnceLock<Mutex<HashMap<String, Regex>>>`). |
 | `cache.rs` | Native SHA-256 (`sha2`) `hash_content`, deterministic `compute_stamp_id`, and persistent cache JSON schema validation & pruning. |
