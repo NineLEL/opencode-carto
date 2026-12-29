@@ -1,4 +1,4 @@
-use crate::scan::{is_typescript_like, strip_comments_and_strings};
+use crate::scan::{is_rust, is_typescript_like, strip_comments_and_strings};
 use crate::utf16::{LineIndex, slice_utf16};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -469,6 +469,10 @@ pub fn detect_framework_hits(file_path: &str, raw_lines: &[String], mode: &str) 
         syntax_hits(file_path, &text, mode, &mut hits);
         return hits;
     }
+    if is_rust(file_path) {
+        rust_syntax_hits(&text, mode, &mut hits);
+        return hits;
+    }
     if mode == Mode::Architecture || (mode == Mode::Routes && !file_path.ends_with(".py")) {
         return hits;
     }
@@ -527,6 +531,450 @@ pub fn detect_framework_hits(file_path: &str, raw_lines: &[String], mode: &str) 
         }
     }
     hits
+}
+
+fn rust_unquote_str(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        return Some(t[1..t.len() - 1].to_string());
+    }
+    // Raw strings r"/path" or r#"/path"#
+    if let Some(rest) = t.strip_prefix('r') {
+        let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+        let body = &rest[hashes..];
+        if body.starts_with('"')
+            && body.len() >= 2 + hashes
+            && body[body.len() - hashes..].bytes().all(|b| b == b'#')
+            && body.as_bytes().get(body.len() - hashes - 1) == Some(&b'"')
+        {
+            return Some(body[1..body.len() - hashes - 1].to_string());
+        }
+    }
+    None
+}
+
+fn rust_is_http_verb(s: &str) -> bool {
+    matches!(
+        s,
+        "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "any" | "all"
+    )
+}
+
+fn rust_collect_verbs_in_expr(source: &str, node: tree_sitter::Node<'_>, out: &mut Vec<String>) {
+    if node.kind() == "call_expression"
+        && let Some(fun) = node.child_by_field_name("function")
+    {
+        let name = match fun.kind() {
+            "identifier" => source.get(fun.byte_range()).unwrap_or(""),
+            "scoped_identifier" => fun
+                .child_by_field_name("name")
+                .and_then(|n| source.get(n.byte_range()))
+                .unwrap_or(""),
+            "field_expression" => fun
+                .child_by_field_name("field")
+                .and_then(|n| source.get(n.byte_range()))
+                .unwrap_or(""),
+            _ => "",
+        };
+        if rust_is_http_verb(name) {
+            let verb = if name == "any" {
+                "ALL".to_string()
+            } else {
+                name.to_uppercase()
+            };
+            if !out.contains(&verb) {
+                out.push(verb);
+            }
+        }
+    }
+    let mut c = node.walk();
+    for ch in node.named_children(&mut c) {
+        rust_collect_verbs_in_expr(source, ch, out);
+    }
+}
+
+fn rust_extract_first_string_arg(source: &str, args: tree_sitter::Node<'_>) -> Option<String> {
+    let mut c = args.walk();
+    let first = args.named_children(&mut c).next()?;
+    if matches!(first.kind(), "string_literal" | "raw_string_literal") {
+        rust_unquote_str(source.get(first.byte_range())?)
+    } else {
+        None
+    }
+}
+
+fn rust_router_chain_prefix(
+    source: &str,
+    node: tree_sitter::Node<'_>,
+    router_vars: &HashMap<String, Option<String>>,
+) -> Option<Option<String>> {
+    match node.kind() {
+        "parenthesized_expression" => {
+            let mut c = node.walk();
+            let inner = node.named_children(&mut c).next()?;
+            rust_router_chain_prefix(source, inner, router_vars)
+        }
+        "identifier" => {
+            let name = source.get(node.byte_range())?;
+            if let Some(p) = router_vars.get(name) {
+                return Some(p.clone());
+            }
+            if matches!(
+                name,
+                "app" | "router" | "routes" | "api" | "server" | "scope" | "cfg"
+            ) || name.ends_with("_router")
+                || name.ends_with("_routes")
+            {
+                return Some(None);
+            }
+            None
+        }
+        "call_expression" => {
+            let fun = node.child_by_field_name("function")?;
+            match fun.kind() {
+                "scoped_identifier" => {
+                    let full = source.get(fun.byte_range())?;
+                    if matches!(
+                        full,
+                        "Router::new"
+                            | "axum::Router::new"
+                            | "App::new"
+                            | "Route::new"
+                            | "poem::Route::new"
+                            | "tide::new"
+                    ) {
+                        return Some(None);
+                    }
+                    if full.ends_with("::scope")
+                        || full == "scope"
+                        || full.ends_with("::resource")
+                    {
+                        let pfx = node
+                            .child_by_field_name("arguments")
+                            .and_then(|a| rust_extract_first_string_arg(source, a))
+                            .filter(|s| is_valid_route_path(s));
+                        return Some(pfx);
+                    }
+                    None
+                }
+                "field_expression" => {
+                    let recv = fun.child_by_field_name("value")?;
+                    let method = source.get(fun.child_by_field_name("field")?.byte_range())?;
+                    let base = rust_router_chain_prefix(source, recv, router_vars)?;
+                    if matches!(method, "at" | "scope")
+                        && let Some(arg) = node
+                            .child_by_field_name("arguments")
+                            .and_then(|a| rust_extract_first_string_arg(source, a))
+                        && is_valid_route_path(&arg)
+                    {
+                        let combined = match base {
+                            Some(bp) => join_route_parts(&[bp.as_str(), arg.as_str()]),
+                            None => arg,
+                        };
+                        return Some(Some(combined));
+                    }
+                    Some(base)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn rust_syntax_hits(source: &str, mode: Mode, hits: &mut Vec<FrameworkHit>) {
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .is_err()
+    {
+        return;
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return;
+    };
+    let line_index = LineIndex::new(source);
+    let mut prefixes: Vec<String> = Vec::new();
+    let mut router_vars: HashMap<String, Option<String>> = HashMap::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_node(
+        source: &str,
+        node: tree_sitter::Node<'_>,
+        mode: Mode,
+        line_index: &LineIndex<'_>,
+        prefixes: &mut Vec<String>,
+        router_vars: &mut HashMap<String, Option<String>>,
+        hits: &mut Vec<FrameworkHit>,
+    ) {
+        let mut add = |byte_offset: usize, label: String, score_boost: i32| {
+            let (line, _) = line_index.line_col_utf16(byte_offset);
+            hits.push(FrameworkHit {
+                line: line + 1,
+                label,
+                score_boost,
+            });
+        };
+
+        match node.kind() {
+            "attribute_item" => {
+                let raw = source.get(node.byte_range()).unwrap_or("");
+                match mode {
+                    Mode::Routes => {
+                        // Actix-web / Rocket / Poem attributes: `#[get("/users")]`, `#[actix_web::post("/items")]`, `#[route("/x", method = "PUT")]`
+                        if let Some(caps) = re!(
+                            r#"^#\[\s*(?:[\w:]+::)?(get|post|put|delete|patch|head|options|route)\s*\(\s*r?#?"([^"]{1,200})""#
+                        )
+                        .captures(raw)
+                        {
+                            let attr = &caps[1];
+                            let path = &caps[2];
+                            if is_valid_route_path(path) {
+                                let verb = if attr == "route" {
+                                    re!(r#"method\s*=\s*"([A-Za-z]+)""#)
+                                        .captures(raw)
+                                        .map(|m| m[1].to_uppercase())
+                                        .unwrap_or_else(|| "ALL".to_string())
+                                } else {
+                                    attr.to_uppercase()
+                                };
+                                add(node.start_byte(), format!("route {verb} {path}"), 45);
+                            }
+                        }
+                    }
+                    Mode::Architecture => {
+                        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+                        if compact.contains("::main]")
+                            || compact.contains("::main(")
+                            || compact.contains("::launch]")
+                            || compact.contains("::launch(")
+                        {
+                            let label = compact
+                                .trim_start_matches("#[")
+                                .trim_end_matches(']')
+                                .split('(')
+                                .next()
+                                .unwrap_or("main");
+                            add(node.start_byte(), format!("rust entrypoint #[{label}]"), 42);
+                        } else if compact == "#[napi]"
+                            || compact.starts_with("#[napi(")
+                            || compact.starts_with("#[napi_derive::napi")
+                            || compact.starts_with("#[wasm_bindgen")
+                            || compact.starts_with("#[pyfunction")
+                            || compact.starts_with("#[pyclass")
+                            || compact.starts_with("#[pymodule")
+                        {
+                            let label = compact
+                                .trim_start_matches("#[")
+                                .trim_end_matches(']')
+                                .split('(')
+                                .next()
+                                .unwrap_or("ffi");
+                            add(node.start_byte(), format!("rust ffi #[{label}]"), 40);
+                        } else if compact.starts_with("#[tauri::command") {
+                            add(node.start_byte(), "tauri command".to_string(), 42);
+                        } else if compact.starts_with("#[proc_macro") {
+                            let label = compact
+                                .trim_start_matches("#[")
+                                .trim_end_matches(']')
+                                .split('(')
+                                .next()
+                                .unwrap_or("proc_macro");
+                            add(node.start_byte(), format!("rust proc-macro #[{label}]"), 40);
+                        } else if compact.starts_with("#[derive(")
+                            && (re!(r"\bParser\b").is_match(raw)
+                                || re!(r"\bSubcommand\b").is_match(raw))
+                        {
+                            add(node.start_byte(), "rust cli clap".to_string(), 38);
+                        }
+                    }
+                    Mode::Error => {
+                        if raw.trim_start().starts_with("#[error(") {
+                            add(node.start_byte(), "error origin".to_string(), 34);
+                        }
+                    }
+                }
+                return;
+            }
+            "let_declaration" if mode == Mode::Routes => {
+                if let Some(pat) = node.child_by_field_name("pattern")
+                    && let Some(val) = node.child_by_field_name("value")
+                {
+                    let var_name = source
+                        .get(pat.byte_range())
+                        .unwrap_or("")
+                        .trim()
+                        .trim_start_matches("mut ")
+                        .trim();
+                    if !var_name.is_empty()
+                        && var_name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                        && let Some(pfx) = rust_router_chain_prefix(source, val, router_vars)
+                    {
+                        router_vars.insert(var_name.to_string(), pfx);
+                    }
+                }
+            }
+            "call_expression" => match mode {
+                Mode::Routes => {
+                    if let Some(fun) = node.child_by_field_name("function")
+                        && fun.kind() == "field_expression"
+                        && let Some(recv) = fun.child_by_field_name("value")
+                        && let Some(field) = fun.child_by_field_name("field")
+                    {
+                        let method = source.get(field.byte_range()).unwrap_or("");
+                        if let Some(chain_prefix) =
+                            rust_router_chain_prefix(source, recv, router_vars)
+                            && let Some(args) = node.child_by_field_name("arguments")
+                        {
+                            if matches!(method, "nest" | "nest_service" | "mount")
+                                && let Some(group_path) =
+                                    rust_extract_first_string_arg(source, args)
+                                && is_valid_route_path(&group_path)
+                            {
+                                // Walk receiver outside new prefix, then arguments inside it.
+                                walk_node(source, recv, mode, line_index, prefixes, router_vars, hits);
+                                let mut pushed = 0usize;
+                                if let Some(cp) = chain_prefix {
+                                    prefixes.push(cp);
+                                    pushed += 1;
+                                }
+                                prefixes.push(group_path.clone());
+                                pushed += 1;
+                                if method == "mount" || method == "nest_service" {
+                                    let parts: Vec<&str> =
+                                        prefixes.iter().map(|s| s.as_str()).collect();
+                                    let full = join_route_parts(&parts);
+                                    let (line, _) = line_index.line_col_utf16(field.start_byte());
+                                    hits.push(FrameworkHit {
+                                        line: line + 1,
+                                        label: format!("route ALL {full}"),
+                                        score_boost: 45,
+                                    });
+                                }
+                                let mut ac = args.walk();
+                                for a in args.named_children(&mut ac) {
+                                    walk_node(source, a, mode, line_index, prefixes, router_vars, hits);
+                                }
+                                for _ in 0..pushed {
+                                    prefixes.pop();
+                                }
+                                return;
+                            }
+                            if matches!(method, "route" | "route_service" | "at")
+                                && let Some(route_path) =
+                                    rust_extract_first_string_arg(source, args)
+                                && is_valid_route_path(&route_path)
+                            {
+                                let mut verbs = Vec::new();
+                                let mut ac = args.walk();
+                                for a in args.named_children(&mut ac).skip(1) {
+                                    rust_collect_verbs_in_expr(source, a, &mut verbs);
+                                }
+                                if verbs.is_empty() {
+                                    verbs.push("ALL".to_string());
+                                }
+                                let mut parts: Vec<&str> =
+                                    prefixes.iter().map(|s| s.as_str()).collect();
+                                if let Some(cp) = chain_prefix.as_deref() {
+                                    parts.push(cp);
+                                }
+                                parts.push(route_path.as_str());
+                                let full_path = join_route_parts(&parts);
+                                for v in verbs {
+                                    add(
+                                        field.start_byte(),
+                                        format!("route {v} {full_path}"),
+                                        45,
+                                    );
+                                }
+                            } else if rust_is_http_verb(method) {
+                                // e.g. `app.at("/users").get(handler)` or `router.get("/users", handler)`
+                                let arg_path = rust_extract_first_string_arg(source, args)
+                                    .filter(|p| is_valid_route_path(p));
+                                if arg_path.is_some() || chain_prefix.is_some() {
+                                    let mut parts: Vec<&str> =
+                                        prefixes.iter().map(|s| s.as_str()).collect();
+                                    if let Some(cp) = chain_prefix.as_deref() {
+                                        parts.push(cp);
+                                    }
+                                    if let Some(ap) = arg_path.as_deref() {
+                                        parts.push(ap);
+                                    }
+                                    let full_path = join_route_parts(&parts);
+                                    let verb = if method == "any" {
+                                        "ALL".to_string()
+                                    } else {
+                                        method.to_uppercase()
+                                    };
+                                    add(
+                                        field.start_byte(),
+                                        format!("route {verb} {full_path}"),
+                                        45,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Mode::Error => {
+                    if let Some(fun) = node.child_by_field_name("function") {
+                        let fname = match fun.kind() {
+                            "identifier" => source.get(fun.byte_range()).unwrap_or(""),
+                            "scoped_identifier" => fun
+                                .child_by_field_name("name")
+                                .and_then(|n| source.get(n.byte_range()))
+                                .unwrap_or(""),
+                            _ => "",
+                        };
+                        if fname == "Err" {
+                            add(node.start_byte(), "error origin".to_string(), 36);
+                        }
+                    }
+                }
+                Mode::Architecture => {}
+            },
+            "macro_invocation" if mode == Mode::Error => {
+                if let Some(mac) = node.child_by_field_name("macro") {
+                    let mname = match mac.kind() {
+                        "identifier" => source.get(mac.byte_range()).unwrap_or(""),
+                        "scoped_identifier" => mac
+                            .child_by_field_name("name")
+                            .and_then(|n| source.get(n.byte_range()))
+                            .unwrap_or(""),
+                        _ => "",
+                    };
+                    if matches!(
+                        mname,
+                        "panic"
+                            | "unreachable"
+                            | "unimplemented"
+                            | "todo"
+                            | "bail"
+                            | "ensure"
+                            | "anyhow"
+                    ) {
+                        add(node.start_byte(), "error origin".to_string(), 36);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let mut c = node.walk();
+        for ch in node.named_children(&mut c) {
+            walk_node(source, ch, mode, line_index, prefixes, router_vars, hits);
+        }
+    }
+
+    walk_node(
+        source,
+        tree.root_node(),
+        mode,
+        &line_index,
+        &mut prefixes,
+        &mut router_vars,
+        hits,
+    );
 }
 
 #[cfg(test)]
@@ -614,5 +1062,79 @@ mod tests {
         assert_eq!(gd_errs.len(), 2);
         assert_eq!(gd_errs[0].line, 2);
         assert_eq!(gd_errs[1].line, 3);
+    }
+
+    #[test]
+    fn detects_rust_axum_actix_routes_architecture_and_errors() {
+        let route_src = r#"
+// Router::new().route("/commented", get(fake))
+const FAKE: &str = "Router::new().route(\"/in-string\", get(fake))";
+
+#[actix_web::get("/health")]
+async fn health() {}
+
+#[route("/items/{id}", method = "PATCH")]
+async fn patch_item() {}
+
+fn build_router() -> Router {
+    Router::new()
+        .route("/users", get(list_users).post(create_user))
+        .nest(
+            "/api/v1",
+            Router::new().route("/orders/:id", delete(del_order)),
+        )
+}
+"#;
+        let route_lines: Vec<String> = route_src.lines().map(String::from).collect();
+        let routes = detect_framework_hits("src/routes.rs", &route_lines, "routes");
+        assert!(routes.iter().any(|h| h.label == "route GET /health"));
+        assert!(routes.iter().any(|h| h.label == "route PATCH /items/{id}"));
+        assert!(routes.iter().any(|h| h.label == "route GET /users"));
+        assert!(routes.iter().any(|h| h.label == "route POST /users"));
+        assert!(routes.iter().any(|h| h.label == "route DELETE /api/v1/orders/:id"));
+        assert!(!routes.iter().any(|h| h.label.contains("commented") || h.label.contains("in-string")));
+
+        let arch_src = r#"
+#[tokio::main]
+async fn main() {}
+
+#[napi]
+pub fn analyze() {}
+
+#[tauri::command]
+fn open_file() {}
+
+#[derive(Parser)]
+struct Cli {}
+"#;
+        let arch_lines: Vec<String> = arch_src.lines().map(String::from).collect();
+        let arch = detect_framework_hits("src/main.rs", &arch_lines, "architecture");
+        assert!(arch.iter().any(|h| h.label == "rust entrypoint #[tokio::main]"));
+        assert!(arch.iter().any(|h| h.label == "rust ffi #[napi]"));
+        assert!(arch.iter().any(|h| h.label == "tauri command"));
+        assert!(arch.iter().any(|h| h.label == "rust cli clap"));
+
+        let err_src = r#"
+#[derive(thiserror::Error, Debug)]
+enum MyErr {
+    #[error("bad input")]
+    Bad,
+}
+fn check(res: Result<(), MyErr>) -> Result<(), MyErr> {
+    match res {
+        Ok(()) => {}
+        Err(_) => bail!("failed"),
+    }
+    if false {
+        return Err(MyErr::Bad);
+    }
+    Ok(())
+}
+"#;
+        let err_lines: Vec<String> = err_src.lines().map(String::from).collect();
+        let errs = detect_framework_hits("src/err.rs", &err_lines, "error");
+        // Line 4: #[error("bad input")], Line 10: bail!, Line 13: Err(MyErr::Bad)
+        // Must NOT match `Err(_)` pattern on line 10 as a second Err call!
+        assert_eq!(errs.len(), 3, "errs={errs:?}");
     }
 }

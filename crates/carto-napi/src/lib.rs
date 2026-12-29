@@ -935,6 +935,14 @@ pub fn parse_rojo_project(raw_text: String) -> napi::Result<Value> {
 }
 
 #[napi]
+pub fn parse_cargo_toml(raw_text: String) -> napi::Result<Option<Value>> {
+    resolve::parse_cargo_toml(&raw_text)
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+#[napi]
 pub fn stem_name(rel_path: String) -> String {
     resolve::stem_name(&rel_path)
 }

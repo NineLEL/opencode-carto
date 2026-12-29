@@ -2059,7 +2059,7 @@ async function mapFull(
         note("unsupported")
         continue
       }
-      if (semantic && !directory && !isTypeScriptLike(path) && !/\.(?:vue|svelte)$/i.test(path)) {
+      if (semantic && !directory && !isTypeScriptLike(path) && !/\.(?:vue|svelte|rs)$/i.test(path)) {
         note("non_js_ts")
         continue
       }
@@ -2909,7 +2909,7 @@ async function mapFull(
         continue
       }
       if (semantic) {
-        if (!isTypeScriptLike(item.path) && !component) {
+        if (!isTypeScriptLike(item.path) && !component && !/\.rs$/i.test(item.path)) {
           note("non_js_ts")
           partial = true
           continue
@@ -4097,13 +4097,16 @@ async function mapFull(
         used,
         steps,
       })
-    if (showStats)
+    if (showStats) {
+      const hasRustSemantic = semantic && [...windows.keys()].some((k) => /\.rs$/i.test(k))
+      const hasTsSemantic = semantic && [...windows.keys()].some((k) => !/\.rs$/i.test(k))
       append("coverage", {
         traversal: queue.length ? "pending" : partial ? "partial" : "complete",
-        resolution: semantic ? "oxc" : "static",
+        resolution: !semantic ? "static" : hasRustSemantic && !hasTsSemantic ? "tree-sitter" : "oxc",
         unresolved,
         diagnostics,
       })
+    }
     if (cursorMeta.shard) append("shard", true)
     if (explain)
       append("plan", {
@@ -4486,7 +4489,7 @@ async function dirEligibleSignature(
         if (opts.intent === "config") continue
         const schema = (opts.context || opts.relationships) && opts.intent !== "routes" && path.endsWith(".prisma")
         if (!file || (!source.test(path) && !schema) || /\.(min|generated)\./i.test(path)) continue
-        if (opts.semantic && !isTypeScriptLike(path) && !/\.(?:vue|svelte)$/i.test(path)) continue
+        if (opts.semantic && !isTypeScriptLike(path) && !/\.(?:vue|svelte|rs)$/i.test(path)) continue
       }
     }
     kept.push([child.name, directory])

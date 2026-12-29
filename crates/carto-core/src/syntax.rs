@@ -255,6 +255,7 @@ impl<'a> SyntaxCollector<'a> {
             named_export: Some(exported && !is_default),
             referenced: false,
             aliases: None,
+            test: None,
         });
         self.def_spans.insert(def_key_span_start, sym_idx);
         new_owner

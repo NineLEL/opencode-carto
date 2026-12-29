@@ -332,9 +332,285 @@ pub fn parse_rojo_project(raw_text: &str) -> Vec<(String, String)> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedCargoToml {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lib_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lib_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bin_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_members: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_exclude: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_deps: Vec<(String, String)>,
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_dq = false;
+    let mut in_sq = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_dq {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_dq = false;
+            }
+        } else if in_sq {
+            if b == b'\'' {
+                in_sq = false;
+            }
+        } else {
+            match b {
+                b'"' => in_dq = true,
+                b'\'' => in_sq = true,
+                b'#' => return &line[..i],
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    line
+}
+
+fn parse_toml_string(val: &str) -> Option<String> {
+    let t = val.trim();
+    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+        Some(t[1..t.len() - 1].to_string())
+    } else {
+        None
+    }
+}
+
+fn extract_toml_string_array(raw: &str) -> Vec<String> {
+    re!(r#"["']([^"']{1,200})["']"#)
+        .captures_iter(raw)
+        .map(|c| c[1].to_string())
+        .take(128)
+        .collect()
+}
+
+fn normalize_crate_ident(name: &str) -> String {
+    name.trim().replace('-', "_")
+}
+
+pub fn parse_cargo_toml(raw_text: &str) -> Option<ParsedCargoToml> {
+    let mut out = ParsedCargoToml {
+        package_name: None,
+        lib_name: None,
+        lib_path: None,
+        bin_paths: Vec::new(),
+        workspace_members: Vec::new(),
+        workspace_exclude: Vec::new(),
+        path_deps: Vec::new(),
+    };
+    let mut section = String::new();
+    let mut pending_array_key: Option<String> = None;
+    let mut pending_array_buf = String::new();
+    let mut pending_dep_table: Option<(String, Option<String>, Option<String>)> = None;
+
+    let flush_dep_table = |pending: &mut Option<(String, Option<String>, Option<String>)>,
+                           deps: &mut Vec<(String, String)>| {
+        if let Some((key_name, _pkg, Some(path))) = pending.take() {
+            let ident = normalize_crate_ident(&key_name);
+            let norm = normalize_posix(&path);
+            if !ident.is_empty() && !norm.is_empty() && deps.len() < 128 {
+                deps.push((ident, norm));
+            }
+        }
+    };
+
+    for raw_line in raw_text.lines().take(4096) {
+        let cleaned = strip_toml_comment(raw_line).trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if let Some(ref key) = pending_array_key {
+            pending_array_buf.push(' ');
+            pending_array_buf.push_str(cleaned);
+            if cleaned.contains(']') || pending_array_buf.len() > 8192 {
+                let items = extract_toml_string_array(&pending_array_buf);
+                if key == "members" {
+                    out.workspace_members.extend(items);
+                } else if key == "exclude" {
+                    out.workspace_exclude.extend(items);
+                }
+                pending_array_key = None;
+                pending_array_buf.clear();
+            }
+            continue;
+        }
+        if cleaned.starts_with('[') && cleaned.ends_with(']') {
+            flush_dep_table(&mut pending_dep_table, &mut out.path_deps);
+            let inner = cleaned
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim();
+            section = inner.to_string();
+            // Handle `[dependencies.foo]` / `[dev-dependencies.foo]` / `[build-dependencies.foo]`
+            for pfx in [
+                "dependencies.",
+                "dev-dependencies.",
+                "build-dependencies.",
+                "workspace.dependencies.",
+            ] {
+                if let Some(dep_name) = section.strip_prefix(pfx)
+                    && !dep_name.is_empty()
+                    && !dep_name.contains('.')
+                {
+                    pending_dep_table = Some((
+                        dep_name.trim_matches('"').trim_matches('\'').to_string(),
+                        None,
+                        None,
+                    ));
+                    break;
+                }
+            }
+            continue;
+        }
+        let Some((lhs, rhs)) = cleaned.split_once('=') else {
+            continue;
+        };
+        let key = lhs.trim().trim_matches('"').trim_matches('\'');
+        let val = rhs.trim();
+
+        if let Some((_, ref mut pkg, ref mut path)) = pending_dep_table {
+            if key == "path" {
+                *path = parse_toml_string(val);
+            } else if key == "package" {
+                *pkg = parse_toml_string(val);
+            }
+            continue;
+        }
+
+        match section.as_str() {
+            "package" => {
+                if key == "name" {
+                    out.package_name = parse_toml_string(val);
+                }
+            }
+            "lib" => {
+                if key == "name" {
+                    out.lib_name = parse_toml_string(val);
+                } else if key == "path"
+                    && let Some(p) = parse_toml_string(val)
+                {
+                    out.lib_path = Some(normalize_posix(&p));
+                }
+            }
+            "bin" => {
+                if key == "path"
+                    && let Some(p) = parse_toml_string(val)
+                    && out.bin_paths.len() < 32
+                {
+                    out.bin_paths.push(normalize_posix(&p));
+                }
+            }
+            "workspace" => {
+                if matches!(key, "members" | "exclude") {
+                    if val.contains('[') && val.contains(']') {
+                        let items = extract_toml_string_array(val);
+                        if key == "members" {
+                            out.workspace_members.extend(items);
+                        } else {
+                            out.workspace_exclude.extend(items);
+                        }
+                    } else if val.contains('[') {
+                        pending_array_key = Some(key.to_string());
+                        pending_array_buf = val.to_string();
+                    }
+                }
+            }
+            s if matches!(
+                s,
+                "dependencies"
+                    | "dev-dependencies"
+                    | "build-dependencies"
+                    | "workspace.dependencies"
+            ) || s.ends_with(".dependencies")
+                || s.ends_with(".dev-dependencies")
+                || s.ends_with(".build-dependencies") =>
+            {
+                if val.starts_with('{')
+                    && let Some(caps) = re!(r#"\bpath\s*=\s*["']([^"']{1,200})["']"#).captures(val)
+                {
+                    let ident = normalize_crate_ident(key);
+                    let norm = normalize_posix(&caps[1]);
+                    if !ident.is_empty() && !norm.is_empty() && out.path_deps.len() < 128 {
+                        out.path_deps.push((ident, norm));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    flush_dep_table(&mut pending_dep_table, &mut out.path_deps);
+    if out.package_name.is_none()
+        && out.lib_name.is_none()
+        && out.lib_path.is_none()
+        && out.bin_paths.is_empty()
+        && out.workspace_members.is_empty()
+        && out.path_deps.is_empty()
+    {
+        return None;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_cargo_toml_workspace_and_path_deps() {
+        let parsed = parse_cargo_toml(
+            r#"
+            [workspace]
+            members = [
+              "crates/*",
+              "tools/cli", # comment
+            ]
+            exclude = ["target"]
+
+            [package]
+            name = "my-app"
+            version = "0.1.0"
+
+            [lib]
+            name = "my_custom_lib"
+            path = "src/custom_lib.rs"
+
+            [dependencies]
+            carto-core = { path = "../carto-core" }
+            serde = "1"
+
+            [dev-dependencies.test-util]
+            path = "../test-util"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(parsed.package_name.as_deref(), Some("my-app"));
+        assert_eq!(parsed.lib_name.as_deref(), Some("my_custom_lib"));
+        assert_eq!(parsed.lib_path.as_deref(), Some("src/custom_lib.rs"));
+        assert_eq!(parsed.workspace_members, vec!["crates/*", "tools/cli"]);
+        assert_eq!(parsed.workspace_exclude, vec!["target"]);
+        assert!(parsed
+            .path_deps
+            .contains(&("carto_core".into(), "../carto-core".into())));
+        assert!(parsed
+            .path_deps
+            .contains(&("test_util".into(), "../test-util".into())));
+    }
 
     #[test]
     fn parses_tsconfig_jsonc_and_companions() {

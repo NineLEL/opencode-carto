@@ -25,7 +25,7 @@ export function pathFallback(
     file
       .split("/")
       .at(-1)
-      ?.replace(/\.[cm]?[jt]sx?$/i, "") ?? ""
+      ?.replace(/\.(?:[cm]?[jt]sx?|rs|py|go|luau?|gd)$/i, "") ?? ""
   const pickUnique = (list: GraphFile[]) => {
     if (list.length <= 1) return list
     const primary = list.filter((f) => !supportingFile(f.file))

@@ -1,11 +1,15 @@
 use crate::modules::{GraphHit, module_report, shortest};
-use crate::scan::{CallInfo, GraphFile, SymbolInfo, is_typescript_like};
+use crate::scan::{CallInfo, GraphFile, SymbolInfo, is_rust, is_typescript_like};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 mod dispatch;
 mod events;
+
+fn is_ast_resolved(path: &str) -> bool {
+    is_typescript_like(path) || is_rust(path)
+}
 
 fn is_test_file(path: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -112,6 +116,7 @@ enum DepRecord {
         to: String,
         known: bool,
         resolved: bool,
+        test_owner: bool,
     },
 }
 
@@ -421,6 +426,19 @@ impl CompiledGraph {
                 }
                 None
             };
+        let mut rust_impl_files: HashMap<&str, Vec<&GraphFile>> = HashMap::new();
+        for f in files {
+            if is_rust(&f.file) {
+                for cls in f.classes.iter().flatten() {
+                    if cls.interface != Some(true) {
+                        rust_impl_files
+                            .entry(cls.name.as_str())
+                            .or_default()
+                            .push(f);
+                    }
+                }
+            }
+        }
         let dispatch = dispatch::Hierarchy::new(files, &resolve_class);
         let method_owner =
             |source: &GraphFile, name: &str, method: &str, is_static: bool, typed: bool|
@@ -443,6 +461,28 @@ impl CompiledGraph {
                             s.static_member == Some(is_static) && s.name.starts_with(&prefix)
                         }) {
                             return Some((id(&file.file, &sym.name), cls.name.clone(), file.file.clone()));
+                        }
+                    }
+                    // In Rust, inherent or trait `impl` blocks for a struct may live in sibling files.
+                    if is_rust(&file.file)
+                        && cls.interface != Some(true)
+                        && let Some(impl_files) = rust_impl_files.get(cls.name.as_str())
+                    {
+                        for &other_file in impl_files {
+                            if other_file.file == file.file {
+                                continue;
+                            }
+                            let other_member =
+                                id(&other_file.file, &format!("{}.{method}", cls.name));
+                            if let Some((sym, _)) = nodes.get(&other_member)
+                                && sym.static_member == Some(is_static)
+                            {
+                                return Some((
+                                    other_member,
+                                    cls.name.clone(),
+                                    other_file.file.clone(),
+                                ));
+                            }
                         }
                     }
                     if cls.interface == Some(true) {
@@ -671,7 +711,7 @@ impl CompiledGraph {
                     Some(id(&f.file, loc))
                 } else if let Some((tgt, _)) = binding {
                     tgt.and_then(|t| follow(t, name))
-                } else if !is_typescript_like(&f.file) && nodes.contains_key(&local_key) {
+                } else if !is_ast_resolved(&f.file) && nodes.contains_key(&local_key) {
                     Some(local_key)
                 } else {
                     None
@@ -687,10 +727,14 @@ impl CompiledGraph {
                     id("?", name)
                 };
                 let resolved = known.is_some()
-                    && (is_typescript_like(&f.file) || binding.is_some_and(|(t, _)| t.is_some()));
+                    && (is_ast_resolved(&f.file) || binding.is_some_and(|(t, _)| t.is_some()));
+                let from_key = id(&f.file, &c.owner);
+                let test_owner = nodes
+                    .get(&from_key)
+                    .is_some_and(|(n, _)| n.test == Some(true));
                 let edge = Edge {
                     relation: c.event.as_ref().filter(|e| e.listener).map(|_| "registers"),
-                    from: id(&f.file, &c.owner),
+                    from: from_key,
                     to: to.clone(),
                     file: f.file.clone(),
                     call: c.clone(),
@@ -714,6 +758,7 @@ impl CompiledGraph {
                         to,
                         known: known.is_some(),
                         resolved,
+                        test_owner,
                     });
                 }
             }
@@ -825,13 +870,14 @@ impl CompiledGraph {
                         to,
                         known,
                         resolved,
+                        test_owner,
                     } => {
                         if tf_prefix
                             .as_deref()
                             .is_none_or(|pfx| to.starts_with(pfx))
                             && (wildcard || matches(target_name) || matches(call_name))
                         {
-                            let test = intent == "impact" && is_test_file(file);
+                            let test = intent == "impact" && (*test_owner || is_test_file(file));
                             let exact_impact = intent == "impact" && *resolved;
                             let conf = if exact_impact { "R" } else { "H" };
                             let verb = if test {
@@ -871,6 +917,7 @@ impl CompiledGraph {
                     if target_file.is_none_or(|tf| tf == f.file)
                         && !n.exported
                         && !n.referenced
+                        && n.test != Some(true)
                         && !self.used.contains(&key)
                         && (wildcard || matches(&n.name))
                         && !is_test_file(&f.file)
@@ -1052,7 +1099,11 @@ impl CompiledGraph {
                         uncertain.insert(destination.clone());
                     }
                     next.push(destination);
-                    let test = is_test_file(&e.file);
+                    let test = is_test_file(&e.file)
+                        || self
+                            .nodes
+                            .get(&e.from)
+                            .is_some_and(|(n, _)| n.test == Some(true));
                     if intent == "tests" && !test {
                         continue;
                     }

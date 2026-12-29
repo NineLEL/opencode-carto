@@ -2,17 +2,19 @@ import { lstatSync } from "node:fs"
 import { open, opendir, realpath } from "node:fs/promises"
 import { basename, dirname, join, relative } from "node:path"
 import {
+  loadCargoToml,
   loadLuauRc,
   loadRojoProject,
   loadTsPaths,
   probeGdCandidates,
   probeLuauCandidates,
+  probeRustCandidates,
   resolveModule,
   type TsPaths,
   type VerifiedDirs,
 } from "./resolve"
 import { normalizePosix } from "./glob"
-import { native } from "./native"
+import { native, type NativeParsedCargoToml } from "./native"
 
 type Allow = (action: "read" | "glob", path: string) => Promise<void>
 
@@ -33,6 +35,9 @@ export function workspaceResolver(
   const luauConfigs = new Map<string, Map<string, string> | undefined>()
   const rojoProjects = new Map<string, [string, string][] | undefined>()
   const godotRoots = new Map<string, string>()
+  const cargoTomls = new Map<string, NativeParsedCargoToml | undefined>()
+  const cargoCrates = new Map<string, { dir: string; cargo: NativeParsedCargoToml }>()
+  let cargoWorkspaceDiscovered = false
   const packages = new Map<string, { dir: string; manifest: Record<string, unknown> }>()
   const results = new Map<string, string | undefined>()
   let discovered = false
@@ -230,7 +235,217 @@ export function workspaceResolver(
     }
     return undefined
   }
+  async function getCargo(dir: string): Promise<NativeParsedCargoToml | undefined> {
+    if (!cargoTomls.has(dir)) {
+      const parsed = await loadCargoToml(dir, allow, signal, base)
+      cargoTomls.set(dir, parsed)
+      if (parsed) {
+        const ident = (parsed.libName ?? parsed.packageName)?.replaceAll("-", "_")
+        if (ident) cargoCrates.set(ident, { dir, cargo: parsed })
+      }
+    }
+    return cargoTomls.get(dir)
+  }
+  async function findCrateRoot(startDir: string): Promise<{ dir: string; cargo?: NativeParsedCargoToml }> {
+    let dir = startDir
+    for (let n = 0; n < 12; n++) {
+      const cargo = await getCargo(dir)
+      if (cargo && (cargo.packageName || cargo.libPath || cargo.libName)) {
+        return { dir, cargo }
+      }
+      if (dir === base) break
+      dir = dirname(dir)
+    }
+    // Fallback: if a `src` ancestor exists under base, treat its parent as crate root.
+    let cur = startDir
+    for (let n = 0; n < 12; n++) {
+      if (basename(cur) === "src" && cur !== base) {
+        return { dir: dirname(cur), cargo: await getCargo(dirname(cur)) }
+      }
+      if (cur === base) break
+      cur = dirname(cur)
+    }
+    return { dir: base, cargo: await getCargo(base) }
+  }
+  async function discoverCargoWorkspace() {
+    if (cargoWorkspaceDiscovered) return
+    cargoWorkspaceDiscovered = true
+    const rootCargo = await getCargo(base)
+    const members = rootCargo?.workspaceMembers ?? []
+    const excluded = new Set(rootCargo?.workspaceExclude ?? [])
+    let remaining = 256
+    for (const pattern of members.slice(0, 64)) {
+      if (excluded.has(pattern) || pattern.includes("..")) continue
+      if (pattern.endsWith("/*")) {
+        const parent = join(base, pattern.slice(0, -2))
+        await allow("glob", parent)
+        if ((await realpath(parent).catch(() => "")) !== parent) continue
+        const stream = await opendir(parent).catch(() => undefined)
+        if (!stream) continue
+        for await (const item of stream) {
+          signal.throwIfAborted()
+          if (--remaining < 0) return
+          if (!item.isDirectory() || item.isSymbolicLink() || item.name.startsWith(".")) continue
+          const memberDir = join(parent, item.name)
+          const relMember = normalizePosix(relative(base, memberDir))
+          if (excluded.has(relMember)) continue
+          await getCargo(memberDir)
+        }
+      } else {
+        const memberDir = join(base, pattern)
+        await allow("glob", memberDir)
+        if ((await realpath(memberDir).catch(() => "")) !== memberDir) continue
+        await getCargo(memberDir)
+      }
+    }
+  }
+  function crateSourceInfo(crateDir: string, cargo?: NativeParsedCargoToml) {
+    if (cargo?.libPath) {
+      const libAbs = join(crateDir, cargo.libPath)
+      return { srcDir: dirname(libAbs), rootFiles: [libAbs, join(crateDir, "src", "main.rs")] }
+    }
+    const srcDir = join(crateDir, "src")
+    return {
+      srcDir,
+      rootFiles: [
+        join(srcDir, "lib.rs"),
+        join(srcDir, "main.rs"),
+        ...(cargo?.binPaths ?? []).map((p) => join(crateDir, p)),
+      ],
+    }
+  }
+  async function resolveInCrate(
+    crateDir: string,
+    cargo: NativeParsedCargoToml | undefined,
+    segments: string[],
+  ): Promise<string | undefined> {
+    const { srcDir, rootFiles } = crateSourceInfo(crateDir, cargo)
+    const candidates: string[] = []
+    for (let len = segments.length; len >= 1; len--) {
+      candidates.push(join(srcDir, ...segments.slice(0, len)))
+    }
+    for (const rootFile of rootFiles) {
+      candidates.push(rootFile)
+    }
+    return probeRustCandidates(base, candidates, signal, allow, confirmed, verifiedDirs)
+  }
+  async function resolveRust(file: string, spec: string): Promise<string | undefined> {
+    const absFile = join(base, file)
+    const dir = dirname(absFile)
+    const fileBase = basename(file)
+    const isModRoot = fileBase === "lib.rs" || fileBase === "main.rs" || fileBase === "mod.rs"
+    const stem = fileBase.replace(/\.rs$/i, "")
+    const childDir = isModRoot ? dir : join(dir, stem)
+
+    if (spec.startsWith("path::")) {
+      const relPath = spec.slice("path::".length)
+      if (!relPath || relPath.includes("..")) return undefined
+      const candidates = [join(dir, relPath)]
+      if (!isModRoot) candidates.push(join(childDir, relPath))
+      return probeRustCandidates(base, candidates, signal, allow, confirmed, verifiedDirs)
+    }
+
+    if (spec.startsWith("mod::")) {
+      const modName = spec.slice("mod::".length)
+      if (!modName || !/^\w+$/.test(modName)) return undefined
+      const candidates = [join(childDir, modName)]
+      if (!isModRoot) candidates.push(join(dir, modName))
+      return probeRustCandidates(base, candidates, signal, allow, confirmed, verifiedDirs)
+    }
+
+    const rawSegments = spec
+      .split("::")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!rawSegments.length) return undefined
+
+    if (rawSegments[0] === "crate") {
+      const crateInfo = await findCrateRoot(dir)
+      return resolveInCrate(crateInfo.dir, crateInfo.cargo, rawSegments.slice(1))
+    }
+
+    if (rawSegments[0] === "self") {
+      const rest = rawSegments.slice(1)
+      if (!rest.length) return file
+      const candidates: string[] = []
+      for (let len = rest.length; len >= 1; len--) {
+        candidates.push(join(childDir, ...rest.slice(0, len)))
+      }
+      if (!isModRoot) {
+        for (let len = rest.length; len >= 1; len--) {
+          candidates.push(join(dir, ...rest.slice(0, len)))
+        }
+      }
+      candidates.push(absFile)
+      return probeRustCandidates(base, candidates, signal, allow, confirmed, verifiedDirs)
+    }
+
+    if (rawSegments[0] === "super") {
+      let supers = 0
+      while (supers < rawSegments.length && rawSegments[supers] === "super") supers++
+      const rest = rawSegments.slice(supers)
+      // Current module's directory:
+      // - `src/foo/bar.rs`: 1 super -> `src/foo` (`src/foo.rs` or `src/foo/mod.rs`), siblings live in `src/foo/`
+      // - `src/foo/mod.rs`: 1 super -> `src` (`src/lib.rs` or `src/main.rs`), siblings live in `src/`
+      let anchor = dir
+      const stepsUp = isModRoot ? supers : Math.max(0, supers - 1)
+      for (let i = 0; i < stepsUp; i++) {
+        if (anchor === base) break
+        anchor = dirname(anchor)
+      }
+      const candidates: string[] = []
+      for (let len = rest.length; len >= 1; len--) {
+        candidates.push(join(anchor, ...rest.slice(0, len)))
+      }
+      // Parent module file itself (e.g. `use super::Item;` in `src/foo/bar.rs` -> `src/foo.rs` or `src/foo/mod.rs`,
+      // or in `src/foo.rs` -> `src/lib.rs` or `src/main.rs`).
+      const parentName = basename(anchor)
+      const parentOfAnchor = dirname(anchor)
+      if (parentOfAnchor !== anchor) {
+        candidates.push(join(parentOfAnchor, parentName + ".rs"))
+      }
+      candidates.push(join(anchor, "mod.rs"))
+      candidates.push(join(anchor, "lib.rs"))
+      candidates.push(join(anchor, "main.rs"))
+      return probeRustCandidates(base, candidates, signal, allow, confirmed, verifiedDirs)
+    }
+
+    // Bare path: could be a workspace/path-dep crate, self crate (from tests/ or main.rs), or sibling module.
+    const head = rawSegments[0]
+    const rest = rawSegments.slice(1)
+    const crateInfo = await findCrateRoot(dir)
+    const selfIdent = (crateInfo.cargo?.libName ?? crateInfo.cargo?.packageName)?.replaceAll("-", "_")
+    if (selfIdent && head === selfIdent) {
+      return resolveInCrate(crateInfo.dir, crateInfo.cargo, rest)
+    }
+    if (crateInfo.cargo?.pathDeps) {
+      for (const [depIdent, depRel] of crateInfo.cargo.pathDeps) {
+        if (depIdent === head) {
+          const depDir = join(crateInfo.dir, depRel)
+          const depCargo = await getCargo(depDir)
+          return resolveInCrate(depDir, depCargo, rest)
+        }
+      }
+    }
+    await discoverCargoWorkspace()
+    const wsCrate = cargoCrates.get(head)
+    if (wsCrate) {
+      return resolveInCrate(wsCrate.dir, wsCrate.cargo, rest)
+    }
+    // Fallback: sibling module in current crate (Rust 2015 / relative `use submod::Item;`).
+    const candidates: string[] = []
+    for (let len = rawSegments.length; len >= 1; len--) {
+      candidates.push(join(childDir, ...rawSegments.slice(0, len)))
+    }
+    if (!isModRoot) {
+      for (let len = rawSegments.length; len >= 1; len--) {
+        candidates.push(join(dir, ...rawSegments.slice(0, len)))
+      }
+    }
+    return probeRustCandidates(base, candidates, signal, allow, confirmed, verifiedDirs)
+  }
   async function resolve(file: string, spec: string) {
+    if (file.endsWith(".rs")) return resolveRust(file, spec)
     if (/\.luau?$/i.test(file)) return resolveLuau(file, spec)
     if (/\.gd$/i.test(file)) return resolveGd(file, spec)
     if (file.endsWith(".py") && /^[.\w]+$/.test(spec)) {
@@ -283,15 +498,17 @@ export function workspaceResolver(
     return resolveModule(base, file, spec, undefined, signal, allow, confirmed, verifiedDirs)
   }
   return async (file: string, spec: string) => {
-    const lang = file.endsWith(".py")
-      ? "py"
-      : /\.luau?$/i.test(file)
-        ? /^init(?:\.(?:server|client))?\.luau?$/i.test(basename(file))
-          ? "luau-init"
-          : `luau:${basename(file)}`
-        : /\.gd$/i.test(file)
-          ? "gd"
-          : "js"
+    const lang = file.endsWith(".rs")
+      ? `rs:${basename(file)}`
+      : file.endsWith(".py")
+        ? "py"
+        : /\.luau?$/i.test(file)
+          ? /^init(?:\.(?:server|client))?\.luau?$/i.test(basename(file))
+            ? "luau-init"
+            : `luau:${basename(file)}`
+          : /\.gd$/i.test(file)
+            ? "gd"
+            : "js"
     const key = `${lang}\0${dirname(file)}\0${spec}`
     if (!results.has(key)) results.set(key, await resolve(file, spec))
     return results.get(key)

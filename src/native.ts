@@ -98,6 +98,16 @@ export interface NativeParsedTsConfig {
   paths?: { pattern: string; targets: string[] }[]
 }
 
+export interface NativeParsedCargoToml {
+  packageName?: string
+  libName?: string
+  libPath?: string
+  binPaths?: string[]
+  workspaceMembers?: string[]
+  workspaceExclude?: string[]
+  pathDeps?: [string, string][]
+}
+
 export interface CartoNative {
   isTypescriptLike(filePath: string): boolean
   tokenize(text: string): string[]
@@ -264,6 +274,7 @@ export interface CartoNative {
   parseTsConfig(rawText: string): NativeParsedTsConfig | null
   parseLuauRc(rawText: string): [string, string][]
   parseRojoProject(rawText: string): [string, string][]
+  parseCargoToml?(rawText: string): NativeParsedCargoToml | null
   stemName(relPath: string): string
   isCompanionFile(targetFile: string, candidateFile: string): boolean
   parsePnpmWorkspace(yaml: string): string[]

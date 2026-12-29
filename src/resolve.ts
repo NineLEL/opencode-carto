@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs"
 import { open, realpath } from "node:fs/promises"
 import { basename, dirname, join, relative, isAbsolute } from "node:path"
 import { normalizePosix } from "./glob"
-import { native } from "./native"
+import { native, type NativeParsedCargoToml } from "./native"
 
 export type VerifiedDirs = ReadonlyMap<string, ReadonlyMap<string, "file" | "dir">>
 
@@ -14,6 +14,10 @@ export interface TsPaths {
 const tsConfigCache = new Map<
   string,
   { mtimeMs: number; size: number; ctimeMs: number; parsed: ReturnType<typeof native.parseTsConfig> }
+>()
+const cargoTomlCache = new Map<
+  string,
+  { mtimeMs: number; size: number; ctimeMs: number; parsed: NativeParsedCargoToml | null }
 >()
 
 const PROBE_EXTS = ["", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"]
@@ -243,6 +247,65 @@ export async function probeGdCandidates(
       const hit = await probeFile(base, abs + ext, allow)
       if (hit) return hit
     }
+  }
+  return undefined
+}
+
+export async function loadCargoToml(
+  dir: string,
+  authorize: Authorize,
+  signal: AbortSignal,
+  root: string,
+): Promise<NativeParsedCargoToml | undefined> {
+  if (typeof native.parseCargoToml !== "function") return undefined
+  const file = join(dir, "Cargo.toml")
+  const rel = relative(root, file)
+  if (isAbsolute(rel) || rel.startsWith("..")) return undefined
+  await authorize("glob", file)
+  const stat = lstatSync(file, { throwIfNoEntry: false })
+  if (!stat?.isFile() || stat.isSymbolicLink() || stat.size > 131072) return undefined
+  await authorize("read", file)
+  try {
+    signal.throwIfAborted()
+    const cached = cargoTomlCache.get(file)
+    let parsed: NativeParsedCargoToml | null
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ctimeMs === stat.ctimeMs) {
+      parsed = cached.parsed
+    } else {
+      if ((await realpath(file)) !== file) return undefined
+      const handle = await open(file, "r")
+      const buf = Buffer.alloc(Math.min(stat.size, 131072))
+      const { bytesRead } = await handle.read(buf, 0, buf.length, 0).finally(() => handle.close())
+      parsed = native.parseCargoToml(buf.toString("utf8", 0, bytesRead))
+      cargoTomlCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, ctimeMs: stat.ctimeMs, parsed })
+      while (cargoTomlCache.size > 128) cargoTomlCache.delete(cargoTomlCache.keys().next().value!)
+    }
+    return parsed ?? undefined
+  } catch {
+    signal.throwIfAborted()
+    return undefined
+  }
+}
+
+export async function probeRustCandidates(
+  base: string,
+  candidates: string[],
+  signal: AbortSignal,
+  allow: Authorize,
+  confirmed?: ReadonlySet<string>,
+  verifiedDirs?: VerifiedDirs,
+): Promise<string | undefined> {
+  signal.throwIfAborted()
+  for (const abs of candidates) {
+    if (abs.endsWith(".rs")) {
+      const hit = await probeFile(base, abs, allow, confirmed, verifiedDirs)
+      if (hit) return hit
+      continue
+    }
+    const asFile = await probeFile(base, abs + ".rs", allow, confirmed, verifiedDirs)
+    if (asFile) return asFile
+    const asMod = await probeFile(base, join(abs, "mod.rs"), allow, confirmed, verifiedDirs)
+    if (asMod) return asMod
   }
   return undefined
 }

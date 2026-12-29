@@ -1,7 +1,8 @@
 use crate::graph::{AnalyzeOptions, CompiledGraph, EdgeProfile, analyze};
 use crate::modules::GraphHit;
 use crate::questions::{AmbiguityInput, ambiguity};
-use crate::scan::{GraphFile, ImportInfo, ParseResult, is_typescript_like, parse_non_ts_file};
+use crate::rust_syntax::parse_rust;
+use crate::scan::{GraphFile, ImportInfo, ParseResult, is_rust, is_typescript_like, parse_non_ts_file};
 use crate::syntax::parse_typescript;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -222,6 +223,8 @@ pub fn parse_files_slim_batch(
         let item = &items[idx];
         let parsed = if is_typescript_like(&item.file) {
             parse_typescript(&item.file, &item.content)
+        } else if is_rust(&item.file) {
+            parse_rust(&item.file, &item.content)
         } else {
             let lines: Vec<String> = item.content.split('\n').map(|s| s.to_string()).collect();
             parse_non_ts_file(&item.file, &lines, &item.content)
@@ -428,6 +431,8 @@ fn read_and_parse_one(idx: usize, item: &DiskParseItem) -> DiskWorkOutput {
     let key = format!("{}{}", item.key_prefix, hash);
     let parsed = if is_typescript_like(&item.file) {
         parse_typescript(&item.file, &content)
+    } else if is_rust(&item.file) {
+        parse_rust(&item.file, &content)
     } else {
         let lines: Vec<String> = content.split('\n').map(|s| s.to_string()).collect();
         parse_non_ts_file(&item.file, &lines, &content)
@@ -615,6 +620,8 @@ pub fn parse_file_cached(
 
     let parsed = if is_typescript_like(file) {
         parse_typescript(file, content)
+    } else if is_rust(file) {
+        parse_rust(file, content)
     } else {
         parse_non_ts_file(file, lines, content)
     };

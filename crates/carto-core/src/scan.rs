@@ -60,6 +60,8 @@ pub struct SymbolInfo {
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aliases: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub test: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +159,10 @@ macro_rules! re {
 
 pub fn is_typescript_like(file_path: &str) -> bool {
     re!(r"(?i)\.(?:[cm]?[jt]sx?)$").is_match(file_path)
+}
+
+pub fn is_rust(file_path: &str) -> bool {
+    file_path.ends_with(".rs") || file_path.ends_with(".RS")
 }
 
 fn is_lua_like(file_path: &str) -> bool {
@@ -1345,6 +1351,12 @@ fn normalize_roblox_path(expr: &str, aliases: &HashMap<String, String>) -> Optio
 }
 
 pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo> {
+    if is_rust(file_path) {
+        let joined = raw_lines.join("\n");
+        if let Some(ast_imports) = crate::rust_syntax::extract_rust_imports(&joined) {
+            return ast_imports;
+        }
+    }
     let mut results: Vec<ImportInfo> = Vec::new();
     let is_go = file_path.ends_with(".go");
     let is_py = file_path.ends_with(".py");
@@ -1888,10 +1900,13 @@ pub fn extract_imports(raw_lines: &[String], file_path: &str) -> Vec<ImportInfo>
 mod parsed;
 
 pub fn parse_non_ts_file(file: &str, lines: &[String], content: &str) -> ParseResult {
+    if is_rust(file) {
+        return crate::rust_syntax::parse_rust(file, content);
+    }
     parsed::parse(file, content, lines).unwrap_or_else(|| scan_lines(file, lines, content))
 }
 
-fn scan_lines(file: &str, lines: &[String], content: &str) -> ParseResult {
+pub(crate) fn scan_lines(file: &str, lines: &[String], content: &str) -> ParseResult {
     let stripped = strip_comments_and_strings(content, file);
     let mut decls: Vec<DeclEntry> = Vec::new();
     let imports = extract_imports(lines, file);
@@ -1988,6 +2003,7 @@ fn scan_lines(file: &str, lines: &[String], content: &str) -> ParseResult {
                     named_export: None,
                     referenced: d.kind == "method",
                     aliases,
+                    test: None,
                 });
                 if indent_scope {
                     stack.push((d.name.clone(), indent));
@@ -2367,6 +2383,13 @@ func _ready() -> void:
         let rs_lines: Vec<String> = rs.lines().map(String::from).collect();
         let rs_imports = extract_imports(&rs_lines, "src/main.rs");
         let rs_specs: Vec<&str> = rs_imports.iter().map(|i| i.specifier.as_str()).collect();
-        assert_eq!(rs_specs, vec!["crate::real_mod::Real"]);
+        assert_eq!(rs_specs, vec!["crate::real_mod"]);
+        assert_eq!(
+            rs_imports[0]
+                .bindings
+                .as_ref()
+                .map(|bs| bs.iter().map(|b| (b.original.as_str(), b.local.as_str())).collect::<Vec<_>>()),
+            Some(vec![("Real", "Real")])
+        );
     }
 }

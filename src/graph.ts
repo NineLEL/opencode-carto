@@ -13,6 +13,7 @@ export type SymbolInfo = {
   referenced: boolean
   kind?: string
   aliases?: string[]
+  test?: boolean
 }
 type Call = {
   event?: { receiver: string; event: string; listener: boolean; imported?: boolean }

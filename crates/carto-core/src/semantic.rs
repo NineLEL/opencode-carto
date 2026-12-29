@@ -1,5 +1,5 @@
 use crate::modules::GraphHit;
-use crate::scan::GraphFile;
+use crate::scan::{GraphFile, is_rust};
 use crate::utf16::LineIndex;
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
@@ -12,6 +12,8 @@ use oxc_parser::Parser;
 use oxc_semantic::{NodeId, Semantic, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{HashMap, HashSet};
+
+mod rust;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SymKey(usize, SymbolId);
@@ -258,6 +260,84 @@ pub fn semantic_report_edges_filtered(
         "flow" => Mode::Flow,
         _ => return Vec::new(),
     };
+
+    let has_rust = windows.iter().any(|(f, _)| is_rust(f));
+    let has_non_rust = windows.iter().any(|(f, _)| !is_rust(f));
+    if has_rust && !has_non_rust {
+        return rust::semantic_report_rust(
+            windows,
+            edges,
+            mode_str,
+            matches,
+            depth,
+            target_file,
+            expression,
+            exported_only,
+            kinds,
+        );
+    }
+    if has_rust && has_non_rust {
+        let rust_windows: Vec<(String, String)> = windows
+            .iter()
+            .filter(|(f, _)| is_rust(f))
+            .cloned()
+            .collect();
+        let ts_windows: Vec<(String, String)> = windows
+            .iter()
+            .filter(|(f, _)| !is_rust(f))
+            .cloned()
+            .collect();
+        let mut matcher = |s: &str| matches(s);
+        let mut combined = semantic_report_ts(
+            &ts_windows,
+            edges,
+            mode,
+            &mut matcher,
+            depth,
+            target_file,
+            expression,
+            exported_only,
+            kinds,
+        );
+        combined.extend(rust::semantic_report_rust(
+            &rust_windows,
+            edges,
+            mode_str,
+            matcher,
+            depth,
+            target_file,
+            expression,
+            exported_only,
+            kinds,
+        ));
+        return combined;
+    }
+
+    semantic_report_ts(
+        windows,
+        edges,
+        mode,
+        &mut matches,
+        depth,
+        target_file,
+        expression,
+        exported_only,
+        kinds,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn semantic_report_ts(
+    windows: &[(String, String)],
+    edges: &[(String, String, String)],
+    mode: Mode,
+    matches: &mut dyn FnMut(&str) -> bool,
+    depth: u32,
+    target_file: Option<&str>,
+    expression: Option<&str>,
+    exported_only: bool,
+    kinds: &HashSet<String>,
+) -> Vec<GraphHit> {
 
     let file_to_idx: HashMap<&str, usize> = windows
         .iter()

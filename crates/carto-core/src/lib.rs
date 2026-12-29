@@ -11,6 +11,7 @@ pub mod modules;
 pub mod questions;
 pub mod relationships;
 pub mod resolve;
+pub mod rust_syntax;
 pub mod scan;
 pub mod semantic;
 pub mod store;

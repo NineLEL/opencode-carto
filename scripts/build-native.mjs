@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -112,4 +113,20 @@ if (!existsSync(src)) {
 }
 mkdirSync(outDir, { recursive: true })
 const filename = outName || (baseTarget && TARGET_TO_BINARY[baseTarget]) || defaultName()
-copyFileSync(src, join(outDir, filename))
+const dest = join(outDir, filename)
+try {
+  copyFileSync(src, dest)
+} catch (err) {
+  if (err && typeof err === "object" && "code" in err && err.code === "EBUSY" && existsSync(dest)) {
+    const backup = join(tmpdir(), `${filename}.${process.pid}.${Date.now()}.old`)
+    renameSync(dest, backup)
+    copyFileSync(src, dest)
+    try {
+      rmSync(backup, { force: true })
+    } catch {
+      // Locked by an active host process; OS temp cleanup will collect it once exited.
+    }
+  } else {
+    throw err
+  }
+}
