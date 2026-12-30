@@ -281,7 +281,7 @@ export async function map(root: string, input: Query, check: Authorize, signal: 
       signal.throwIfAborted()
     }
     await authorize("glob", root)
-    const base = realpathSync(root)
+    const base = realpathSync.native(root)
     const config = await loadCartoConfig(base, authorize, signal)
     const cacheEnabled = config.cache?.enabled !== false
     const usePersistent =
@@ -384,7 +384,7 @@ async function fastGraphMap(
   if (!scopeStat?.isDirectory() || scopeStat.isSymbolicLink()) return undefined
   let scopeReal: string
   try {
-    scopeReal = realpathSync(scope)
+    scopeReal = realpathSync.native(scope)
   } catch {
     return undefined
   }
@@ -464,7 +464,7 @@ async function fastGraphMap(
       }
       return true
     }
-    if (realpathSync(file) !== file) return true
+    if (realpathSync.native(file) !== file) return true
     const handle = await open(file, "r")
     const buffer = Buffer.alloc(65537)
     const { bytesRead } = await handle.read(buffer).finally(() => handle.close())
@@ -513,7 +513,7 @@ async function fastGraphMap(
     await authorize("glob", absDir)
     const dStat = lstatSync(absDir, { throwIfNoEntry: false })
     if (!dStat?.isDirectory() || dStat.isSymbolicLink()) return undefined
-    if (realpathSync(absDir) !== absDir) return undefined
+    if (realpathSync.native(absDir) !== absDir) return undefined
     if (!(await loadIgnoreFast(absDir, relDir))) return undefined
     if (!(await loadIgnoreFast(absDir, relDir, ".cartoignore"))) return undefined
     const entries = readdirSync(absDir, { withFileTypes: true })
