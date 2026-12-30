@@ -56,5 +56,5 @@ Measured on Windows x64 (`Bun 1.4.5`, `rustc 1.99.1`, `opencode-carto@5.0.0`):
 ## CI Matrix
 
 `.github/workflows/ci.yml` runs on every push and pull request:
-- **`check` (`ubuntu-latest`, `windows-latest`):** Rust stable + Bun 1.4.5 -> `release:verify`, live OpenCode V2 host tests (`2.6.2` & `2.6.7`), `bench:reliability 1`, `bench`, `bench:workload`, and (on Linux) `bench:scale`.
+- **`check` (`ubuntu-latest`, `windows-latest`):** Rust stable + Bun 1.5.0 -> `release:verify`, live OpenCode V2 host tests (`2.6.2` & `2.6.7`), `bench:reliability 1`, `bench`, `bench:workload`, and (on Linux) `bench:scale`.
 - **`package` (`ubuntu-latest`, Node 20, 22, 24):** Compiles `carto-napi` + `dist/` and runs `node bench/smoke.mjs`.

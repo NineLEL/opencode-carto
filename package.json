@@ -56,7 +56,7 @@
     "@opencode/plugin": "2.6.2"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "oxlint": "^1.98.0",
     "prettier": "^3.10.3",
     "typescript": "6.0.3"
